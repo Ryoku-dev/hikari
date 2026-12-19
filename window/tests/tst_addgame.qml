@@ -137,6 +137,28 @@ TestCase {
         win.close()
     }
 
+    function test_coverFieldFollowsThePickedCover() {
+        nativeBridge.candidates = [
+            { name: "Alpha Game", covers: [ { url: "https://art.invalid/a.jpg", width: 600, height: 900 } ] }
+        ]
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        const p = page(win)
+        const field = findChild(win.contentItem, "addCover")
+        verify(field)
+        field.text = "https://typed.invalid/cover.jpg"
+        compare(p.cover, "https://typed.invalid/cover.jpg")
+        findChild(win.contentItem, "addTitle").text = "Alpha"
+        findChild(win.contentItem, "addSearch").clicked()
+        tryCompare(p.covers, "length", 1)
+        const choice = findNamed(win.contentItem, "Select cover: Alpha Game · 600×900")
+        verify(choice, "no cover choice button")
+        choice.clicked()
+        compare(p.cover, "https://art.invalid/a.jpg")
+        tryCompare(field, "text", "https://art.invalid/a.jpg")
+        win.close()
+    }
+
     function test_changingTitleClearsCovers() {
         nativeBridge.candidates = [ { name: "Alpha", covers: [ { url: "https://art.invalid/a.jpg" } ] } ]
         const win = createTemporaryObject(app, testCase)

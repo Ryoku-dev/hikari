@@ -186,13 +186,16 @@ PageView {
                         Layout.fillWidth: true
                         spacing: LithicTokens.space.s2
                         TextField {
+                            id: coverField
                             objectName: "addCover"
                             Layout.fillWidth: true
                             label: "Cover artwork URL"
                             placeholderText: "Enter a title and search covers"
-                            text: page.cover
                             onTextChanged: page.cover = text
                         }
+                        // typing breaks a plain text binding; a Binding re-applies
+                        // the picked cover so the field shows what will be stored
+                        Binding { target: coverField; property: "text"; value: page.cover }
                         Plaque {
                             objectName: "addSearch"
                             Layout.alignment: Qt.AlignBottom
