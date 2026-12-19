@@ -19,6 +19,7 @@ TestCase {
         property var calls: []
         property string copied: ""
         property int slowId: -1
+        property bool updateAvailable: false
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
         signal appearanceChanged()
@@ -31,6 +32,10 @@ TestCase {
             }
             if (method === "test.boom") { response(id, "", "boom happened"); return }
             if (method === "test.slow") { slowId = id; return }
+            if (method === "app.update.check") {
+                response(id, JSON.stringify({available: updateAvailable, version: "0.9.5"}), "")
+                return
+            }
             response(id, "{}", "")
         }
         function finishSlow() { response(slowId, "{}", "") }
@@ -50,6 +55,7 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Frame.Hikari.updateInfo = null
         Lib.LibraryData.games = []
         Lib.LibraryData.installs = {}
         Lib.LibraryData.running = {}
@@ -60,6 +66,7 @@ TestCase {
         nativeBridge.calls = []
         nativeBridge.copied = ""
         nativeBridge.slowId = -1
+        nativeBridge.updateAvailable = false
         Lithic.reduceMotion = false
         Lithic.undo = null
     }
@@ -71,6 +78,11 @@ TestCase {
     function findText(root, text) {
         let found = null
         each(root, item => { if (!found && item.text === text) found = item })
+        return found
+    }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text && typeof item.clicked === "function") found = item })
         return found
     }
 
@@ -282,6 +294,25 @@ TestCase {
         wait(100)
         keyClick(Qt.Key_Escape)
         compare(win.routeKey, "add-game", "Escape left the page mid-edit")
+        win.close()
+    }
+
+    function test_liveChecksForAnUpdate() {
+        nativeBridge.updateAvailable = true
+        const win = createTemporaryObject(app, testCase)
+        // the transition to live checks once and keeps the result shared
+        tryVerify(() => Frame.Hikari.updateInfo && Frame.Hikari.updateInfo.available)
+        tryVerify(() => findText(win.contentItem, "Hikari 0.9.5 is available"))
+        let placard = null
+        each(win.contentItem, item => {
+            if (!placard && String(item.objectName).indexOf("placard") === 0
+                && item.text === "Hikari 0.9.5 is available") placard = item
+        })
+        verify(placard, "no update placard")
+        const action = findButton(placard, "Settings")
+        verify(action, "no Settings action on the update placard")
+        action.clicked()
+        compare(win.routeKey, "settings")
         win.close()
     }
 

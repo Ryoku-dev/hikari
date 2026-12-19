@@ -120,6 +120,17 @@ Window {
         if (typeof stage.item?.refresh === "function") stage.item.refresh()
         else Hikari.refreshStatus()
     }
+    // The web checks on every transition to live and keeps a persistent
+    // placard with a Settings action; the capture harness checks by hand.
+    function checkForUpdate() {
+        Hikari.call("app.update.check", {}, result => {
+            Hikari.updateInfo = result
+            if (result.available) {
+                notify(result.version ? "Hikari " + result.version + " is available" : "Update available",
+                    "Settings", () => hikari.navigate("settings"), {tone: "attention", sticky: true})
+            }
+        }, () => {})
+    }
     function navigate(link) {
         const slash = link.indexOf("/")
         const key = slash < 0 ? link : link.slice(0, slash)
@@ -145,6 +156,9 @@ Window {
     Connections {
         target: Hikari
         function onNotice(text) { hikari.notify(text) }
+        function onDaemonStateChanged() {
+            if (Hikari.daemonState === "live" && !hikari.capturing) hikari.checkForUpdate()
+        }
     }
     Component.onCompleted: {
         Hikari.bridge = nativeBridge

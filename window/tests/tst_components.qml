@@ -61,6 +61,7 @@ TestCase {
         Frame.Hikari.pending.clear()
         Frame.Hikari.serial = 0
         Frame.Hikari.generation = 0
+        Frame.Hikari.updateInfo = null
         nativeBridge.calls = []
     }
     function each(item, visit) {

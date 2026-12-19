@@ -88,6 +88,7 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Frame.Hikari.updateInfo = null
         Lib.LibraryData.games = []
         Lib.LibraryData.installs = {}
         Lib.LibraryData.running = {}
@@ -163,6 +164,19 @@ TestCase {
         tryVerify(() => findTextWith(win.contentItem, "Update check failed: network is down"))
         const apply = findButton(win.contentItem, "Apply update")
         verify(!apply || !apply.visible)
+        win.close()
+    }
+
+    function test_updateResultSurvivesNavigation() {
+        const win = createTemporaryObject(app, testCase)
+        // the frame's check on live already found 0.9.5
+        tryVerify(() => Frame.Hikari.updateInfo && Frame.Hikari.updateInfo.available)
+        win.navigate("library")
+        win.navigate("settings")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const apply = findButton(win.contentItem, "Apply update")
+        verify(apply, "the Apply update action was lost on navigation")
+        verify(findText(win.contentItem, "Version 0.9.5 is ready"))
         win.close()
     }
 
