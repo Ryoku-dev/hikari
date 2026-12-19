@@ -1,0 +1,20 @@
+Arch: win64
+Custom_Path: false
+Environment: Gaming
+External_Programs:
+  d907daf0-af13-45ac-85bc-3b10d512397e:
+    arguments: ''
+    executable: Grim Dawn.exe
+    folder: /home/tester/bottles/Grim-Dawn/drive_c/Grim Dawn
+    id: d907daf0-af13-45ac-85bc-3b10d512397e
+    name: Grim Dawn
+    path: /home/tester/bottles/Grim-Dawn/drive_c/Grim Dawn/Grim Dawn.exe
+    removed: null
+  removed-program-id:
+    executable: gone.exe
+    folder: /gone
+    name: Removed Program
+    path: /gone/gone.exe
+    removed: '2026-01-02 12:00:00'
+Name: Grim Dawn
+Runner: wine

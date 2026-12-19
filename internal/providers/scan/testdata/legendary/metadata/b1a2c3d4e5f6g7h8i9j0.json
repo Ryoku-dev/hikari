@@ -1,0 +1,9 @@
+{
+	"metadata": {
+		"title": "Sushi Racer",
+		"namespace": "ns-sushiracer",
+		"keyImages": [
+			{"type": "DieselGameBox", "url": "https://cdn.example.test/sushiracer-cover.jpg"}
+		]
+	}
+}

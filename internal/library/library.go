@@ -33,6 +33,7 @@ const (
 const (
 	SourceHikari       = "hikari"
 	SourceHeroicImport = "heroic-import"
+	SourceScanImport   = "scan-import"
 	SourceDemo         = "demo"
 )
 

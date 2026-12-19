@@ -1,0 +1,12 @@
+{
+	"version": 1,
+	"display_name": "GenshinImpact (Global)",
+	"biz": "hk4e_global",
+	"paths": {
+		"audio_pkg_res_dir": "GenshinImpact_Data/StreamingAssets/AudioAssets",
+		"exe_filename": "GenshinImpact.exe",
+		"installation_dir": "Genshin Impact game",
+		"screenshot_dir": "ScreenShot",
+		"screenshot_dir_relative_to": "game_dir"
+	}
+}
