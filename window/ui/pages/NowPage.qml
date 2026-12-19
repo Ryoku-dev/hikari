@@ -85,16 +85,18 @@ PageView {
     function refresh() { syncAll() }
     Component.onCompleted: { reloadLibrary(); LibraryData.loadRunning(); reloadAuth(); Hikari.refreshStatus() }
 
-    function reloadLibrary() {
+    function reloadLibrary(done) {
         Hikari.call("library.list", {}, result => {
             games = result.games || []
             loading = false
             loaded = true
             loadError = ""
+            if (done) done("")
         }, error => {
             loading = false
             loaded = true
             if (!games.length) loadError = error
+            if (done) done(error)
         })
     }
     function reloadAuth() {
@@ -106,12 +108,16 @@ PageView {
         Hikari.call("library.refresh", {}, () => finishSync(null), error => finishSync(error))
     }
     function finishSync(error) {
-        reloadLibrary()
         LibraryData.loadRunning()
         reloadAuth()
         Hikari.refreshStatus()
-        refreshing = false
-        hikari.notify(error ? "Refresh failed. " + error : "Library refreshed.")
+        // the busy state and the notice wait for the reload's reply, and a
+        // failed reload is reported even with a list in hand, as the web does
+        reloadLibrary(reloadError => {
+            refreshing = false
+            const problem = error || reloadError
+            hikari.notify(problem ? "Refresh failed. " + problem : "Library refreshed.")
+        })
     }
     function playOrStop(game) {
         const k = Now.key(game)

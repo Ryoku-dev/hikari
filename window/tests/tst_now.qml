@@ -376,6 +376,31 @@ TestCase {
         win.close()
     }
 
+    function test_refreshWaitsForTheReload() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        nativeBridge.slowLibrary = true
+        findButton(win.contentItem, "Refresh").clicked()
+        tryVerify(() => nativeBridge.count("library.refresh") === 1)
+        // the re-sync answered but the list read has not: still busy, no notice
+        verify(page(win).refreshing, "the spinner stopped before the reload finished")
+        verify(!findText(win.contentItem, "Library refreshed."))
+        nativeBridge.finishLibrary()
+        tryVerify(() => findText(win.contentItem, "Library refreshed."))
+        tryCompare(page(win), "refreshing", false)
+        win.close()
+    }
+
+    function test_refreshReportsFailedReload() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        nativeBridge.libraryError = "the daemon died"
+        findButton(win.contentItem, "Refresh").clicked()
+        tryVerify(() => findText(win.contentItem, "Refresh failed. the daemon died"))
+        tryCompare(page(win), "refreshing", false)
+        win.close()
+    }
+
     function test_installSeededWhenOpenedMidJob() {
         const win = createTemporaryObject(app, testCase)
         win.navigate("library")
