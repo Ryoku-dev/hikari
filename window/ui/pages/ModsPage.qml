@@ -105,7 +105,20 @@ PageView {
             hikari.navigate("mods/" + encodeURIComponent(match.id))
             Hikari.call("mods.install", {game: match.id, url: link.url})
             refreshMods()
-        }, message => fail(message))
+        }, message => {
+            // Keep the link for the next live transition instead of losing it.
+            hikari.pendingLink = raw
+            fail(message)
+        })
+    }
+
+    // A cold daemon can outlast the call retries, so the link is consumed
+    // only once the daemon is live, here or on the live event below.
+    function consumeLink() {
+        if (!hikari.pendingLink) return
+        const link = hikari.pendingLink
+        hikari.pendingLink = ""
+        handleLink(link)
     }
 
     function setFolder(g) {
@@ -208,19 +221,20 @@ PageView {
                 if (data && data.ok) { page.revision += 1; page.refreshMods() }
                 else if (data && data.error) page.error = data.error
             } else if (name === "daemon.state") {
-                if (data.state === "live") page.refreshMods()
+                if (data.state === "live") {
+                    page.consumeLink()
+                    page.refreshMods()
+                }
             }
         }
     }
 
     Component.onCompleted: {
         selectedId = decodeURIComponent(hikari.subpage)
-        if (hikari.pendingLink) {
-            const link = hikari.pendingLink
-            hikari.pendingLink = ""
-            handleLink(link)
+        if (Hikari.daemonState === "live") {
+            consumeLink()
+            refreshMods()
         }
-        if (Hikari.daemonState === "live") refreshMods()
         if (captureState === "key") keyDialog.open()
     }
 

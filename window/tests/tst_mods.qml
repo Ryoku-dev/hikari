@@ -25,6 +25,7 @@ TestCase {
         property bool premium: false
         property bool backendAvailable: true
         property bool gamesEmpty: false
+        property bool daemonDown: false
         property bool morePages: false
         property string failMethod: ""
         property bool filesEmpty: false
@@ -58,6 +59,7 @@ TestCase {
 
         function call(id, method, params) {
             calls = calls.concat([[method, params]])
+            if (daemonDown) { response(id, "", "hikarid is not answering"); return }
             if (method === "daemon.status") {
                 response(id, JSON.stringify({version: "0.9.4", stores: []}), "")
                 return
@@ -162,6 +164,7 @@ TestCase {
         nativeBridge.premium = false
         nativeBridge.backendAvailable = true
         nativeBridge.gamesEmpty = false
+        nativeBridge.daemonDown = false
         nativeBridge.morePages = false
         nativeBridge.failMethod = ""
         nativeBridge.filesEmpty = false
@@ -585,6 +588,27 @@ TestCase {
         compare(install.url, initialLink)
         compare(win.subpage, "skyrim_se")
         compare(win.pendingLink, "", "the link must be consumed once")
+        win.close()
+    }
+
+    function test_nxmLinkWaitsForLiveDaemon() {
+        initialLink = "nxm://skyrimspecialedition/mods/12604/files/1?key=k&expires=1"
+        nativeBridge.daemonDown = true
+        const win = createTemporaryObject(app, testCase)
+        verify(win)
+        // the link waits: nothing is consumed while the daemon is down
+        compare(win.pendingLink, initialLink)
+        compare(callCount("mods.install"), 0)
+        nativeBridge.daemonDown = false
+        nativeBridge.failMethod = "mods.games"
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        tryVerify(() => callCount("mods.games") >= 1, 5000)
+        compare(win.pendingLink, initialLink, "a failed read keeps the link for the next live")
+        nativeBridge.failMethod = ""
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        tryVerify(() => callCount("mods.install") >= 1, 5000)
+        compare(win.pendingLink, "")
+        compare(win.subpage, "skyrim_se")
         win.close()
     }
 
