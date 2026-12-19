@@ -7,6 +7,8 @@ on:
 
 jobs:
   go:
+    # The QML window needs Qt 6.5+ (Lithic uses QtQuick.Effects).
+    # ubuntu-latest is 26.04 with Qt 6.10; 24.04's Qt 6.4 is too old.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -14,69 +16,34 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/web/package-lock.json
       - name: Window build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qt6-base-dev qt6-declarative-dev \
+            qt6-declarative-dev-tools \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-shapes qml6-module-qtquick-effects \
+            qml6-module-qtquick-templates qml6-module-qtquick-window \
+            qml6-module-qttest qml6-module-qtqml \
+            qml6-module-qtqml-workerscript
       - name: gofmt
-        run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^vendor/'))"
+        run: |
+          # shellcheck disable=SC2046
+          test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^vendor/'))"
       - run: go vet ./...
       - run: go test ./...
       - run: go build ./...
-      # The window is a separate module and embeds its bundle with all:dist,
-      # so the bundle has to exist before the host tests can build. Building it
-      # here also typechecks the web app, which nothing else did.
-      - name: Web tests
-        working-directory: frontend/web
-        run: npm ci && npm test
-      - name: Web lint
-        working-directory: frontend/web
-        run: npm run lint
-      - name: Window bundle
-        run: scripts/build-window.sh
+      # The window is a separate module; its Makefile runs the Go tests and
+      # qmltestrunner offscreen in the default style and in Material.
       - name: Window tests
-        working-directory: frontend/host
-        run: go test ./...
+        run: make -C window test
       - name: AppImage
         shell: bash
         run: |
           curl -fsSL -o "$RUNNER_TEMP/appimagetool.AppImage" \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x "$RUNNER_TEMP/appimagetool.AppImage"
-          APPIMAGETOOL="$RUNNER_TEMP/appimagetool.AppImage" scripts/build-appimage.sh 0.0.0-ci x86_64
-
-  e2e:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/web/package-lock.json
-      - name: Install dependencies
-        working-directory: frontend/web
-        run: npm ci
-      - name: Install chromium
-        working-directory: frontend/web
-        run: npx playwright install --with-deps chromium
-      # Playwright starts the demo daemon and Vite itself via webServer in
-      # playwright.config.ts, which only reuses an existing server off CI.
-      - name: End-to-end tests
-        working-directory: frontend/web
-        run: npm run test:e2e
-      - name: Keep the trace on failure
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-trace
-          path: frontend/web/test-results
-          if-no-files-found: ignore
-
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool.AppImage" \
+            scripts/build-appimage.sh 0.0.0-ci x86_64

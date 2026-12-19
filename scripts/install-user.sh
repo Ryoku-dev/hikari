@@ -19,7 +19,7 @@ mkdir -p "$bin"
 (cd "$here" && go build -trimpath -o "$bin/hikarid" ./cmd/hikarid)
 (cd "$here" && go build -trimpath -o "$bin/hikari" ./cmd/hikari)
 "$here/scripts/build-backend.sh" "$data/hikari/amethyst_filegraph.abi3.so"
-"$here/scripts/build-window.sh" "$bin/hikari-ui"
+"$here/scripts/build-window-qml.sh" "$bin/hikari-ui"
 install -m755 "$here/scripts/hikari-app" "$bin/hikari-app"
 install -m755 "$here/scripts/hikari-update" "$bin/hikari-update"
 install -Dm644 "$here/packaging/hikari.svg" "$data/icons/hicolor/scalable/apps/hikari.svg"

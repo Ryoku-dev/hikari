@@ -18,7 +18,7 @@ fi
 "$here/scripts/build-backend.sh" "$dist/amethyst_filegraph.abi3.so"
 install -m755 "$here/scripts/hikari-app" "$here/scripts/hikari-update" "$dist/"
 install -m755 "$here/scripts/install-tarball.sh" "$dist/install.sh"
-"$here/scripts/build-window.sh" "$dist/hikari-ui"
+"$here/scripts/build-window-qml.sh" "$dist/hikari-ui"
 cp "$here/packaging/hikari.desktop" "$here/packaging/hikari.svg" "$here/LICENSE" "$here/NOTICE" "$dist/"
 asset="hikari-$tag-$arch.tar.gz"
 tar -C "$dist" --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner \

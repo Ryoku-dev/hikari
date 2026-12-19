@@ -46,55 +46,37 @@
           buildHikariGoModule =
             pkgs.buildGoModule.override { go = goToolchain; };
 
-          # The React bundle the window embeds. Dependencies come from the
-          # lockfile, so this derivation keeps no hand-written hash.
-          web = pkgs.stdenv.mkDerivation {
-            pname = "hikari-web";
+          # The native Qt Quick window: its own Go module (window/) with the
+          # Lithic QML library vendored and embedded by rcc. The module
+          # replaces hikari with the parent tree, so the whole repo is the
+          # source and the build runs inside window/.
+          hikari-ui = buildHikariGoModule {
+            pname = "hikari-ui";
             inherit version;
-            src = ./frontend/web;
+            src = ./.;
+            sourceRoot = "window";
 
-            nativeBuildInputs = [ pkgs.nodejs_22 pkgs.importNpmLock.npmConfigHook ];
-            npmDeps = pkgs.importNpmLock { npmRoot = ./frontend/web; };
+            vendorHash = null;
+            subPackages = [ "." ];
 
+            buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative ];
+            nativeBuildInputs = [ pkgs.pkg-config pkgs.qt6.wrapQtAppsHook ];
+
+            # The Makefile runs moc and rcc before the cgo build.
             buildPhase = ''
               runHook preBuild
-              npm run build
+              make build
               runHook postBuild
             '';
 
             installPhase = ''
               runHook preInstall
-              mkdir -p "$out"
-              cp -r dist/. "$out"
+              install -Dm755 build/hikari-ui "$out/bin/hikari-ui"
               runHook postInstall
-            '';
-          };
-
-          hikari-ui = buildHikariGoModule {
-            pname = "hikari-ui";
-            inherit version;
-            src = ./frontend/host;
-
-            vendorHash = "sha256-f5dN6aIZ0uMGanKqKd4SUeT/jHbwCYjRRllxRlHhtNc=";
-            subPackages = [ "." ];
-            tags = [ "production" "webkit2_41" ];
-
-            buildInputs = [ pkgs.gtk3 pkgs.webkitgtk_4_1 ];
-            nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook3 ];
-
-            preBuild = ''
-              rm -rf dist
-              cp -r ${web} dist
-            '';
-
-            # The module directory is named host, so name the binary after the
-            # window the packaging expects.
-            postInstall = ''
-              mv "$out/bin/host" "$out/bin/hikari-ui"
             '';
 
             meta = with lib; {
-              description = "Hikari's React window inside a WebKitGTK host";
+              description = "Hikari's native Qt Quick window";
               homepage = "https://github.com/dodo986/hikari";
               license = licenses.gpl3Plus;
               mainProgram = "hikari-ui";
@@ -143,7 +125,7 @@
             '';
 
             meta = with lib; {
-              description = "Native game launcher with a Go daemon and a React window";
+              description = "Native game launcher with a Go daemon and a Qt Quick window";
               homepage = "https://github.com/dodo986/hikari";
               license = licenses.gpl3Plus;
               mainProgram = "hikari-app";

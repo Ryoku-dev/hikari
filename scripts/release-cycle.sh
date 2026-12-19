@@ -70,24 +70,13 @@ fi
 
 echo "Releasing $want (was $current) from $(git rev-parse --short HEAD) to $repo"
 
-# Every place the version is written: the daemon and the web UI (the workflow
-# takes the newer of the two), the flake's package version and the PKGBUILD.
+# Every place the version is written: the daemon, the flake's package
+# version and the PKGBUILD.
 sed -i "s/^\([[:space:]]*version[[:space:]]*=[[:space:]]*\)\"[^\"]*\"/\1\"$want\"/" cmd/hikarid/main.go
-sed -i "s/^\([[:space:]]*\"version\":[[:space:]]*\)\"[^\"]*\"/\1\"$want\"/" frontend/web/package.json
 sed -i "s/^\([[:space:]]*version[[:space:]]*=[[:space:]]*\)\"[^\"]*\";/\1\"$want\";/" flake.nix
 sed -i "s/^pkgver=.*/pkgver=$want/" packaging/PKGBUILD
 
-# package-lock.json carries its own version twice: once at the root and once for
-# the "" package. Both are edited by their line, not by regex: the dependency
-# entries below carry "version" too, at the same indentation as the second one.
-lock=frontend/web/package-lock.json
-root_line=$(grep -n -m1 '^  "version":' "$lock" | cut -d: -f1) || true
-inner_line=$(grep -n -m1 '^      "version":' "$lock" | cut -d: -f1) || true
-[ -n "$root_line" ] && [ -n "$inner_line" ] || die "package-lock.json is not the shape npm writes"
-sed -i "${root_line}s/\"version\": \"[^\"]*\"/\"version\": \"$want\"/" "$lock"
-sed -i "${inner_line}s/\"version\": \"[^\"]*\"/\"version\": \"$want\"/" "$lock"
-
-tracked=(cmd/hikarid/main.go frontend/web/package.json frontend/web/package-lock.json flake.nix packaging/PKGBUILD)
+tracked=(cmd/hikarid/main.go flake.nix packaging/PKGBUILD)
 if git diff --quiet -- "${tracked[@]}"; then
 	die "the tree already says $want; nothing to commit (pick a newer version)"
 fi

@@ -15,7 +15,7 @@ window() {
 
 ui="$(window || true)"
 if [ -z "$ui" ]; then
-	echo "hikari: the window (hikari-ui) is missing; install it or run scripts/build-window.sh" >&2
+	echo "hikari: the window (hikari-ui) is missing; install it or run scripts/build-window-qml.sh" >&2
 	exit 1
 fi
 

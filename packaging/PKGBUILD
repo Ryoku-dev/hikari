@@ -2,12 +2,14 @@
 pkgname=hikari
 pkgver=0.9.4
 pkgrel=1
-pkgdesc="Game launcher: daemon, CLI and the React window (legendary, gogdl, nile, steam, umu)"
+pkgdesc="Game launcher: daemon, CLI and the native Qt window (legendary, gogdl, nile, steam, umu)"
 arch=('x86_64')
 url="https://github.com/dodo986"
 license=('GPL-3.0-or-later')
-depends=('gtk3' 'webkit2gtk-4.1')
-makedepends=('go' 'rust' 'cc' 'nodejs' 'npm' 'gtk3' 'webkit2gtk-4.1')
+# The bridge links Qt6Core/Gui/Qml/Quick (window/qt.go); the QML parts also
+# use Controls, Layouts, Dialogs, Shapes and Effects, all in qt6-declarative.
+depends=('qt6-base' 'qt6-declarative')
+makedepends=('go' 'rust' 'cc' 'qt6-base' 'qt6-declarative')
 optdepends=('umu-launcher: run Proton games through umu'
             'wine: run plain Wine games'
             'legendary: Epic Games store engine'
@@ -16,6 +18,7 @@ optdepends=('umu-launcher: run Proton games through umu'
             'comet: GOG achievements overlay (no package; build from source)'
             'p7zip: extracting OptiScaler releases'
             'steam: launching Steam library games (always through Steam)'
+            'qt6-wayland: native Wayland support (otherwise the window uses XWayland)'
             'python: drive the Amethyst modding backend (Mods page)')
 source=()
 _repo="$startdir/.."
@@ -24,8 +27,8 @@ build() {
   CGO_ENABLED=0 go build -trimpath -mod=vendor -ldflags "-X main.version=$pkgver -X main.commit=$(git rev-parse HEAD 2>/dev/null || true)" -o "$srcdir/hikarid" ./cmd/hikarid
   CGO_ENABLED=0 go build -trimpath -mod=vendor -ldflags "-X main.version=$pkgver -X main.commit=$(git rev-parse HEAD 2>/dev/null || true)" -o "$srcdir/hikari" ./cmd/hikari
   "$_repo/scripts/build-backend.sh" "$srcdir/amethyst_filegraph.abi3.so"
-  # The window: typecheck, bundle, embed, link against WebKitGTK 4.1.
-  "$_repo/scripts/build-window.sh" "$srcdir/hikari-ui"
+  # The window: moc/rcc the Qt bridge and link it against Qt 6.
+  "$_repo/scripts/build-window-qml.sh" "$srcdir/hikari-ui"
 }
 package() {
   install -Dm755 "$srcdir/hikarid" "$pkgdir/usr/bin/hikarid"
