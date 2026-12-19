@@ -101,7 +101,9 @@ PageView {
 
     function refreshAfterAdd(cleanTitle) {
         adding = true
-        Hikari.call("library.refresh", {}, () => {
+        // a local list read, not a store re-sync: the add already succeeded
+        // and a slow or offline store must not turn it into a false failure
+        Hikari.call("library.list", {}, () => {
             adding = false
             addedNeedsRefresh = false
             Hikari.notice("Added " + cleanTitle + " to the library.")
