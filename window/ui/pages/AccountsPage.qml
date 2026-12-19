@@ -3,34 +3,60 @@ import QtQuick.Layouts
 import Lithic
 import ".."
 
-// Store sessions and the Nexus key, ported from the web Accounts page.
-// Sign-in tries the automatic browser
-// flow first and falls back to the manual code flow; both run through the
-// daemon, so a login that takes minutes never blocks another call.
+// Store sessions, import sources and the Nexus key. The source list is the
+// daemon's own (daemon.status, the shared copy About reads), so every source
+// the daemon reports shows here: stores with a sign-in as accounts, import
+// sources as found or not found on this PC. Sign-in tries the automatic
+// browser flow first and falls back to the manual code flow; both run through
+// the daemon, so a login that takes minutes never blocks another call.
 PageView {
     id: page
 
-    property var auth: ({})
     property var nexus: null
-    readonly property var stores: ["epic", "gog", "amazon"]
-    readonly property var storeNames: ({epic: "Epic Games", gog: "GOG", amazon: "Amazon Games"})
-    readonly property int linkedCount: stores.filter(s => auth[s]?.logged_in).length
+    // Names for the sources we know; an unknown source still shows, named
+    // from its id, so new import sources need no change here.
+    readonly property var sourceNames: ({epic: "Epic Games", gog: "GOG", amazon: "Amazon Games",
+                                         heroic: "Heroic", steam: "Steam", local: "Local games"})
+    readonly property var sources: Hikari.status?.stores || []
+    readonly property var sourceById: {
+        const m = {}
+        for (const s of sources) m[s.store] = s
+        return m
+    }
+    // The row models only change when the source set changes, so a status
+    // refresh never rebuilds a row mid-login and drops its code flow.
+    property var accountIds: []
+    property var importIds: []
+    readonly property int linkedCount: accountIds.filter(s => sourceById[s]?.logged_in).length
     // Only the capture harness sets this, to open the manual code flow.
     readonly property string captureState: Lithic.environment("LITHIC_CAPTURE_PATH")
         ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
+    property bool captureOpened: false
 
-    function refresh() { loadAuth(); loadNexus() }
-    function loadAuth() {
-        Hikari.call("auth.status", {}, result => {
-            auth = result.stores || {}
-            if (captureState === "login" && !auth.epic?.logged_in)
-                storeRows.itemAt(0).startManual(false)
-        }, () => {})
+    onSourcesChanged: {
+        const a = sources.filter(s => s.login).map(s => s.store)
+        const i = sources.filter(s => !s.login).map(s => s.store)
+        if (a.join(",") !== accountIds.join(",")) accountIds = a
+        if (i.join(",") !== importIds.join(",")) importIds = i
+        if (!captureOpened && captureState === "login" && accountIds.length
+                && !sourceById[accountIds[0]]?.logged_in) {
+            captureOpened = true
+            Qt.callLater(() => storeRows.itemAt(0).startManual(false))
+        }
     }
+
+    function sourceName(store) {
+        return sourceNames[store] || store.charAt(0).toUpperCase() + store.slice(1)
+    }
+    function importNote(store) {
+        return store === "local" ? "Games you added to Hikari yourself"
+            : "Imports your " + sourceName(store) + " games"
+    }
+    function refresh() { Hikari.refreshStatus(); loadNexus() }
     function loadNexus() {
         Hikari.call("mods.account", {}, result => nexus = result, () => nexus = null)
     }
-    Component.onCompleted: { loadAuth(); loadNexus() }
+    Component.onCompleted: { Hikari.refreshStatus(); loadNexus() }
 
     // The fake bridge in tests records this; the real bridge has no openUrl,
     // so the desktop browser opens it instead.
@@ -42,25 +68,25 @@ PageView {
     Connections {
         target: Hikari
         function onEvent(name, data) {
-            if (name === "auth.changed") loadAuth()
+            if (name === "auth.changed" || name === "library.changed") Hikari.refreshStatus()
         }
     }
 
     PageHeader {
-        lead: "Store sessions and modding keys."
-        facts: [{label: "Connected", value: page.linkedCount + " / " + page.stores.length}]
+        lead: "Store sessions, import sources and modding keys."
+        facts: [{label: "Connected", value: page.linkedCount + " / " + page.accountIds.length}]
     }
 
-    SectionTitle { text: "Store accounts"; index: 1; total: 2 }
+    SectionTitle { text: "Store accounts"; index: 1; total: 3 }
     Repeater {
         id: storeRows
-        model: page.stores
+        model: page.accountIds
         Slab {
             id: storeSlab
             required property var modelData
             required property int index
             readonly property string store: modelData
-            readonly property var st: page.auth[store] || {logged_in: false}
+            readonly property var st: page.sourceById[store] || {logged_in: false}
             property bool busy: false
             property var flow: null
             objectName: "store-" + store
@@ -73,8 +99,8 @@ PageView {
                 busy = true
                 Hikari.call("auth.login.auto", {store}, () => {
                     busy = false
-                    page.loadAuth()
-                    hikari.notify("Signed in to " + page.storeNames[store])
+                    Hikari.refreshStatus()
+                    hikari.notify("Signed in to " + page.sourceName(store))
                 }, () => {
                     // Automatic Chromium login unavailable; fall back to the code flow.
                     busy = false
@@ -91,7 +117,7 @@ PageView {
                     hikari.notify("Finish in your browser, then paste the code")
                 }, error => {
                     busy = false
-                    hikari.notify(page.storeNames[store] + ": " + error)
+                    hikari.notify(page.sourceName(store) + ": " + error)
                 })
             }
             function finish() {
@@ -105,22 +131,22 @@ PageView {
                     busy = false
                     flow = null
                     codeField.text = ""
-                    page.loadAuth()
-                    hikari.notify("Signed in to " + page.storeNames[store])
+                    Hikari.refreshStatus()
+                    hikari.notify("Signed in to " + page.sourceName(store))
                 }, error => {
                     busy = false
-                    hikari.notify(page.storeNames[store] + ": " + error)
+                    hikari.notify(page.sourceName(store) + ": " + error)
                 })
             }
             function signOut() {
                 busy = true
                 Hikari.call("auth.logout", {store}, () => {
                     busy = false
-                    page.loadAuth()
-                    hikari.notify("Signed out of " + page.storeNames[store])
+                    Hikari.refreshStatus()
+                    hikari.notify("Signed out of " + page.sourceName(store))
                 }, error => {
                     busy = false
-                    hikari.notify(page.storeNames[store] + ": " + error)
+                    hikari.notify(page.sourceName(store) + ": " + error)
                 })
             }
 
@@ -130,9 +156,9 @@ PageView {
                 SettingRow {
                     Layout.fillWidth: true
                     first: true
-                    title: page.storeNames[storeSlab.store]
+                    title: page.sourceName(storeSlab.store)
                     detail: storeSlab.st.logged_in
-                        ? (storeSlab.st.user || storeSlab.st.user_id || "Session active")
+                        ? (storeSlab.st.user || "Session active")
                         : storeSlab.busy && !storeSlab.flow ? "Waiting for login window" : "Not signed in"
                     Claim {
                         anchors.verticalCenter: parent.verticalCenter
@@ -202,8 +228,68 @@ PageView {
             }
         }
     }
+    BodyText {
+        visible: !page.accountIds.length
+        muted: true
+        text: Hikari.daemonState === "live" ? "No store sign-ins are reporting."
+            : "Store sign-ins appear once the daemon answers."
+    }
 
-    SectionTitle { text: "Nexus Mods"; index: 2; total: 2 }
+    SectionTitle { text: "Import sources"; index: 2; total: 3 }
+    Panel {
+        spacingInside: 0
+        Repeater {
+            model: page.importIds
+            SettingRow {
+                id: importRow
+                required property var modelData
+                required property int index
+                readonly property string store: modelData
+                readonly property var src: page.sourceById[store] || ({})
+                property bool busy: false
+                objectName: "import-" + store
+                Layout.fillWidth: true
+                first: index === 0
+                title: page.sourceName(store)
+                detail: page.importNote(store)
+                Claim {
+                    // A source that cannot say whether it is on this PC
+                    // gets no state claim rather than a guess.
+                    visible: importRow.src.found !== undefined
+                    anchors.verticalCenter: parent.verticalCenter
+                    tone: importRow.src.found ? "alive" : "idle"
+                    text: importRow.src.found ? "Found" : "Not found"
+                }
+                Action {
+                    visible: !!importRow.src.refresh
+                    text: "Refresh"
+                    kind: "quiet"
+                    glyph: "refresh"
+                    busy: importRow.busy
+                    onClicked: {
+                        importRow.busy = true
+                        Hikari.call("library.refresh", {store: importRow.store}, result => {
+                            importRow.busy = false
+                            Hikari.refreshStatus()
+                            const n = result.refreshed?.[importRow.store]
+                            hikari.notify(page.sourceName(importRow.store) + " refreshed"
+                                + (n !== undefined ? ", " + n + " games" : ""))
+                        }, error => {
+                            importRow.busy = false
+                            hikari.notify(page.sourceName(importRow.store) + ": " + error)
+                        })
+                    }
+                }
+            }
+        }
+        BodyText {
+            visible: !page.importIds.length
+            muted: true
+            text: "Import sources appear once the daemon answers."
+        }
+    }
+
+    SectionTitle { text: "Nexus Mods"; index: 3; total: 3 }
     Slab {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
