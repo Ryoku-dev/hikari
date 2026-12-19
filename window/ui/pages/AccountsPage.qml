@@ -43,6 +43,9 @@ PageView {
         target: Hikari
         function onEvent(name, data) {
             if (name === "auth.changed") loadAuth()
+            // A reconnect re-reads the sessions, as the web link does: the
+            // first read may have failed while the daemon was still starting.
+            else if (name === "daemon.state" && data.state === "live") { loadAuth(); loadNexus() }
         }
     }
 

@@ -29,6 +29,14 @@ ColumnLayout {
     readonly property var problems: (health ?? []).filter(f => f.severity !== "info")
     readonly property var target: ({game: game ? game.id : "", profile: profile})
 
+    // The picker writes currentIndex itself on selection, breaking the
+    // binding below; follow the real profile again whenever it moves.
+    function syncPicker() {
+        profilePicker.currentIndex = game ? game.profiles.indexOf(tab.currentProfile) : -1
+    }
+    onCurrentProfileChanged: syncPicker()
+    onGameChanged: syncPicker()
+
     Layout.fillWidth: true
     Layout.minimumWidth: 0
     spacing: LithicTokens.space.s4
@@ -69,13 +77,24 @@ ColumnLayout {
 
     function toggle(name) {
         if (busy) return
-        Hikari.call("mods.toggle", Object.assign({}, target, {name: name}), result => {
+        // Undo runs from the frame toast, after a profile switch or after
+        // this page is gone: carry a plain snapshot of the target, and keep
+        // its callbacks off page-owned objects.
+        const params = Object.assign({}, target, {name: name})
+        const gen = Hikari.generation
+        Hikari.call("mods.toggle", params, result => {
             tab.reloadRequested()
             tab.note(name + ": " + (result.enabled ? "Enabled" : "Disabled")
                 + ". Deploy to apply to the game folder.",
-                () => Hikari.call("mods.toggle", Object.assign({}, target, {name: name}),
-                    () => tab.reloadRequested(), error => tab.failed(error)))
-        }, error => tab.failed(error))
+                () => Hikari.call("mods.toggle", params,
+                    () => { if (Hikari.generation === gen) tab.reloadRequested() },
+                    message => hikari.notify(message)))
+        }, error => {
+            // Refetch so the list matches the backend even when it changed
+            // the mod before failing.
+            tab.reloadRequested()
+            tab.failed(error)
+        })
     }
 
     function removeMod(name) {
@@ -92,6 +111,7 @@ ColumnLayout {
         spacing: LithicTokens.space.s2
 
         Picker {
+            id: profilePicker
             objectName: "profilePicker"
             visible: !!game && game.profiles.length > 1
             options: game ? game.profiles : []
@@ -236,11 +256,22 @@ ColumnLayout {
             RowLayout {
                 spacing: LithicTokens.space.s3
                 Toggle {
-                    checked: modelData.enabled
+                    id: knob
                     enabled: !tab.busy
                     Accessible.name: "Toggle " + modelData.name
                     Layout.alignment: Qt.AlignVCenter
-                    onToggled: tab.toggle(modelData.name)
+                    // Controlled like the web switch: a click never flips the
+                    // row itself, the refetched enabled state does, so a
+                    // failed toggle cannot leave the switch lying.
+                    onToggled: {
+                        knob.checked = modelData.enabled
+                        tab.toggle(modelData.name)
+                    }
+                }
+                Binding {
+                    target: knob
+                    property: "checked"
+                    value: modelData.enabled
                 }
                 Action {
                     text: "Uninstall"

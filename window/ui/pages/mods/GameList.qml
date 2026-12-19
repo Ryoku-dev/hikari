@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import "../.."
+import "../library"
 
 // The moddable titles, grouped as the web list groups them: deployed, ready
 // to mod, and the ones still waiting for a game folder.
@@ -9,6 +10,7 @@ ColumnLayout {
     id: list
 
     property var games: []
+    property var library: []
     property var status: null
     property string selectedId: ""
     property bool showUnconfigured: false
@@ -30,7 +32,10 @@ ColumnLayout {
     }
 
     component ConfiguredRow: Tablet {
+        id: row
         required property var modelData
+        // the library's cached cover when it knows this title, as the web list
+        readonly property var cover: list.library.find(g => g.id === modelData.id) ?? null
         Layout.fillWidth: true
         title: modelData.name
         facts: [modelData.deployed_profile ?? (modelData.profiles[0] ?? ""),
@@ -38,8 +43,12 @@ ColumnLayout {
         tone: modelData.deploy_active ? "alive" : "idle"
         selected: modelData.id === list.selectedId
         claim: modelData.deploy_active ? "Deployed" : ""
-        mark: glyphMark
+        mark: row.cover ? artMark : glyphMark
         onClicked: list.openGame(modelData)
+        Component {
+            id: artMark
+            GameArt { game: row.cover; variant: "thumb"; objectName: "modGameArt" }
+        }
     }
 
     Empty {

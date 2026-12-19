@@ -26,6 +26,7 @@ TestCase {
         property bool premium: false
         property bool backendAvailable: true
         property bool gamesEmpty: false
+        property bool daemonDown: false
         property bool morePages: false
         property string failMethod: ""
         property bool filesEmpty: false
@@ -38,7 +39,7 @@ TestCase {
             {id: "skyrim_se", name: "Skyrim Special Edition", configured: true, path: "/games/Skyrim",
              profiles: ["default", "vanilla-plus"], nexus_domain: "skyrimspecialedition", deploy_active: false},
             {id: "cyberpunk_2077", name: "Cyberpunk 2077", configured: true, path: "/games/Cyberpunk",
-             profiles: ["default"], nexus_domain: "cyberpunk2077", deploy_active: true, deployed_profile: "default"},
+             profiles: ["default", "modded"], nexus_domain: "cyberpunk2077", deploy_active: true, deployed_profile: "default"},
             {id: "baldurs_gate_3", name: "Baldur's Gate 3", configured: false, profiles: [],
              nexus_domain: "baldursgate3", store: "steam", deploy_active: false}
         ]
@@ -59,6 +60,7 @@ TestCase {
 
         function call(id, method, params) {
             calls = calls.concat([[method, params]])
+            if (daemonDown) { response(id, "", "hikarid is not answering"); return }
             if (method === "daemon.status") {
                 response(id, JSON.stringify({version: "0.9.4", stores: []}), "")
                 return
@@ -82,6 +84,10 @@ TestCase {
                 return
             case "mods.account":
                 response(id, JSON.stringify({stored: signedIn, premium: premium, user: signedIn ? "tester" : ""}), "")
+                return
+            case "library.list":
+                response(id, JSON.stringify({games: [{id: "skyrim_se", store: "steam",
+                    title: "Skyrim Special Edition", artwork: {cover: "/art/skyrim.png"}}]}), "")
                 return
             case "mods.installed":
                 response(id, JSON.stringify({game: p.game, profile: p.profile || "default", mods: installedFixture}), "")
@@ -172,6 +178,7 @@ TestCase {
         nativeBridge.premium = false
         nativeBridge.backendAvailable = true
         nativeBridge.gamesEmpty = false
+        nativeBridge.daemonDown = false
         nativeBridge.morePages = false
         nativeBridge.failMethod = ""
         nativeBridge.filesEmpty = false
@@ -226,6 +233,18 @@ TestCase {
     function modsPage(win) {
         const stage = findChild(win.contentItem, "stage")
         return stage.item
+    }
+
+    function test_gameListShowsLibraryCover() {
+        const win = openMods()
+        waitGames(win)
+        const skyrim = findButton(win.contentItem, "Skyrim Special Edition")
+        verify(skyrim)
+        tryVerify(() => findChild(skyrim, "modGameArt"), 5000)
+        compare(findChild(skyrim, "modGameArt").game.id, "skyrim_se")
+        const cyberpunk = findButton(win.contentItem, "Cyberpunk 2077")
+        verify(!findChild(cyberpunk, "modGameArt"), "a game without library art keeps the glyph")
+        win.close()
     }
 
     function test_loadingThenGameGroups() {
@@ -310,6 +329,29 @@ TestCase {
         win.close()
     }
 
+    function test_jobPanelWithoutGame() {
+        nativeBridge.gamesEmpty = true
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "No moddable titles detected"), 5000)
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "j", game: "",
+            phase: "setting up", current: 0, total: 0, message: "installing packages"}))
+        const panel = findChild(win.contentItem, "pageJobPanel")
+        verify(panel, "no job panel while no game is selected")
+        tryVerify(() => panel.visible)
+        verify(findText(panel, "setting up 0/0"))
+        findButton(panel, "Cancel").clicked()
+        compare(callCount("mods.cancel"), 1)
+        // with a game open the game view owns the panel instead
+        nativeBridge.gamesEmpty = false
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", ok: true}))
+        waitGames(win)
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "j2", game: "skyrim_se",
+            phase: "deploying", current: 1, total: 2}))
+        tryVerify(() => !panel.visible)
+        verify(findText(win.contentItem, "deploying 1/2"))
+        win.close()
+    }
+
     function test_restoreDeployedGame() {
         const win = openMods()
         waitGames(win)
@@ -353,6 +395,59 @@ TestCase {
         win.close()
     }
 
+    function test_failedToggleRestoresSwitch() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        const knob = findToggle(win.contentItem, "Toggle SkyUI")
+        compare(knob.checked, true)
+        nativeBridge.failMethod = "mods.toggle"
+        knob.click()
+        tryVerify(() => findText(win.contentItem, "Mods error: the backend said no"), 5000)
+        // the row refetches and the switch shows the true state again
+        tryVerify(() => {
+            const k = findToggle(win.contentItem, "Toggle SkyUI")
+            return k && k.checked === true
+        }, 5000)
+        win.close()
+    }
+
+    function test_undoTargetsTheToggledProfile() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        findToggle(win.contentItem, "Toggle SkyUI").click()
+        tryVerify(() => callCount("mods.toggle") === 1)
+        // switch profile while the toast is up: Undo must still hit the first
+        const picker = findChild(win.contentItem, "profilePicker")
+        picker.currentIndex = 1
+        picker.activated(1)
+        tryVerify(() => lastParams("mods.installed").profile === "vanilla-plus", 5000)
+        findButton(win.contentItem, "Undo").clicked()
+        tryVerify(() => callCount("mods.toggle") === 2)
+        compare(lastParams("mods.toggle").profile, "default")
+        compare(lastParams("mods.toggle").game, "skyrim_se")
+        win.close()
+    }
+
+    function test_undoWorksAfterLeavingMods() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        findToggle(win.contentItem, "Toggle SkyUI").click()
+        tryVerify(() => callCount("mods.toggle") === 1)
+        win.navigate("library")
+        // let the stage finish destroying the mods page before Undo runs
+        wait(100)
+        const undo = findButton(win.contentItem, "Undo")
+        verify(undo, "the toggle notice must outlive the page")
+        undo.clicked()
+        tryVerify(() => callCount("mods.toggle") === 2)
+        compare(lastParams("mods.toggle").profile, "default")
+        compare(lastParams("mods.toggle").game, "skyrim_se")
+        win.close()
+    }
+
     function test_browseSignInSearchSortAndMore() {
         nativeBridge.morePages = true
         const win = openMods()
@@ -380,6 +475,32 @@ TestCase {
         verify(more, "no Load more while more is set")
         more.clicked()
         compare(lastParams("mods.browse").page, 1)
+        win.close()
+    }
+
+    function test_browseSurvivesAccountRefresh() {
+        nativeBridge.signedIn = true
+        nativeBridge.morePages = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => callCount("mods.browse") >= 1, 5000)
+        const search = findChild(browse, "nexusSearch")
+        search.text = "ui"
+        findButton(browse, "Search").clicked()
+        compare(lastParams("mods.browse").query, "ui")
+        findButton(browse, "Load more").clicked()
+        compare(lastParams("mods.browse").page, 1)
+        tryVerify(() => browse.result && browse.result.results.length === 2, 5000)
+        const before = callCount("mods.browse")
+        // a finished job refreshes the account object; the results must stand
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", ok: true}))
+        tryVerify(() => callCount("mods.account") >= 2, 5000)
+        compare(callCount("mods.browse"), before)
+        compare(browse.result.results.length, 2)
+        compare(search.text, "ui")
         win.close()
     }
 
@@ -496,6 +617,27 @@ TestCase {
         win.close()
     }
 
+    function test_nxmLinkWaitsForLiveDaemon() {
+        initialLink = "nxm://skyrimspecialedition/mods/12604/files/1?key=k&expires=1"
+        nativeBridge.daemonDown = true
+        const win = createTemporaryObject(app, testCase)
+        verify(win)
+        // the link waits: nothing is consumed while the daemon is down
+        compare(win.pendingLink, initialLink)
+        compare(callCount("mods.install"), 0)
+        nativeBridge.daemonDown = false
+        nativeBridge.failMethod = "mods.games"
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        tryVerify(() => callCount("mods.games") >= 1, 5000)
+        compare(win.pendingLink, initialLink, "a failed read keeps the link for the next live")
+        nativeBridge.failMethod = ""
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        tryVerify(() => callCount("mods.install") >= 1, 5000)
+        compare(win.pendingLink, "")
+        compare(win.subpage, "skyrim_se")
+        win.close()
+    }
+
     function test_nxmLinkWithoutMatchingGame() {
         initialLink = "nxm://unknowndomain/mods/1/files/2"
         const win = openMods()
@@ -565,6 +707,38 @@ TestCase {
         win.close()
     }
 
+    function test_profilePickerFollowsGameSwitch() {
+        const win = openMods()
+        waitGames(win)
+        const picker = findChild(win.contentItem, "profilePicker")
+        tryVerify(() => picker.visible, 5000)
+        // a real selection writes currentIndex inside the picker
+        picker.currentIndex = 1
+        picker.activated(1)
+        tryVerify(() => lastParams("mods.installed").profile === "vanilla-plus", 5000)
+        findButton(win.contentItem, "Cyberpunk 2077").clicked()
+        // the picker must show game B's real profile, not game A's index
+        tryVerify(() => {
+            const p = findChild(win.contentItem, "profilePicker")
+            return p && p.currentIndex === 0 && p.value === "default"
+        }, 5000)
+        win.close()
+    }
+
+    function test_plainModsRouteReselectsFirstGame() {
+        const win = openMods()
+        waitGames(win)
+        win.navigate("mods/cyberpunk_2077")
+        tryCompare(win, "subpage", "cyberpunk_2077")
+        // the sidebar's Mods row goes back to the plain route
+        win.navigate("mods")
+        const page = modsPage(win)
+        tryCompare(page, "selectedId", "skyrim_se")
+        const view = findChild(win.contentItem, "gameView")
+        verify(view.visible, "the empty pane replaced the first game's view")
+        win.close()
+    }
+
     function test_setFolderConfigures() {
         const win = openMods()
         waitGames(win)
@@ -596,6 +770,31 @@ TestCase {
             const button = findButton(win.contentItem, "Sign out")
             return !button || !button.visible
         }, 5000)
+        win.close()
+    }
+
+    function test_browseRowShowsSummary() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findChild(browse, "browseRow"), 5000)
+        const row = findChild(browse, "browseRow")
+        const summary = findChild(row, "browseSummary")
+        verify(summary, "no summary label on the browse row")
+        compare(summary.text, "A better interface.")
+        verify(summary.visible)
+        // without a summary the row keeps the standard height
+        nativeBridge.browseFixture[0].summary = ""
+        browse.search(0, true, "", browse.sorts[browse.sortIndex])
+        tryVerify(() => {
+            const r = findChild(browse, "browseRow")
+            return r && !findChild(r, "browseSummary").visible
+                && r.implicitHeight === Lithic.style.size.tabletHeight
+        }, 5000)
+        nativeBridge.browseFixture[0].summary = "A better interface."
         win.close()
     }
 

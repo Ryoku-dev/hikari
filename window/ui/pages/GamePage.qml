@@ -30,6 +30,13 @@ PageView {
     property var runState: null
     property var wineList: []
     property string pickedOptionName: ""
+    // Unapplied drafts live here, above the tab Loader, so a tab switch
+    // keeps them; the tab edits them through draftEdited.
+    property string exeDraft: ""
+    property string prefixDraft: ""
+    property string savesDraft: ""
+    property string argsDraft: ""
+    property var prevSettings: null
     // The capture harness asks for a tab by name; a person always lands on Overview.
     property int tab: {
         const asked = Lithic.environment("LITHIC_GAME_TAB")
@@ -76,6 +83,24 @@ PageView {
         // The frame heading names the title once it loads, never the raw id.
         hikari.detailTitle = game?.title || ""
         if (!game?.installed && tab > 0) tab = 0
+        // A game reload (an update finished) rebuilds the dry-run plan the
+        // open logs tab shows, as the web detail effect does.
+        if (tab === 2) logsLoader.item?.reload()
+    }
+    // A reload only replaces a field the reader has not edited: a draft
+    // still equal to the last saved value follows the new one.
+    onSettingsChanged: {
+        const next = settings
+        const prev = prevSettings
+        prevSettings = next
+        if (!next) {
+            exeDraft = ""; prefixDraft = ""; savesDraft = ""; argsDraft = ""
+            return
+        }
+        if (!prev || exeDraft === (prev.target_exe ?? "")) exeDraft = next.target_exe ?? ""
+        if (!prev || prefixDraft === (prev.wine_prefix ?? "")) prefixDraft = next.wine_prefix ?? ""
+        if (!prev || savesDraft === (prev.saves_path ?? "")) savesDraft = next.saves_path ?? ""
+        if (!prev || argsDraft === (prev.launcher_args ?? "")) argsDraft = next.launcher_args ?? ""
     }
 
     function loadAll() {
@@ -383,9 +408,14 @@ PageView {
     Binding { target: settingsLoader.item; property: "options"; value: page.options }
     Binding { target: settingsLoader.item; property: "wineList"; value: page.wineList }
     Binding { target: settingsLoader.item; property: "pickedOptionName"; value: page.pickedOptionName }
+    Binding { target: settingsLoader.item; property: "exeDraft"; value: page.exeDraft }
+    Binding { target: settingsLoader.item; property: "prefixDraft"; value: page.prefixDraft }
+    Binding { target: settingsLoader.item; property: "savesDraft"; value: page.savesDraft }
+    Binding { target: settingsLoader.item; property: "argsDraft"; value: page.argsDraft }
     Connections {
         target: settingsLoader.item
         function onPatch(change, description) { page.applySettings(change, description) }
+        function onDraftEdited(field, value) { page[field + "Draft"] = value }
         function onOptionPicked(name) { page.pickedOptionName = name }
         function onSyncSaves(direction) { page.syncSaves(direction) }
         function onGetLatestProton() { page.getLatestProton() }

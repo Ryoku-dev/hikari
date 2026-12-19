@@ -12,6 +12,7 @@ T.AbstractButton {
 
     property var mod: null
     property string facts: ""
+    property string summary: ""
     property bool first: true
     property bool last: true
 
@@ -21,7 +22,10 @@ T.AbstractButton {
     readonly property bool pictured: picture.status === Image.Ready
 
     text: mod?.name || ""
-    implicitHeight: Lithic.style.size.tabletHeight
+    // the summary clamps to two lines under the facts; a row without one
+    // keeps the standard tablet height
+    implicitHeight: Math.max(Lithic.style.size.tabletHeight,
+                             copy.implicitHeight + LithicTokens.space.s2 * 2)
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
     Accessible.name: text
@@ -84,6 +88,17 @@ T.AbstractButton {
                 typeRole: "caption"
                 inkRole: "fg2"
                 maximumLineCount: 1
+            }
+            Label {
+                objectName: "browseSummary"
+                width: parent.width
+                visible: row.summary !== ""
+                text: row.summary
+                typeRole: "detail"
+                inkRole: "fg3"
+                maximumLineCount: 2
+                wrapMode: Text.Wrap
+                elide: Text.ElideRight
             }
         }
         Item {

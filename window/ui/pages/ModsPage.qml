@@ -13,6 +13,7 @@ PageView {
 
     property var status: null
     property var games: []
+    property var library: []
     property var account: null
     property var job: null
     property string error: ""
@@ -51,7 +52,7 @@ PageView {
 
     function refreshMods() {
         if (!loaded) loading = true
-        let left = 3
+        let left = 4
         let broken = false
         const settle = () => {
             if (--left > 0) return
@@ -77,8 +78,10 @@ PageView {
             }
             settle()
         }, message => { broken = true; fail(message); settle() })
+        // Covers for the game list; a failed read just leaves the glyphs.
+        Hikari.call("library.list", {}, result => { library = result.games ?? []; settle() },
+            () => settle())
     }
-
     // The query carries a short lived download key, so the url is never rebuilt from parts.
     function parseNxm(raw) {
         if (!raw.startsWith("nxm://")) return null
@@ -105,7 +108,20 @@ PageView {
             hikari.navigate("mods/" + encodeURIComponent(match.id))
             Hikari.call("mods.install", {game: match.id, url: link.url})
             refreshMods()
-        }, message => fail(message))
+        }, message => {
+            // Keep the link for the next live transition instead of losing it.
+            hikari.pendingLink = raw
+            fail(message)
+        })
+    }
+
+    // A cold daemon can outlast the call retries, so the link is consumed
+    // only once the daemon is live, here or on the live event below.
+    function consumeLink() {
+        if (!hikari.pendingLink) return
+        const link = hikari.pendingLink
+        hikari.pendingLink = ""
+        handleLink(link)
     }
 
     function setFolder(g) {
@@ -180,7 +196,15 @@ PageView {
 
     Connections {
         target: hikari
-        function onSubpageChanged() { page.selectedId = decodeURIComponent(hikari.subpage) }
+        function onSubpageChanged() {
+            page.selectedId = decodeURIComponent(hikari.subpage)
+            // Back on the plain mods route, keep the first game open as the
+            // web list does, instead of dropping to the empty pane.
+            if (!page.selectedId && page.games.length > 0) {
+                const first = page.games.find(g => g.configured) ?? page.games[0]
+                page.selectedId = first.id
+            }
+        }
     }
 
     Connections {
@@ -200,19 +224,20 @@ PageView {
                 if (data && data.ok) { page.revision += 1; page.refreshMods() }
                 else if (data && data.error) page.error = data.error
             } else if (name === "daemon.state") {
-                if (data.state === "live") page.refreshMods()
+                if (data.state === "live") {
+                    page.consumeLink()
+                    page.refreshMods()
+                }
             }
         }
     }
 
     Component.onCompleted: {
         selectedId = decodeURIComponent(hikari.subpage)
-        if (hikari.pendingLink) {
-            const link = hikari.pendingLink
-            hikari.pendingLink = ""
-            handleLink(link)
+        if (Hikari.daemonState === "live") {
+            consumeLink()
+            refreshMods()
         }
-        if (Hikari.daemonState === "live") refreshMods()
         if (captureState === "key") keyDialog.open()
     }
 
@@ -262,6 +287,16 @@ PageView {
         }
     }
 
+    // A job can run with no game selected (the one-time backend setup), so
+    // its progress and Cancel stay reachable here too; the game view owns
+    // the panel once a game is open.
+    JobPanel {
+        objectName: "pageJobPanel"
+        job: page.game ? null : page.job
+        lastLog: page.logLine
+        authUrl: page.authUrl
+    }
+
     Slab {
         visible: !!page.error
         tone: "failed"
@@ -282,6 +317,7 @@ PageView {
     GameList {
         visible: !page.loading
         games: page.games
+        library: page.library
         status: page.status
         selectedId: page.selectedId
         onOpenGame: g => hikari.navigate("mods/" + encodeURIComponent(g.id))

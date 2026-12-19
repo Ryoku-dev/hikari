@@ -33,7 +33,7 @@ Panel {
         changed: !!(switches.settings && switches.settings[row.field])
         unavailable: row.reason
         activatable: row.reason === ""
-        onActivated: switches.patchField(row.field, !switches.settings[row.field], row.title)
+        onActivated: if (switches.settings) switches.patchField(row.field, !switches.settings[row.field], row.title)
         onResetRequested: switches.patchField(row.field, false, row.title)
         Toggle {
             id: knob

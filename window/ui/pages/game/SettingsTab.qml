@@ -17,11 +17,12 @@ ColumnLayout {
     property var wineList: []
     property string pickedOptionName: ""
 
+    // The page owns the drafts so they survive a tab switch; edits go back
+    // through draftEdited and the page binds the new values in.
     property string exeDraft: ""
     property string prefixDraft: ""
     property string savesDraft: ""
     property string argsDraft: ""
-    property var prevSettings: null
 
     readonly property bool isProton: (settings?.wine_version?.type ?? "") === "proton"
     readonly property var wineOptions: [{label: "System Wine"}].concat(
@@ -34,6 +35,7 @@ ColumnLayout {
     }
 
     signal patch(var change, string description)
+    signal draftEdited(string field, string value)
     signal optionPicked(string name)
     signal syncSaves(string direction)
     signal getLatestProton()
@@ -41,49 +43,44 @@ ColumnLayout {
 
     spacing: Lithic.style.size.slabTitleGap
 
-    // A reload only replaces a field the reader has not edited: the draft
-    // still equal to the last saved value follows the new one.
-    onSettingsChanged: {
-        const next = settings
-        const prev = prevSettings
-        prevSettings = next
-        if (!next) {
-            exeDraft = ""; prefixDraft = ""; savesDraft = ""; argsDraft = ""
-            return
-        }
-        if (!prev || exeDraft === (prev.target_exe ?? "")) exeDraft = next.target_exe ?? ""
-        if (!prev || prefixDraft === (prev.wine_prefix ?? "")) prefixDraft = next.wine_prefix ?? ""
-        if (!prev || savesDraft === (prev.saves_path ?? "")) savesDraft = next.saves_path ?? ""
-        if (!prev || argsDraft === (prev.launcher_args ?? "")) argsDraft = next.launcher_args ?? ""
-    }
-
     FileDialog {
         id: exePicker
         title: "Choose game executable"
         onAccepted: {
-            tab.exeDraft = Hikari.localPath(exePicker.selectedFile)
-            tab.patch({target_exe: tab.exeDraft}, "Updated executable")
+            const path = Hikari.localPath(exePicker.selectedFile)
+            tab.draftEdited("exe", path)
+            tab.patch({target_exe: path}, "Updated executable")
         }
     }
     FolderDialog {
         id: prefixPicker
         title: "Choose prefix folder"
         onAccepted: {
-            tab.prefixDraft = Hikari.localPath(prefixPicker.selectedFolder)
-            tab.patch({wine_prefix: tab.prefixDraft}, "Updated Wine prefix")
+            const path = Hikari.localPath(prefixPicker.selectedFolder)
+            tab.draftEdited("prefix", path)
+            tab.patch({wine_prefix: path}, "Updated Wine prefix")
         }
     }
     FolderDialog {
         id: savesPicker
         title: "Choose saves folder"
         onAccepted: {
-            tab.savesDraft = Hikari.localPath(savesPicker.selectedFolder)
-            tab.patch({saves_path: tab.savesDraft}, "Updated save path")
+            const path = Hikari.localPath(savesPicker.selectedFolder)
+            tab.draftEdited("saves", path)
+            tab.patch({saves_path: path}, "Updated save path")
         }
     }
 
+    // The web settings body waits for the per-title settings; rows drawn
+    // over null settings would throw on a click.
+    Slab {
+        visible: !tab.settings
+        Layout.fillWidth: true
+        BodyText { width: parent.width; text: "Loading per-title settings..."; muted: true }
+    }
+
     Panel {
-        visible: tab.options.length > 0
+        visible: !!tab.settings && tab.options.length > 0
         title: "Launch option"
         spacingInside: 0
         SettingRow {
@@ -106,6 +103,7 @@ ColumnLayout {
     }
 
     Panel {
+        visible: !!tab.settings
         title: "Executable and compatibility"
         spacingInside: 0
 
@@ -158,19 +156,27 @@ ColumnLayout {
             detail: "Override when the launcher needs a pre-loader or mod loader binary"
             changed: !!tab.settings?.target_exe
             onResetRequested: {
-                tab.exeDraft = ""
+                tab.draftEdited("exe", "")
                 tab.patch({target_exe: ""}, "Cleared custom executable")
             }
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
-                PathField {
+                TextField {
+                    id: exeField
                     objectName: "exeField"
-                    kind: "file"
-                    path: tab.exeDraft
-                    placeholder: tab.game?.executable || "Default game executable"
-                    onEdited: path => tab.exeDraft = path
-                    onChooseRequested: exePicker.open()
+                    width: 320
+                    mono: true
+                    placeholderText: tab.game?.executable || "Default game executable"
+                    onTextEdited: tab.draftEdited("exe", text)
+                }
+                Plaque {
+                    objectName: "chooseExe"
+                    kind: "quiet"
+                    small: true
+                    glyph: "folder_open"
+                    text: "Choose"
+                    onClicked: exePicker.open()
                 }
                 Plaque {
                     objectName: "applyExe"
@@ -190,19 +196,27 @@ ColumnLayout {
             detail: "Directory holding registry and Windows runtime files"
             changed: !!tab.settings?.wine_prefix
             onResetRequested: {
-                tab.prefixDraft = ""
+                tab.draftEdited("prefix", "")
                 tab.patch({wine_prefix: ""}, "Reset Wine prefix")
             }
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
-                PathField {
+                TextField {
+                    id: prefixField
                     objectName: "prefixField"
-                    kind: "folder"
-                    path: tab.prefixDraft
-                    placeholder: "One prefix per game"
-                    onEdited: path => tab.prefixDraft = path
-                    onChooseRequested: prefixPicker.open()
+                    width: 320
+                    mono: true
+                    placeholderText: "One prefix per game"
+                    onTextEdited: tab.draftEdited("prefix", text)
+                }
+                Plaque {
+                    objectName: "choosePrefix"
+                    kind: "quiet"
+                    small: true
+                    glyph: "folder_open"
+                    text: "Choose"
+                    onClicked: prefixPicker.open()
                 }
                 Plaque {
                     objectName: "applyPrefix"
@@ -222,7 +236,7 @@ ColumnLayout {
             detail: "Additional command-line flags passed to the game process"
             changed: !!tab.settings?.launcher_args
             onResetRequested: {
-                tab.argsDraft = ""
+                tab.draftEdited("args", "")
                 tab.patch({launcher_args: ""}, "Cleared launcher arguments")
             }
             Flow {
@@ -234,7 +248,7 @@ ColumnLayout {
                     width: 320
                     mono: true
                     placeholderText: "-fullscreen"
-                    onTextEdited: tab.argsDraft = text
+                    onTextEdited: tab.draftEdited("args", text)
                 }
                 Plaque {
                     objectName: "applyArgs"
@@ -254,19 +268,27 @@ ColumnLayout {
             detail: "Folder used when syncing cloud saves"
             changed: !!tab.settings?.saves_path
             onResetRequested: {
-                tab.savesDraft = ""
+                tab.draftEdited("saves", "")
                 tab.patch({saves_path: ""}, "Cleared save path")
             }
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
-                PathField {
+                TextField {
+                    id: savesField
                     objectName: "savesField"
-                    kind: "folder"
-                    path: tab.savesDraft
-                    placeholder: "Save directory"
-                    onEdited: path => tab.savesDraft = path
-                    onChooseRequested: savesPicker.open()
+                    width: 320
+                    mono: true
+                    placeholderText: "Save directory"
+                    onTextEdited: tab.draftEdited("saves", text)
+                }
+                Plaque {
+                    objectName: "chooseSaves"
+                    kind: "quiet"
+                    small: true
+                    glyph: "folder_open"
+                    text: "Choose"
+                    onClicked: savesPicker.open()
                 }
                 Plaque {
                     objectName: "applySaves"
@@ -297,15 +319,22 @@ ColumnLayout {
     }
 
     SwitchPanel {
+        visible: !!tab.settings
         settings: tab.settings
         store: tab.game?.store || ""
         onPatch: (change, description) => tab.patch(change, description)
     }
 
-    SectionTitle { text: "Installed builds" }
+    SectionTitle { visible: !!tab.settings; text: "Installed builds" }
     WinePanel {
+        visible: !!tab.settings
         onEnginesChanged: tab.wineChanged()
     }
 
+    // The fields report only typed edits; follow the drafts back into them,
+    // as the arguments row does, so Apply shows while the reader is typing.
+    onExeDraftChanged: exeField.text = exeDraft
+    onPrefixDraftChanged: prefixField.text = prefixDraft
+    onSavesDraftChanged: savesField.text = savesDraft
     onArgsDraftChanged: argsField.text = argsDraft
 }
