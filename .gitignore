@@ -16,3 +16,9 @@ vkd3d-proton.cache*
 # Python leftovers from local checks
 __pycache__/
 *.pyc
+
+# Native QML window build output (window/Makefile regenerates the moc and rcc)
+/window/build/
+/window/window
+/window/bridge_generated.moc
+/window/resources_generated.cpp

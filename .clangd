@@ -1,0 +1,21 @@
+# Editor flags for the Qt bridge (window/qt.cpp). The real build gets
+# these from cgo pkg-config; clangd needs them spelled out.
+CompileFlags:
+  Add:
+    - -std=c++17
+    - -I/usr/include/qt6/QtQuick
+    - -I/usr/include/qt6
+    - -DQT_QUICK_LIB
+    - -I/usr/include/qt6/QtOpenGL
+    - -DQT_OPENGL_LIB
+    - -I/usr/include/qt6/QtGui
+    - -DQT_GUI_LIB
+    - -I/usr/include/qt6/QtQml
+    - -DQT_QML_LIB
+    - -I/usr/include/qt6/QtQmlIntegration
+    - -DQT_QMLINTEGRATION_LIB
+    - -I/usr/include/qt6/QtNetwork
+    - -DQT_NETWORK_LIB
+    - -I/usr/include/qt6/QtCore
+    - -DQT_CORE_LIB
+    - -I/usr/lib/qt6/mkspecs/linux-g++

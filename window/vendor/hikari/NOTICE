@@ -1,0 +1,46 @@
+Hikari
+
+Hikari is distributed under the GNU General Public License version 3 or
+later (see LICENSE).
+
+Hikari is an independent implementation of a game launcher for the Ryoku
+Linux desktop. It re-implements orchestration behaviour documented by the
+following projects, whose source was used as a behavioural reference only
+(no source code is copied from them):
+
+- Heroic Games Launcher (GPL-3.0) — engine invocation (legendary, gogdl,
+  nile, comet), on-disk config formats, launch pipeline, install progress
+  parsing. https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher
+- OptiTux (no license file; behaviour reference only) — OptiScaler
+  integration behaviour: GPU detection, per-game install layout, INI
+  profile patching. https://github.com/Spexxl/OptiTux
+- Ryoku (GPL-3.0) — daemon socket conventions, TOML config persistence
+  pattern, packaging conventions. https://github.com/Ryoku-dev/ryoku
+
+Hikari bundles, and therefore distributes, Amethyst Mod Manager's headless
+modding backend under the same GPL-3.0-or-later terms. The copy under
+internal/mods/backend is a byte-exact snapshot of upstream src/ for the
+non-graphical trees plus its native filegraph crate; provenance, the exact
+upstream revision, the excluded Qt trees and the sync procedure are in
+internal/mods/backend/README.md. Nothing in that tree is modified by hand.
+
+- Amethyst Mod Manager (GPL-3.0-or-later)
+  https://github.com/Amethyst-Mod-Manager/Amethyst-Mod-Manager
+
+The AppImage bundles, and therefore distributes, the store engines it drives:
+legendary (Heroic-Games-Launcher/legendary, GPL-3.0), gogdl
+(Heroic-Games-Launcher/heroic-gogdl, GPL-3.0), nile (imLinguin/nile, GPL-3.0)
+and comet (imLinguin/comet, GPL-3.0), as the prebuilt Linux binaries their own
+releases publish, unmodified. scripts/fetch-engines.sh pins the versions and
+verifies each download against its published sha256. Their licenses apply to
+themselves.
+
+Hikari runs, but does not distribute, the following third-party tools:
+umu-launcher, Proton, Wine, and the Amethyst Mod Manager's modding backend.
+Their licenses apply to themselves.
+
+The Mods page drives Amethyst's own Python backend (GPL-3.0) as a child
+process instead of re-implementing it; nothing from its tree is copied or
+linked. The bridge that speaks to it, internal/mods/bridge/modbridge.py, is
+Hikari's own code and is covered by Hikari's license.
+https://github.com/ChrisDKN/Amethyst-Mod-Manager
