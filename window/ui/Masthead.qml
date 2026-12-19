@@ -74,10 +74,14 @@ Item {
             font.letterSpacing: 1.2
             inkRole: "fg2"
             Timer {
-                running: clock.visible
+                objectName: "clockTimer"
+                // the sheet's clock is ambient life: it ticks only while the
+                // window is focused and motion is allowed, as the Hub's does
+                running: clock.visible && hikari.active && !Lithic.reduceMotion
                 repeat: true
                 interval: 1000
                 onTriggered: clock.text = Qt.formatTime(new Date(), "hh:mm")
+                onRunningChanged: if (running) clock.text = Qt.formatTime(new Date(), "hh:mm")
             }
         }
     }

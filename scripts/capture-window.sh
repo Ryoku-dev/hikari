@@ -20,6 +20,7 @@
 #   settings:logs        scrolled to the artwork key and the log
 #   downloads:busy       an install in flight and a game running
 #   downloads:canceled   a canceled install waiting to be dismissed
+#   now:running          a demo game launched while the window listens
 #
 # A detail route may also carry a tab query: game/epic/<id>?tab=settings,
 # optionally &scroll=end. The route goes to --page, the state to the page
@@ -151,6 +152,14 @@ for entry in "${specs[@]}"; do
 				sleep 0.7
 				rpc game.install.cancel '{"store":"epic","id":"demo-epic-3"}' >/dev/null 2>&1 || true
 				wait "$wpid" || { cat "$log"; exit 1; }
+			elif [ "$page:$state" = now:running ]; then
+				# The launch lands after the window has subscribed, so the
+				# game.state event reaches the page before it grabs itself.
+				( sleep 0.7; cli launch epic demo-epic-1 --json ) >"$work/setup.log" 2>&1 &
+				setup_pid=$!
+				run_window >"$log" 2>&1 || { cat "$log"; exit 1; }
+				wait "$setup_pid" 2>/dev/null || true
+				cli stop epic demo-epic-1 >/dev/null 2>&1 || true
 			else
 				run_window >"$log" 2>&1 || { cat "$log"; exit 1; }
 			fi

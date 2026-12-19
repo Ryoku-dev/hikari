@@ -52,6 +52,17 @@ TestCase {
         nativeBridge.calls = []
         nativeBridge.copied = ""
         nativeBridge.slowId = -1
+        Lithic.reduceMotion = false
+    }
+
+    function each(item, visit) {
+        visit(item)
+        for (const child of item.children) each(child, visit)
+    }
+    function findText(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text) found = item })
+        return found
     }
 
     function test_routes() {
@@ -155,6 +166,24 @@ TestCase {
         Frame.Hikari.copy("hikari status")
         compare(nativeBridge.copied, "hikari status")
         compare(Frame.Hikari.localPath("file:///tmp/game"), "/tmp/game")
+        win.close()
+    }
+
+    function test_searchNoMatchQuotesQuery() {
+        const win = createTemporaryObject(app, testCase)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        sidebar.search.text = "zzznothing"
+        tryVerify(() => findText(win.contentItem, "No pages match “zzznothing”"))
+        win.close()
+    }
+
+    function test_clockStopsWithReducedMotion() {
+        const win = createTemporaryObject(app, testCase)
+        const timer = findChild(win, "clockTimer")
+        verify(timer, "no clock timer in the masthead")
+        Lithic.reduceMotion = true
+        tryCompare(timer, "running", false)
+        Lithic.reduceMotion = false
         win.close()
     }
 }

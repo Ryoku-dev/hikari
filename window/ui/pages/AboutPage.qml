@@ -28,7 +28,7 @@ PageView {
             {label: "Author", value: "dodo986"},
             {label: "License", value: "GPL-3.0-or-later"},
             {label: "Interface", value: "Qt Quick"},
-            {label: "Design", value: "Lithic (Ryoku beta)"}
+            {label: "Design", value: Lithic.style.name + " (Ryoku beta)"}
         ]
     }
 
