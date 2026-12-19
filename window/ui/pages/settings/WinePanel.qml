@@ -4,7 +4,7 @@ import Lithic
 import "../.."
 
 // Installed Wine and Proton builds plus the release download fold, ported
-// from frontend/web/src/components/WinePanel.tsx. Progress arrives on
+// from the web WinePanel. Progress arrives on
 // wine.progress; the daemon owns every install and removal.
 ColumnLayout {
     id: panel

@@ -1,9 +1,0 @@
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
-  gap: var(--lithic-space-s4);
-}
-
-.item {
-  min-width: 0;
-}

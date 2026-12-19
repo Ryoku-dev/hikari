@@ -66,12 +66,6 @@ func SocketPath() string {
 	return filepath.Join(base, "hikari.sock")
 }
 
-// WSEndpointPath holds the websocket address and token for local UI clients.
-// It is readable by this user only and rewritten on every daemon start.
-func WSEndpointPath() string {
-	return filepath.Join(RuntimeDir(), "ws.json")
-}
-
 func (p Paths) Ensure() error {
 	for _, dir := range []string{p.ConfigDir, p.DataDir, p.EngineEpic, p.EngineGOG, p.EngineAmazon} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -2,9 +2,9 @@
 
 A native game launcher built with [Ryoku](https://ryoku.dev) in mind, but not
 limited to it. One Go daemon owns the library, the store engines and the launch
-pipeline; its face is a React window that talks to the daemon over a loopback
-websocket. No Electron, no bundled browser runtime: the window is a system
-WebKitGTK page.
+pipeline; its face is a native Qt Quick window that talks to the daemon over a
+unix socket. No Electron, no bundled browser runtime: the window is a small
+Go + Qt bridge wearing the desktop's own Lithic library.
 
 
 - My exams are over now so its gonna get more attention 
@@ -51,10 +51,10 @@ Be aware that hikari is being developed as a hobby project for my own fun and us
 
 ## Requirements
 
-- Linux; the window needs GTK3 and WebKitGTK 4.1 (`gtk3`, `webkit2gtk-4.1` on
-  Arch).
-- Go 1.27 to build from source; Go 1.27 plus Node 22 and npm to build the
-  window (`frontend/scripts/build-host.sh`).
+- Linux; the window needs Qt 6 (`qt6-base`, `qt6-declarative` on Arch;
+  Qt 6.5 or newer for QtQuick.Effects).
+- Go 1.27 to build from source; the Qt 6 dev files to build the window
+  (`scripts/build-window-qml.sh`).
 - Store engines: the AppImage bundles `legendary`, `gogdl`, `nile` and
   `comet`, so store sign in works out of the box. Source and tarball installs
   pick them up from `PATH` (or beside the daemon binary), or from
@@ -148,7 +148,7 @@ hikari update-apply        # the same update from the terminal
 ```
 
 Cut one with `scripts/release-cycle.sh --watch`: it bumps the version in the
-daemon, the web UI, the flake and the PKGBUILD, commits, pushes `main`, and waits
+daemon, the flake and the PKGBUILD, commits, pushes `main`, and waits
 for `.github/workflows/release.yml` to publish the tarball and the AppImage
 (`--dry-run` shows the version diff without changing anything). The assets are
 built with `scripts/release.sh 0.1.1` for the tarball and
@@ -176,9 +176,9 @@ The daemon is the only writer; the CLI and UI are clients.
 go build ./...
 GOPROXY=off go test ./...     # offline; the module is vendored
 go vet ./...
-frontend/scripts/build-host.sh    # typecheck, bundle and link the window
-frontend/scripts/dev-web.sh       # vite against the demo daemon
-frontend/scripts/dev-native.sh    # demo daemon + the window
+scripts/build-window-qml.sh       # the native Qt window (needs Qt 6 dev files)
+make -C window test               # window Go tests + qmltestrunner, offscreen
+scripts/capture-window.sh <outdir> <page>   # PNGs per style and mode
 ```
 
 ## License

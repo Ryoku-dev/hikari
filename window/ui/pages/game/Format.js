@@ -1,5 +1,5 @@
-// QML JavaScript library: the web page's format helpers (frontend/web/src/lib),
-// so sizes, dates and shell quoting read the same in both windows.
+// QML JavaScript library: the web page's format helpers, so sizes, dates
+// and shell quoting read the same as they did in the web window.
 .pragma library
 
 function formatBytes(bytes) {

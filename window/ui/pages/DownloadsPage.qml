@@ -3,8 +3,8 @@ import QtQuick.Layouts
 import Lithic
 import ".."
 
-// Live installs and open sessions, ported from
-// frontend/web/src/pages/Downloads.tsx. Progress arrives on install.progress
+// Live installs and open sessions, ported from the web Activity page.
+// Progress arrives on install.progress
 // and game.state; rows live in ListModels and are updated in place, so a fast
 // event stream repaints one row instead of rebuilding the list.
 PageView {

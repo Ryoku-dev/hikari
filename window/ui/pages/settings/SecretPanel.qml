@@ -4,7 +4,7 @@ import Lithic
 import "../.."
 
 // The SteamGridDB key, write-only: stored, replaced or forgotten through the
-// daemon's secrets RPCs. Ported from frontend/web/src/components/SecretPanel.tsx.
+// daemon's secrets RPCs. Ported from the web SecretPanel.
 Panel {
     id: panel
 

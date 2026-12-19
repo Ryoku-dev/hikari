@@ -5,7 +5,7 @@ import ".."
 import "settings"
 
 // Daemon, appearance, Wine builds, engines, the artwork key and the log,
-// ported from frontend/web/src/pages/Settings.tsx. Every write goes through
+// ported from the web Settings page. Every write goes through
 // the daemon's own RPCs; appearance only reads what Lithic follows already.
 PageView {
     id: page

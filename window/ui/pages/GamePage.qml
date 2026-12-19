@@ -4,7 +4,7 @@ import Lithic
 import ".."
 import "game"
 
-// The title page, ported from frontend/web/src/pages/GameDetail.tsx. The
+// The title page, ported from the web GameDetail page. The
 // route is game/<store>/<id>; hikari.subpage carries "store/id" with the id
 // URI-encoded. Every read and action goes through Hikari.call, on the same
 // RPCs the web page uses.

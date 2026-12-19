@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+The window is now the native Qt Quick one. The React/WebKitGTK window and its
+Wails host are gone.
+
+- The shipping `hikari-ui` is `window/build/hikari-ui`: a Go + cgo Qt 6 bridge
+  wearing the vendored Lithic library, following the Ryoku desktop's style,
+  mode and palette. It talks to the daemon over the same unix socket the CLI
+  uses. The name and the desktop entry stay, so an update keeps the same
+  launcher.
+- Every page is ported: Now, Library, Store, Add game, the game detail with
+  its Wine, Opti, Diagnostics and Logs panels, Settings, Accounts, Activity,
+  Mods with the `mods/<game>` route and `nxm://` hand-off, and About. Shared
+  parts (game art, store marks, install panel, engine grid, Wine and
+  diagnostics panels, the Nexus key dialog) live in one copy each.
+- Notices can carry one small action: the settings and mod toggles offer
+  Undo again, as the web window did.
+- The game page heading names the title instead of the raw id; the Now page
+  seeds its running list from `game.running` on load; a browse row shows the
+  mod's picture only when the daemon gives one.
+- Packaging builds and ships the Qt window: PKGBUILD, AppImage, tarball,
+  flake and the CI/release workflows need Qt 6 (`qt6-base`,
+  `qt6-declarative`) instead of GTK3/WebKitGTK, and no Node. CI runs
+  `make -C window test` offscreen in both style passes.
+- Removed `frontend/` (the web UI and the Wails host) and
+  `scripts/build-window.sh`. The daemon's loopback websocket endpoint and
+  its `/art` HTTP route existed only for the web window and are removed with
+  it; the unix socket is the daemon's only listener. A launch still outlives
+  the connection that asked for it.
+
 ## 0.8.5
 
 Bug fixes from an audit of the daemon, the CLI and the packaging scripts.

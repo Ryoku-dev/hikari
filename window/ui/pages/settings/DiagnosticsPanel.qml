@@ -3,8 +3,8 @@ import QtQuick.Layouts
 import Lithic
 import "../.."
 
-// The daemon log tail and the credential-free report, ported from
-// frontend/web/src/components/DiagnosticsPanel.tsx.
+// The daemon log tail and the credential-free report, ported from the
+// web DiagnosticsPanel.
 Panel {
     id: panel
 

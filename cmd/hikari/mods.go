@@ -516,7 +516,7 @@ func modsSchemeCmd(args []string) error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		// The window is single-instance (frontend/host/main.go): a second
+		// The window is single-instance (window/main.go): a second
 		// `hikari-ui nxm://...` exits on its lock without reading the link, so
 		// an entry that runs the window directly loses every click while a
 		// window is open. scripts/hikari-app is the launcher that forwards the

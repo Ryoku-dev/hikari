@@ -1,14 +1,14 @@
 # AGENTS.md — working on Hikari
 
 Hikari is a Linux game launcher: one Go daemon (`hikarid`) owns the library, the
-store engines, the launch pipeline and the mod backend; a React/TypeScript UI in
-a Wails window talks to that daemon over a loopback websocket, and a CLI
-(`hikari`) talks to it over a unix socket. This file is the short version of how
-the code is laid out, what must not break, and how to build and test it.
+store engines, the launch pipeline and the mod backend; a native Qt Quick
+window talks to that daemon over a unix socket, and a CLI (`hikari`) talks to
+it over the same socket. This file is the short version of how the code is
+laid out, what must not break, and how to build and test it.
 
 ## Ground rules for an agent working here
 
-- **The daemon is the only writer.** The CLI, the window and the Vite dev page
+- **The daemon is the only writer.** The CLI and the window
   are clients. They call RPCs; they never edit `state.json`, `settings.toml`,
   engine config or the game prefix directly. Any new mutation belongs behind an
   RPC handler in `cmd/hikarid/`.
@@ -25,7 +25,7 @@ the code is laid out, what must not break, and how to build and test it.
   `scripts/hikari-update`, `packaging/AppRun`) as a test. They write to the
   user's home and replace binaries. Read them instead.
 - **Do not commit build output** (`dist/`, `hikari`, `hikarid`,
-  `amethyst_filegraph.abi3.so`, `frontend/host/dist/`).
+  `amethyst_filegraph.abi3.so`, `window/build/`).
 - Do not add a dependency without vendor support: CI builds with the vendored
   tree (`go build ./...`, `GOPROXY` unset but the module is vendored, so a new
   import needs `go mod vendor`).
@@ -34,9 +34,9 @@ the code is laid out, what must not break, and how to build and test it.
 
 | Path | What lives there |
 | --- | --- |
-| `cmd/hikarid/` | the daemon: RPC registration, sockets, websocket, jobs, secrets, update |
+| `cmd/hikarid/` | the daemon: RPC registration, sockets, jobs, secrets, update |
 | `cmd/hikari/` | the CLI client (one verb per daemon capability, `--json` everywhere) |
-| `internal/api/` | JSON-RPC core: server, unix transport, websocket transport, client, event bus |
+| `internal/api/` | JSON-RPC core: server, unix transport, client, event bus |
 | `internal/config/` | paths, `settings.toml`, `state.json`, per-game settings |
 | `internal/library/` | the merged library service and the `Provider` interface |
 | `internal/providers/` | one package per source: `epic` (legendary), `gog` (gogdl), `amazon` (nile), `steam`, `heroic` (read-only import), `local`, `demo` |
@@ -46,8 +46,6 @@ the code is laid out, what must not break, and how to build and test it.
 | `internal/mods/` | Go side of the mod backend (bridge to Python, state, stop notes) |
 | `internal/art/`, `internal/artwork/` | artwork cache + SteamGridDB lookup |
 | `internal/secrets/`, `internal/logging/`, `internal/update/`, `internal/archive/`, `internal/atomicfile/`, `internal/watcher/`, `internal/browserlogin/` | supporting services |
-| `frontend/web/` | React UI (Vite, vitest, Playwright) |
-| `frontend/host/` | the Wails window — **separate Go module** (`hikari/host`) |
 | `window/` | the native Qt Quick window — **separate Go module** (`hikari/window`), Lithic vendored; see `window/README.md` for the page conventions |
 | `packaging/` | desktop entries, systemd user unit, PKGBUILD, AppRun |
 | `scripts/` | build/release/install scripts |
@@ -65,17 +63,8 @@ GOPROXY=off go test -race ./...    # slower; do this before a release
 gofmt -l $(git ls-files '*.go' | grep -v '^vendor/')   # CI fails on any output
 ```
 
-Window (needs Node, GTK3 and WebKitGTK 4.1 dev packages; builds `hikari-ui`):
-
-```sh
-frontend/scripts/build-host.sh                 # tsc + vite + link the host
-cd frontend/web && npm ci && npm test          # vitest unit tests
-frontend/scripts/dev-web.sh                     # Vite against a demo daemon
-frontend/scripts/dev-native.sh                  # demo daemon + window
-```
-
-Native QML window (needs Qt6 dev files, `pkg-config Qt6Quick`; its own module,
-so the commands above never build it):
+Window (needs the Qt 6 dev files, `pkg-config Qt6Quick`; its own module, so
+the commands above never build it):
 
 ```sh
 scripts/build-window-qml.sh                     # -> window/build/hikari-ui
@@ -94,37 +83,30 @@ APPIMAGETOOL=/path/to/appimagetool scripts/build-appimage.sh 0.9.0
 ```
 
 `build-appimage.sh` needs `appimagetool` on `PATH` (or `APPIMAGETOOL`), `cargo`
-(for the filegraph extension via `scripts/build-backend.sh`), `npm`, and the
-GTK/WebKit dev packages. It refuses to package a build whose `hikarid --version`
+(for the filegraph extension via `scripts/build-backend.sh`) and the Qt 6 dev
+packages. It refuses to package a build whose `hikarid --version`
 does not match the version argument.
 
 ## Invariants that are easy to break
 
 - **Socket claim order.** `serve()` in `cmd/hikarid/main.go` binds the unix
-  socket *first* (`api.Server.Listen`), then publishes the websocket endpoint
-  (`startWS`). A second daemon must fail at the bind before it can touch
-  `$XDG_RUNTIME_DIR/hikari/ws.json`; otherwise it strands every window by
-  pointing the endpoint file at a port nobody serves. Keep `Listen`/`Serve`
-  separate and keep `removeEndpoint` checking the PID in the file.
-- **One token per daemon run.** The websocket token is regenerated on every
-  start and written with mode `0600`; anything that reads artwork over the same
-  listener is behind the same token (`WSConfig.Assets`).
-- **Loopback only.** The websocket binds `127.0.0.1:0`; `hostAllowed` blocks DNS
-  rebinding and `Origin` is checked. Do not widen either without a reason.
-- **Requests do not run on the connection's read loop.** `serveConn` and
-  `serveWS` hand every request to `Server.answer` in its own goroutine, so a
+  socket *first* (`api.Server.Listen`) and only then touches anything else. A
+  second daemon must fail at the bind before it can disturb the running one.
+  Keep `Listen`/`Serve` separate.
+- **Requests do not run on the connection's read loop.** `serveConn` hands
+  every request to `Server.answer` in its own goroutine, so a
   handler that waits for a person (a browser login takes minutes) cannot freeze
   the status and library calls queued behind it. Handlers may run concurrently
   and must not assume they own the connection; replies carry their request id
-  and each transport serialises its writes. In the window, the RPC client times
-  every call at 30 s (`REQUEST_TIMEOUT_MS`); a call that legitimately waits
-  longer (`auth.login.auto`) passes its own timeout.
+  and each connection serialises its writes. A launch outlives its request:
+  the session runs on the daemon's own context, so a window closing (its
+  connection drops right after the reply) never kills a running game.
 - **Paths and modes.** User data under `$XDG_DATA_HOME/hikari`, config under
-  `$XDG_CONFIG_HOME/hikari`, endpoint under `$XDG_RUNTIME_DIR/hikari/ws.json`,
+  `$XDG_CONFIG_HOME/hikari`,
   socket at `$XDG_RUNTIME_DIR/hikari.sock`. Secrets go to the system keyring
   first, then a `0600` file (`internal/secrets`).
 - **Writes are atomic.** Use `internal/atomicfile` for anything a crash could
-  truncate (`state.json`, `settings.toml`, the endpoint, wine manifests).
+  truncate (`state.json`, `settings.toml`, wine manifests).
 - **An AppImage replaces its own file.** Its update asks GitHub Releases for the
   release's `hikari-v<version>-<arch>.AppImage`, proves it against that release's
   `.sha256` (`internal/update.FindInstaller`/`Download`), writes it in the
@@ -148,8 +130,8 @@ does not match the version argument.
    `game`, `settings`, `auth`, `launch`, `logs`, `update`, `local`, `artwork`,
    `secrets`, `opti`, `mods`, `wine`, `engine`.
 2. Add the CLI verb in `cmd/hikari/main.go` (keep `--json` working).
-3. Add the client method and types in `frontend/web/src/daemon/api.ts` and
-   `types.ts`.
+3. Call it from the window through `Hikari.call` in the page that needs it
+   (see `window/README.md`); there is no typed client layer to update.
 4. Test the handler at the daemon level (`cmd/hikarid/*_test.go` uses demo mode
    or fakes); no network in tests.
 
@@ -164,10 +146,10 @@ does not match the version argument.
 ## Gotchas
 
 - Go version is pinned by `go.mod` (1.27.x) and CI runs `gofmt`, `go vet`,
-  `go test`, `go build`. Run all four before claiming a change is done.
-- `frontend/host` is a separate module: `go build ./...` from the root does not
-  compile it. Use `frontend/scripts/build-host.sh`. The same goes for `window/`
-  (the native QML window): use `scripts/build-window-qml.sh`.
+  `go test`, `go build` and `make -C window test`. Run them all before
+  claiming a change is done.
+- `window/` is a separate module: `go build ./...` from the root does not
+  compile it. Use `scripts/build-window-qml.sh`.
 - Tests must not touch the real `$HOME`: point `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and (when relevant)
   `HIKARI_HEROIC_CONFIG` at `t.TempDir()` first, as `cmd/hikarid/serve_test.go`

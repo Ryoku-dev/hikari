@@ -41,7 +41,7 @@ type link struct {
 func newLink() *link { return &link{socket: socketPath(), emit: emitEvent} }
 
 // call runs one RPC. When the daemon is absent it asks for a start and
-// retries briefly, the way the web window's auto-start does.
+// retries briefly.
 func (l *link) call(method string, params json.RawMessage) (json.RawMessage, error) {
 	if len(params) == 0 {
 		params = json.RawMessage("{}")
@@ -132,9 +132,9 @@ func (l *link) ensureDaemon() {
 	}()
 }
 
-// startDaemon mirrors frontend/host/host.go StartDaemon: inside an AppImage
-// the stable runtime copy wins, then a daemon beside this binary (a build
-// tree), then the user service, then whatever is on PATH.
+// startDaemon looks for a daemon in order: inside an AppImage the stable
+// runtime copy wins, then a daemon beside this binary (a build tree), then
+// the user service, then whatever is on PATH.
 func startDaemon() error {
 	if os.Getenv("APPIMAGE") != "" {
 		if bin, dir, ok := runtimeDaemon(); ok {

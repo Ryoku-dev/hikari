@@ -2,8 +2,8 @@
 // Not a web module: the JS analyzers do not apply (see .pi-lens.json).
 .pragma library
 
-// The web router's page set (frontend/web/src/router.ts) with the registry's
-// index, kanji and glyphs (frontend/web/src/theme/registry.ts). Keep this
+// The web router's page set with the registry's index, kanji and glyphs.
+// Keep this
 // order stable for the Alt+digit shortcuts and --page links.
 var pages = [
     {key:"now", name:"Now", index:"00", gloss:"今", glyph:"bolt", view:"NowPage", terms:"play running session resume"},

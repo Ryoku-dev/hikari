@@ -38,7 +38,6 @@ func main() {
 	socket := flag.String("socket", "", "socket path (default $XDG_RUNTIME_DIR/hikari.sock)")
 	verbose := flag.Bool("v", false, "debug logging")
 	demo := flag.Bool("demo", false, "fake in-memory library, simulated installs and launches (UI development)")
-	noWS := flag.Bool("no-ws", false, "do not serve the local websocket the browser UI uses")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -82,17 +81,16 @@ func main() {
 	srv := api.NewServer(log)
 	d.register(srv, ctx)
 
-	if err := serve(ctx, log, d, srv, path, *noWS); err != nil {
+	if err := serve(ctx, log, d, srv, path); err != nil {
 		log.Error("daemon stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
 // serve runs the daemon until ctx is done. The socket is claimed FIRST: a
-// second daemon must fail there, before it can publish a websocket endpoint.
-// Publishing first would overwrite the running daemon's ws.json with a port
-// and token nobody serves, stranding every connected window.
-func serve(ctx context.Context, log *slog.Logger, d *daemon, srv *api.Server, socket string, noWS bool) error {
+// second daemon must fail at the bind before it touches anything else, so a
+// losing start can never disturb the daemon that owns the socket.
+func serve(ctx context.Context, log *slog.Logger, d *daemon, srv *api.Server, socket string) error {
 	ln, err := srv.Listen(socket)
 	if err != nil {
 		return err
@@ -103,16 +101,6 @@ func serve(ctx context.Context, log *slog.Logger, d *daemon, srv *api.Server, so
 		// the AppImage from starting. Nothing writes it now, so drop it once the
 		// socket is ours (a second daemon still fails at the bind first).
 		d.pruneLegacyPayload()
-	}
-	if !noWS {
-		ep, err := startWS(ctx, log, srv, d.art)
-		if err != nil {
-			// The listener owns the socket file: closing it unlinks the path.
-			_ = ln.Close()
-			return fmt.Errorf("cannot serve the local websocket: %w", err)
-		}
-		defer removeEndpoint()
-		log.Info("hikarid websocket ready", "url", ep.URL, "token_file", config.WSEndpointPath())
 	}
 
 	log.Info("hikarid starting", "version", version, "commit", commit, "socket", socket)

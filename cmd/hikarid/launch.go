@@ -35,9 +35,9 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 		if !g.Installed {
 			return nil, api.Errorf(api.CodeUnsupported, "%s is not installed", g.Title)
 		}
-		// The session outlives this request: the window closing (which cancels
-		// the websocket request context) must not kill a running game.
-		// game.stop is the way to end one.
+		// The session outlives this request: the window closing (or its
+		// connection dropping) must not kill a running game. game.stop is
+		// the way to end one.
 		sessionCtx := d.baseCtx
 		if sessionCtx == nil {
 			sessionCtx = context.Background()

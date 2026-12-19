@@ -3,8 +3,8 @@ import QtQuick.Layouts
 import Lithic
 import ".."
 
-// Store sessions and the Nexus key, ported from
-// frontend/web/src/pages/Accounts.tsx. Sign-in tries the automatic browser
+// Store sessions and the Nexus key, ported from the web Accounts page.
+// Sign-in tries the automatic browser
 // flow first and falls back to the manual code flow; both run through the
 // daemon, so a login that takes minutes never blocks another call.
 PageView {

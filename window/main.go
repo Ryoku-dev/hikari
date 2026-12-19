@@ -20,8 +20,7 @@ func init() {
 // kept open for the process lifetime so a second launch sees it taken.
 var instanceLock *os.File
 
-// singleInstance answers whether this process owns the window slot. The lock
-// is separate from the web window's hikari-ui.lock while both windows ship.
+// singleInstance answers whether this process owns the window slot.
 func singleInstance() bool {
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	if dir == "" {

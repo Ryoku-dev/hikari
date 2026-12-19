@@ -3,8 +3,8 @@ import QtQuick.Shapes
 import Lithic
 import "StoreMarks.js" as Marks
 
-// A store's brand mark, the same Simple Icons paths the web draws
-// (frontend/web/src/components/StoreIcon.tsx). Steam and local have no brand
+// A store's brand mark, the same Simple Icons paths the web StoreIcon drew.
+// Steam and local have no brand
 // path and fall back to a glyph, as the web does. The mark is content: it
 // takes the ink of the part that holds it.
 Item {

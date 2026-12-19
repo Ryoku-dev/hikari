@@ -48,8 +48,7 @@ QtObject {
         })
     }
 
-    // Native extras, the same surface the Wails host gave the web page
-    // (frontend/web/src/host/bridge.ts).
+    // Native extras, the same surface the web window's host bridge gave.
     function copy(text) { if (bridge) bridge.copy(text) }
     function localPath(url) { return bridge ? bridge.localPath(url) : "" }
     function openUrl(url) { Qt.openUrlExternally(url) }

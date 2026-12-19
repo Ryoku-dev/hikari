@@ -2,9 +2,9 @@
 
 `hikari-ui` here is the native Qt Quick window, built the way RyoManager was
 rewritten: a small Go + cgo Qt bridge, one generic RPC door, and the Lithic
-library vendored from the Ryoku desktop. The web window (`frontend/`) still
-ships unchanged; this module is its own Go module so the root `go build ./...`
-and CI never need Qt.
+library vendored from the Ryoku desktop. It is the shipping window; this
+module is its own Go module so the root `go build ./...` never needs Qt, and
+CI runs its tests offscreen (`make -C window test`).
 
 The daemon stays the only writer. This process calls RPCs and reads files the
 desktop owns (the Ryoku palette); it never edits `state.json`, `settings.toml`
@@ -62,7 +62,7 @@ Hikari.call("library.list", {store: "epic"}, result => {
 ```
 
 - The method name is the daemon's RPC name (`cmd/hikarid/*.go`, the same ones
-  `frontend/web/src/daemon/api.ts` uses). Params are a plain object, `{}` when
+  the CLI uses). Params are a plain object, `{}` when
   omitted. Both callbacks are optional; without `failed`, an error becomes a
   notice on its own.
 - Calls run concurrently on the Go side; a slow call (a browser login takes
@@ -92,7 +92,7 @@ The nxm:// link the desktop handed the window is on `hikari.pendingLink`.
 
 ### Native extras
 
-The same surface the Wails host gave the web page:
+The same surface the web window's host bridge gave:
 
 ```qml
 Hikari.copy(text)                  // clipboard
@@ -113,7 +113,9 @@ FolderDialog { id: dir; onAccepted: path = Hikari.localPath(dir.selectedFolder) 
   Routes: `now library store mods downloads accounts settings about`, plus the
   detail routes `game/<store>/<id>`, `mods/<game>` and `add-game`. A page reads
   its part after the key from `hikari.subpage`.
-- `hikari.notify(text)` for a placard notice; `hikari.confirm(title, description,
+- `hikari.notify(text)` for a placard notice, or `hikari.notify(text, label,
+  action)` to offer one small action on it (the settings and mod toggles use
+  it for Undo); `hikari.confirm(title, description,
   done, requiredText)` for an irreversible action (the confirm dialog types the
   word when `requiredText` is set).
 - `hikari.refresh()` calls the page's own `refresh()` when it defines one, else
@@ -123,6 +125,8 @@ FolderDialog { id: dir; onAccepted: path = Hikari.localPath(dir.selectedFolder) 
   under its sidebar row and the masthead's read-progress ruler for free.
 
 The frame draws the page title (the masthead and the heading above the stage).
+A detail page names itself through `hikari.detailTitle` once its data loads,
+and the heading shows that instead of the route's raw id.
 A page's `PageHeader` carries the lead, state line and facts; only a hero page
 (About) sets its own `title`. Do not repeat the page name in the page body.
 
@@ -184,9 +188,8 @@ is part of the check (the script fails on any QML warning).
 
 `daemon.go` dials `$XDG_RUNTIME_DIR/hikari.sock` per call (the CLI's pattern),
 so concurrent RPCs never share a read loop; one held connection subscribes to
-events and pumps them to QML. When the daemon is absent it starts it the way
-the Wails host does (AppImage runtime copy, sibling binary, user service,
-PATH). `qt.cpp` queues replies and events onto the Qt thread and watches the
-Ryoku palette files for `Lithic.reload()`. The window locks
-`$XDG_RUNTIME_DIR/hikari-qml.lock`, separate from the web window's lock while
-both ship.
+events and pumps them to QML. When the daemon is absent it starts it (AppImage
+runtime copy, sibling binary, user service, PATH). `qt.cpp` queues replies and
+events onto the Qt thread and watches the Ryoku palette files for
+`Lithic.reload()`. The window locks `$XDG_RUNTIME_DIR/hikari-qml.lock` so a
+second launch exits instead of opening another window.

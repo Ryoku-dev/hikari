@@ -1,5 +1,5 @@
-// Store marks from Simple Icons (CC0), the same paths the web draws
-// (frontend/web/src/lib/storeMarks.ts). Content, not chrome: they take the ink
+// Store marks from Simple Icons (CC0), the same paths the web window drew.
+// Content, not chrome: they take the ink
 // of the part that holds them.
 .pragma library
 var paths = {
