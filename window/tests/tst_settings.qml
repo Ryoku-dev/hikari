@@ -19,6 +19,7 @@ TestCase {
         property string copied: ""
         property bool failUpdate: false
         property bool secretSet: false
+        property var scanSources: []
         property var hold: ({})
         property var pending: ({})
         signal response(int id, string data, string problem)
@@ -59,6 +60,17 @@ TestCase {
             }
             if (method === "settings.setSecret") { secretSet = true; response(id, "{}", ""); return }
             if (method === "settings.deleteSecret") { secretSet = false; response(id, "{}", ""); return }
+            if (method === "scan.sources") {
+                response(id, JSON.stringify({sources: scanSources}), "")
+                return
+            }
+            if (method === "scan.set") {
+                const p = JSON.parse(params)
+                scanSources = scanSources.map(s => s.id === p.source
+                    ? Object.assign({}, s, {enabled: p.enabled}) : s)
+                response(id, JSON.stringify({source: p.source, enabled: p.enabled}), "")
+                return
+            }
             if (method === "app.update.check") {
                 if (failUpdate) response(id, "", "network is down")
                 else response(id, JSON.stringify({available: true, version: "0.9.5"}), "")
@@ -91,6 +103,14 @@ TestCase {
         nativeBridge.copied = ""
         nativeBridge.failUpdate = false
         nativeBridge.secretSet = false
+        nativeBridge.scanSources = [
+            {id: "steam", name: "Steam", found: true, enabled: true},
+            {id: "heroic", name: "Heroic", found: true, enabled: true},
+            {id: "legendary", name: "legendary", found: false, enabled: true},
+            {id: "twintail", name: "TwinTail", found: true, enabled: true},
+            {id: "lutris", name: "Lutris", found: true, enabled: true},
+            {id: "bottles", name: "Bottles", found: false, enabled: true}
+        ]
         nativeBridge.hold = {}
         nativeBridge.pending = {}
     }
@@ -132,7 +152,36 @@ TestCase {
         verify(findText(win.contentItem, "Ready"))
         verify(findText(win.contentItem, "Missing"))
         verify(findText(win.contentItem, "Not installed"))
-        compare(win.outline.length, 6)
+        compare(win.outline.length, 7)
+        win.close()
+    }
+
+    // The game sources row lists the launchers found and flips a source through
+    // scan.set; the switch then reflects the persisted state.
+    function test_gameSourcesToggle() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "TwinTail"))
+        verify(findText(win.contentItem, "Found on this machine"))
+        verify(findText(win.contentItem, "Not found"))
+
+        const findToggle = () => {
+            let t = null
+            each(win.contentItem, item => {
+                if (!t && item.objectName === "sourceToggle_lutris") t = item
+            })
+            return t
+        }
+        let toggle = findToggle()
+        verify(toggle)
+        compare(toggle.checked, true)
+        toggle.click()
+
+        tryVerify(() => called("scan.set").length === 1)
+        const sent = JSON.parse(called("scan.set")[0][1])
+        compare(sent.source, "lutris")
+        compare(sent.enabled, false)
+        // The panel reloads; the recreated switch reads the new state.
+        tryVerify(() => { const t = findToggle(); return t && t.checked === false })
         win.close()
     }
 

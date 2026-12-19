@@ -32,6 +32,7 @@ PageView {
         winePanel.load()
         secretPanel.load()
         diagPanel.load()
+        sourcesPanel.load()
     }
     Component.onCompleted: {
         Hikari.refreshStatus()
@@ -81,6 +82,7 @@ PageView {
 
     sectionItems: [
         {name: "Daemon", item: daemonTitle},
+        {name: "Game sources", item: sourcesTitle},
         {name: "Appearance", item: appearanceTitle},
         {name: "Wine & Proton", item: wineTitle},
         {name: "Engines", item: enginesTitle},
@@ -92,7 +94,7 @@ PageView {
         lead: "Daemon, runners, artwork and logs."
     }
 
-    SectionTitle { id: daemonTitle; text: "Daemon"; index: 1; total: 6 }
+    SectionTitle { id: daemonTitle; text: "Daemon"; index: 1; total: 7 }
     Panel {
         spacingInside: 0
         SettingRow {
@@ -145,7 +147,10 @@ PageView {
         }
     }
 
-    SectionTitle { id: appearanceTitle; text: "Appearance"; index: 2; total: 6 }
+    SectionTitle { id: sourcesTitle; text: "Game sources"; index: 2; total: 7 }
+    SourcesPanel { id: sourcesPanel }
+
+    SectionTitle { id: appearanceTitle; text: "Appearance"; index: 3; total: 7 }
     Panel {
         Facts {
             Layout.fillWidth: true
@@ -165,10 +170,10 @@ PageView {
         }
     }
 
-    SectionTitle { id: wineTitle; text: "Wine & Proton"; index: 3; total: 6 }
+    SectionTitle { id: wineTitle; text: "Wine & Proton"; index: 4; total: 7 }
     WinePanel { id: winePanel }
 
-    SectionTitle { id: enginesTitle; text: "Engines"; index: 4; total: 6 }
+    SectionTitle { id: enginesTitle; text: "Engines"; index: 5; total: 7 }
     Panel {
         spacingInside: 0
         Repeater {
@@ -199,9 +204,9 @@ PageView {
         }
     }
 
-    SectionTitle { id: artworkTitle; text: "Artwork"; index: 5; total: 6 }
+    SectionTitle { id: artworkTitle; text: "Artwork"; index: 6; total: 7 }
     SecretPanel { id: secretPanel }
 
-    SectionTitle { id: diagTitle; text: "Diagnostics"; index: 6; total: 6 }
+    SectionTitle { id: diagTitle; text: "Diagnostics"; index: 7; total: 7 }
     DiagnosticsPanel { id: diagPanel }
 }
