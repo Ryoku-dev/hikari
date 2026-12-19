@@ -26,14 +26,16 @@ QtObject {
     signal event(string name, var data)
     signal notice(string text)
 
-    function call(method, params, done, failed) {
+    // timeoutMs is optional; it raises the reply deadline for calls that
+    // wait for a person (a browser login). 0 keeps the client default.
+    function call(method, params, done, failed, timeoutMs) {
         if (!bridge) {
             if (failed) failed("The native bridge is not ready.")
             return
         }
         const id = ++serial
         pending.set(id, {done, failed, owner: method === "daemon.status" ? -1 : generation})
-        bridge.call(id, method, JSON.stringify(params === undefined ? {} : params))
+        bridge.call(id, method, JSON.stringify(params === undefined ? {} : params), timeoutMs || 0)
     }
 
     function refreshStatus() {

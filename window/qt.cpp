@@ -13,7 +13,7 @@
 #include <mutex>
 
 extern "C" void goStartup();
-extern "C" void goCall(int, char *, char *);
+extern "C" void goCall(int, char *, char *, int);
 
 class Bridge : public QObject {
     Q_OBJECT
@@ -27,8 +27,10 @@ public:
         return QJsonDocument::fromJson(shell.readAll()).object().value("showJapaneseGloss").toBool(true);
     }
 
-    Q_INVOKABLE void call(int id, const QString &method, const QString &params) {
-        goCall(id, method.toUtf8().data(), params.toUtf8().data());
+    // timeoutMs raises the reply deadline for calls that wait for a person
+    // (a browser login); 0 keeps the client default.
+    Q_INVOKABLE void call(int id, const QString &method, const QString &params, int timeoutMs) {
+        goCall(id, method.toUtf8().data(), params.toUtf8().data(), timeoutMs);
     }
     Q_INVOKABLE void copy(const QString &text) {
         QGuiApplication::clipboard()->setText(text);

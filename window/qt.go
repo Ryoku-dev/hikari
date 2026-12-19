@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 	"unsafe"
 
 	"hikari/internal/api"
@@ -57,10 +58,11 @@ func goStartup() {
 // blocks the status and library calls behind it.
 //
 //export goCall
-func goCall(id C.int, method, params *C.char) {
+func goCall(id C.int, method, params *C.char, timeoutMs C.int) {
 	name, input := C.GoString(method), C.GoString(params)
+	timeout := time.Duration(timeoutMs) * time.Millisecond
 	go func() {
-		data, err := window.link.call(name, json.RawMessage(input))
+		data, err := window.link.call(name, json.RawMessage(input), timeout)
 		message := ""
 		if err != nil {
 			var rpcErr *api.Error
