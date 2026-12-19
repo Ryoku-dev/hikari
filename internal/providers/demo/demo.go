@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"math/rand"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,6 +187,12 @@ func (p *Provider) Install(ctx context.Context, id string, opts library.InstallO
 	if progress != nil {
 		progress(library.InstallProgress{State: "downloading"})
 	}
+	// The capture harness slows the simulated download so a screenshot can
+	// catch it mid-flight; normal demo runs keep the quick pace.
+	step := 25 * time.Millisecond
+	if ms, err := strconv.Atoi(os.Getenv("HIKARI_DEMO_INSTALL_MS")); err == nil && ms > 0 {
+		step = time.Duration(ms) * time.Millisecond
+	}
 	for pct := 5.0; pct <= 100; pct += 5 {
 		select {
 		case <-ctx.Done():
@@ -195,7 +203,7 @@ func (p *Provider) Install(ctx context.Context, id string, opts library.InstallO
 			g.installing = false
 			p.state.mu.Unlock()
 			return library.ErrInstallCanceled
-		case <-time.After(25 * time.Millisecond):
+		case <-time.After(step):
 		}
 		if progress != nil {
 			eta := fmt.Sprintf("00:%02d:%02d", int((100-pct)/5), 0)
