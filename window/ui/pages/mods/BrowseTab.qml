@@ -1,0 +1,156 @@
+import QtQuick
+import QtQuick.Layouts
+import Lithic
+import "../.."
+
+// The Nexus catalogue for one game: sign-in, search, sort and the results.
+// A result opens the mod's file list in the dialog the page owns.
+ColumnLayout {
+    id: browse
+
+    property var game: null
+    property var account: null
+    // capture only: open the first result's files once the list arrives
+    property bool autoOpenFirst: false
+
+    signal openMod(var mod)
+    signal apiKeyRequested()
+    signal failed(string message)
+
+    property int sortIndex: 2
+    property var result: null
+    property bool searching: false
+    readonly property var sorts: ["created", "updated", "downloads", "endorsements"]
+
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    spacing: LithicTokens.space.s4
+
+    function compact(value) {
+        if (value >= 10000000) return Math.round(value / 1000000) + "M"
+        if (value >= 1000000) return (value / 1000000).toFixed(1) + "M"
+        if (value >= 10000) return Math.round(value / 1000) + "K"
+        if (value >= 1000) return (value / 1000).toFixed(1) + "K"
+        return String(value)
+    }
+
+    function day(value) {
+        if (!value) return ""
+        const date = new Date(value)
+        if (isNaN(date.getTime())) return ""
+        return Qt.formatDate(date, "d MMM yyyy")
+    }
+
+    function search(page, replace, terms, order) {
+        if (!game) return
+        searching = true
+        Hikari.call("mods.browse", {game: game.id, query: terms, sort: order, page: page}, reply => {
+            searching = false
+            result = replace || !result
+                ? reply
+                : Object.assign({}, reply, {results: (result.results ?? []).concat(reply.results ?? [])})
+            if (reply.error) browse.failed(reply.error)
+            if (autoOpenFirst && (reply.results ?? []).length > 0) {
+                autoOpenFirst = false
+                browse.openMod(reply.results[0])
+            }
+        }, error => { searching = false; browse.failed(error) })
+    }
+
+    function maybeSearch() {
+        if (account && account.stored) search(0, true, "", sorts[sortIndex])
+    }
+
+    Component.onCompleted: maybeSearch()
+    onAccountChanged: maybeSearch()
+    onGameChanged: {
+        queryField.text = ""
+        sortIndex = 2
+        result = null
+        maybeSearch()
+    }
+
+    Slab {
+        visible: !!browse.account && !browse.account.stored
+        Layout.fillWidth: true
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s2
+            Label { text: "Sign in to Nexus"; typeRole: "title" }
+            BodyText {
+                text: "Browser SSO authorizes the session automatically, or paste a personal API key."
+                muted: true
+            }
+            RowLayout {
+                spacing: LithicTokens.space.s2
+                Action { text: "Use API key"; kind: "line"; onClicked: browse.apiKeyRequested() }
+                Action { text: "Sign in"; primary: true; onClicked: Hikari.call("mods.login", {}) }
+            }
+        }
+    }
+
+    Flow {
+        visible: !!(browse.account && browse.account.stored)
+        Layout.fillWidth: true
+        spacing: LithicTokens.space.s3
+
+        Search {
+            id: queryField
+            objectName: "nexusSearch"
+            placeholderText: "Search Nexus..."
+            accessibleName: "Search Nexus"
+            onAccepted: browse.search(0, true, text, browse.sorts[browse.sortIndex])
+        }
+        Action {
+            text: "Search"
+            busy: browse.searching
+            onClicked: browse.search(0, true, queryField.text, browse.sorts[browse.sortIndex])
+        }
+        Segmented {
+            objectName: "nexusSort"
+            model: ["New", "Updated", "Popular", "Endorsed"]
+            currentIndex: browse.sortIndex
+            accessibleName: "Nexus sort order"
+            onActivated: index => {
+                browse.sortIndex = index
+                browse.search(0, true, queryField.text, browse.sorts[index])
+            }
+        }
+        Label {
+            visible: !!browse.result
+            typeRole: "mono"
+            inkRole: "fg3"
+            numeric: true
+            text: (browse.result ? (browse.result.results ?? []).length : 0) + " mods"
+        }
+    }
+
+    Repeater {
+        model: browse.result ? browse.result.results ?? [] : []
+        delegate: Tablet {
+            required property var modelData
+            Layout.fillWidth: true
+            title: modelData.name
+            facts: [modelData.author || "Unknown author",
+                    browse.day(modelData.updated || modelData.created),
+                    modelData.version,
+                    browse.compact(modelData.downloads) + " downloads",
+                    browse.compact(modelData.endorsements) + " endorsements"].filter(Boolean).join(" · ")
+            tone: modelData.adult ? "failed" : "idle"
+            claim: modelData.adult ? "Adult" : ""
+            actionText: "Files"
+            actionKind: "line"
+            onActionTriggered: browse.openMod(modelData)
+            onClicked: browse.openMod(modelData)
+        }
+    }
+
+    Action {
+        visible: !!browse.result && browse.result.more && (browse.result.results ?? []).length > 0
+        text: "Load more"
+        kind: "line"
+        busy: browse.searching
+        Layout.alignment: Qt.AlignHCenter
+        onClicked: browse.search(browse.result.page + 1, false, queryField.text, browse.sorts[browse.sortIndex])
+    }
+}

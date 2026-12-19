@@ -1,0 +1,585 @@
+import QtQuick
+import QtTest
+import Lithic
+import "../ui" as Frame
+
+// The Mods page on a local fake bridge: loading, the game groups, deploy and
+// the job events, toggle and uninstall, browse and the files dialog, the API
+// key dialog, the folder configure call, and the nxm:// link hand-off.
+TestCase {
+    id: testCase
+    name: "ModsPage"
+    when: windowShown
+    property string initialPage: "mods"
+    property string initialLink: ""
+    property var openedUrls: []
+
+    QtObject {
+        id: nativeBridge
+        readonly property bool showGloss: true
+        property var calls: []
+        property string copied: ""
+        property bool holdMods: false
+        property var held: []
+        property bool signedIn: false
+        property bool premium: false
+        property bool backendAvailable: true
+        property bool gamesEmpty: false
+        property bool morePages: false
+        property string failMethod: ""
+        property bool filesEmpty: false
+        property string downloadsFound: ""
+        signal response(int id, string data, string problem)
+        signal daemonEvent(string name, string data)
+        signal appearanceChanged()
+
+        readonly property var gamesFixture: [
+            {id: "skyrim_se", name: "Skyrim Special Edition", configured: true, path: "/games/Skyrim",
+             profiles: ["default", "vanilla-plus"], nexus_domain: "skyrimspecialedition", deploy_active: false},
+            {id: "cyberpunk_2077", name: "Cyberpunk 2077", configured: true, path: "/games/Cyberpunk",
+             profiles: ["default"], nexus_domain: "cyberpunk2077", deploy_active: true, deployed_profile: "default"},
+            {id: "baldurs_gate_3", name: "Baldur's Gate 3", configured: false, profiles: [],
+             nexus_domain: "baldursgate3", store: "steam", deploy_active: false}
+        ]
+        readonly property var installedFixture: [
+            {name: "SkyUI", enabled: true},
+            {name: "USSEP", enabled: false}
+        ]
+        readonly property var browseFixture: [
+            {mod_id: 12604, name: "SkyUI", author: "SkyUI Team", version: "5.2", downloads: 41000000,
+             endorsements: 480000, updated: "2026-03-11T18:30:00Z", summary: "A better interface.", adult: false}
+        ]
+        readonly property var filesFixture: [
+            {file_id: 1, name: "SkyUI", version: "5.2", category: "MAIN", size: "12.4 MB",
+             uploaded: "2026-03-11", primary: true},
+            {file_id: 2, name: "SkyUI old", version: "5.1", category: "ARCHIVED", size: "11 MB",
+             uploaded: "2025-01-01"}
+        ]
+
+        function call(id, method, params) {
+            calls = calls.concat([[method, params]])
+            if (method === "daemon.status") {
+                response(id, JSON.stringify({version: "0.9.4", stores: []}), "")
+                return
+            }
+            if (method.startsWith("mods.") && holdMods) {
+                held = held.concat([[id, method, params]])
+                return
+            }
+            answer(id, method, params)
+        }
+        function answer(id, method, params) {
+            const p = JSON.parse(params)
+            if (failMethod === method) { response(id, "", "the backend said no"); return }
+            switch (method) {
+            case "mods.status":
+                response(id, JSON.stringify({available: backendAvailable, python: "demo", source: "demo",
+                                             reason: backendAvailable ? "" : "Python is missing"}), "")
+                return
+            case "mods.games":
+                response(id, JSON.stringify({games: gamesEmpty ? [] : gamesFixture}), "")
+                return
+            case "mods.account":
+                response(id, JSON.stringify({stored: signedIn, premium: premium, user: signedIn ? "tester" : ""}), "")
+                return
+            case "mods.installed":
+                response(id, JSON.stringify({game: p.game, profile: p.profile || "default", mods: installedFixture}), "")
+                return
+            case "mods.updates":
+                response(id, JSON.stringify({updates: [{mod: "SkyUI", mod_id: 12604, installed_version: "5.1",
+                                                        latest_version: "5.2", file_id: 1, file_name: "skyui.zip", url: ""}]}), "")
+                return
+            case "mods.browse":
+                response(id, JSON.stringify({game: p.game, page: p.page, more: morePages, results: browseFixture}), "")
+                return
+            case "mods.files":
+                response(id, JSON.stringify({mod: browseFixture[0], files: filesEmpty ? [] : filesFixture}), "")
+                return
+            case "mods.toggle":
+                response(id, JSON.stringify({name: p.name, enabled: false}), "")
+                return
+            case "mods.health":
+                response(id, JSON.stringify({findings: [{id: "x", severity: "error", mod: "SKSE",
+                                                         detail: "skse64_loader.exe is missing", fixable: true}], broken: 1}), "")
+                return
+            case "mods.missing":
+                response(id, JSON.stringify({missing: [{mod: "TweakXL", mod_id: 4197,
+                                                        needs: [{mod_id: 2380, name: "RED4ext"},
+                                                                {mod_id: 1, name: "Something", external: true}]}]}), "")
+                return
+            case "mods.repair":
+                response(id, JSON.stringify({job: "", detail: "nothing a redeploy would fix"}), "")
+                return
+            case "mods.downloads":
+                response(id, JSON.stringify({found: downloadsFound}), "")
+                return
+            case "mods.configure":
+                response(id, JSON.stringify(p.path === "/bad"
+                    ? {configured: false, problems: ["not a game folder"]}
+                    : {configured: true, problems: []}), "")
+                return
+            case "mods.nexus":
+                signedIn = true
+                response(id, JSON.stringify({stored: true}), "")
+                return
+            case "mods.login":
+                signedIn = true
+                response(id, JSON.stringify({job: "signing in"}), "")
+                return
+            case "mods.logout":
+                signedIn = false
+                response(id, JSON.stringify({stored: false}), "")
+                return
+            default:
+                response(id, JSON.stringify({job: method}), "")
+            }
+        }
+        function releaseMods() {
+            const list = held
+            held = []
+            list.forEach(h => answer(h[0], h[1], h[2]))
+        }
+        function copy(text) { copied = text }
+        function localPath(url) { return String(url).replace("file://", "") }
+    }
+
+    Component { id: app; Frame.Main { width: 1200; height: 800 } }
+
+    function init() {
+        Frame.Hikari.bridge = nativeBridge
+        Frame.Hikari.pending.clear()
+        Frame.Hikari.serial = 0
+        Frame.Hikari.generation = 0
+        Frame.Hikari.daemonState = "offline"
+        Frame.Hikari.daemonError = ""
+        Frame.Hikari.status = null
+        Frame.Hikari.version = ""
+        nativeBridge.calls = []
+        nativeBridge.copied = ""
+        nativeBridge.holdMods = false
+        nativeBridge.held = []
+        nativeBridge.signedIn = false
+        nativeBridge.premium = false
+        nativeBridge.backendAvailable = true
+        nativeBridge.gamesEmpty = false
+        nativeBridge.morePages = false
+        nativeBridge.failMethod = ""
+        nativeBridge.filesEmpty = false
+        nativeBridge.downloadsFound = ""
+        initialLink = ""
+        openedUrls = []
+    }
+
+    function each(item, visit) {
+        visit(item)
+        for (const child of item.children) each(child, visit)
+    }
+    function findText(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text) found = item })
+        return found
+    }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => {
+            if (!found && item.text === text && typeof item.clicked === "function") found = item
+        })
+        return found
+    }
+    function findToggle(root, name) {
+        let found = null
+        each(root, item => {
+            if (!found && item.Accessible && item.Accessible.name === name
+                && typeof item.toggled === "function") found = item
+        })
+        return found
+    }
+    function findDialog(win, name) {
+        return findChild(win, name) || findChild(win.contentItem, name)
+    }
+    function callCount(method) {
+        return nativeBridge.calls.filter(c => c[0] === method).length
+    }
+    function lastParams(method) {
+        const hits = nativeBridge.calls.filter(c => c[0] === method)
+        return hits.length ? JSON.parse(hits[hits.length - 1][1]) : null
+    }
+    function openMods() {
+        const win = createTemporaryObject(app, testCase)
+        verify(win)
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        return win
+    }
+    function waitGames(win) {
+        tryVerify(() => findText(win.contentItem, "Skyrim Special Edition"), 5000)
+    }
+    function modsPage(win) {
+        const stage = findChild(win.contentItem, "stage")
+        return stage.item
+    }
+
+    function test_loadingThenGameGroups() {
+        nativeBridge.holdMods = true
+        const win = openMods()
+        const loading = findChild(win.contentItem, "modsLoading")
+        verify(loading)
+        verify(loading.active, "the first read shows no waiting state")
+        nativeBridge.holdMods = false
+        nativeBridge.releaseMods()
+        waitGames(win)
+        verify(!loading.active)
+        verify(findText(win.contentItem, "Deployed"))
+        verify(findText(win.contentItem, "Ready to mod"))
+        verify(findText(win.contentItem, "Needs folder"))
+        verify(findText(win.contentItem, "Cyberpunk 2077"))
+        // the first configured game is selected without a route change
+        const view = findChild(win.contentItem, "gameView")
+        verify(view)
+        compare(view.game.id, "skyrim_se")
+        tryVerify(() => findText(win.contentItem, "USSEP"), 5000)
+        verify(findButton(win.contentItem, "Deploy"))
+        win.close()
+    }
+
+    function test_emptyGames() {
+        nativeBridge.gamesEmpty = true
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "No moddable titles detected"), 5000)
+        verify(findText(win.contentItem, "Installed supported titles appear here automatically."))
+        win.close()
+    }
+
+    function test_backendOfflineSetup() {
+        nativeBridge.backendAvailable = false
+        const win = openMods()
+        tryVerify(() => findButton(win.contentItem, "Set up backend"), 5000)
+        verify(findText(win.contentItem, "Python is missing"))
+        verify(findText(win.contentItem, "Backend offline"))
+        findButton(win.contentItem, "Set up backend").clicked()
+        compare(callCount("mods.setup"), 1)
+        win.close()
+    }
+
+    function test_errorAndDismiss() {
+        nativeBridge.failMethod = "mods.games"
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "the backend said no"), 5000)
+        verify(findText(win.contentItem, "Backend message"))
+        findButton(win.contentItem, "Dismiss").clicked()
+        tryVerify(() => !findText(win.contentItem, "the backend said no"))
+        win.close()
+    }
+
+    function test_deployJobEventsAndRefresh() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findButton(win.contentItem, "Deploy"), 5000)
+        findButton(win.contentItem, "Deploy").clicked()
+        compare(lastParams("mods.deploy").game, "skyrim_se")
+        compare(lastParams("mods.deploy").profile, "default")
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "j", game: "skyrim_se",
+            phase: "deploying", current: 2, total: 6, message: "staging files"}))
+        tryVerify(() => findText(win.contentItem, "deploying 2/6"))
+        nativeBridge.daemonEvent("mods.log", JSON.stringify({line: "step done"}))
+        tryVerify(() => findText(win.contentItem, "step done"))
+        const gamesBefore = callCount("mods.games")
+        const installedBefore = callCount("mods.installed")
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", game: "skyrim_se", ok: true}))
+        tryVerify(() => callCount("mods.games") > gamesBefore, 5000)
+        tryVerify(() => callCount("mods.installed") > installedBefore, 5000)
+        tryVerify(() => !findText(win.contentItem, "deploying 2/6"))
+        win.close()
+    }
+
+    function test_failedJobShowsError() {
+        const win = openMods()
+        waitGames(win)
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", ok: false, error: "deploy broke"}))
+        tryVerify(() => findText(win.contentItem, "deploy broke"))
+        verify(findText(win.contentItem, "Action failed"))
+        win.close()
+    }
+
+    function test_restoreDeployedGame() {
+        const win = openMods()
+        waitGames(win)
+        const row = findButton(win.contentItem, "Cyberpunk 2077")
+        verify(row)
+        row.clicked()
+        compare(win.subpage, "cyberpunk_2077")
+        tryVerify(() => findButton(win.contentItem, "Deploy again"), 5000)
+        const restore = findButton(win.contentItem, "Restore")
+        verify(restore)
+        restore.clicked()
+        compare(lastParams("mods.restore").game, "cyberpunk_2077")
+        win.close()
+    }
+
+    function test_toggleAndUninstall() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        findToggle(win.contentItem, "Toggle SkyUI").click()
+        tryVerify(() => callCount("mods.toggle") === 1)
+        compare(lastParams("mods.toggle").name, "SkyUI")
+        compare(lastParams("mods.toggle").game, "skyrim_se")
+        const uninstall = findButton(win.contentItem, "Uninstall")
+        verify(uninstall)
+        uninstall.clicked()
+        const question = findDialog(win, "confirmation")
+        verify(question, "no confirm dialog for uninstall")
+        tryVerify(() => question.opened)
+        const confirm = findButton(question.contentItem, "Confirm")
+        verify(confirm)
+        confirm.clicked()
+        tryVerify(() => callCount("mods.remove") === 1)
+        compare(lastParams("mods.remove").name, "SkyUI")
+        win.close()
+    }
+
+    function test_browseSignInSearchSortAndMore() {
+        nativeBridge.morePages = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        verify(browse)
+        tryVerify(() => findText(browse, "Sign in to Nexus"), 5000)
+        findButton(browse, "Sign in").clicked()
+        compare(callCount("mods.login"), 1)
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "signing in", ok: true}))
+        tryVerify(() => callCount("mods.browse") >= 1, 5000)
+        compare(lastParams("mods.browse").sort, "downloads")
+        tryVerify(() => findText(browse, "SkyUI"), 5000)
+        verify(findText(browse, "1 mods"))
+        const search = findChild(browse, "nexusSearch")
+        search.text = "skyui"
+        findButton(browse, "Search").clicked()
+        compare(lastParams("mods.browse").query, "skyui")
+        const sort = findChild(browse, "nexusSort")
+        sort.select(0)
+        compare(lastParams("mods.browse").sort, "created")
+        const more = findButton(browse, "Load more")
+        verify(more, "no Load more while more is set")
+        more.clicked()
+        compare(lastParams("mods.browse").page, 1)
+        win.close()
+    }
+
+    function test_filesDialogPremiumInstall() {
+        nativeBridge.signedIn = true
+        nativeBridge.premium = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findButton(browse, "SkyUI"), 5000)
+        findButton(browse, "SkyUI").clicked()
+        const dialog = findDialog(win, "filesDialog")
+        verify(dialog)
+        tryVerify(() => dialog.opened)
+        tryVerify(() => callCount("mods.files") === 1, 5000)
+        compare(lastParams("mods.files").mod_id, 12604)
+        compare(lastParams("mods.files").game, "skyrim_se")
+        tryVerify(() => findText(dialog.contentItem, "A better interface."), 5000)
+        verify(findText(dialog.contentItem, "1 archived builds hidden"))
+        verify(!findText(dialog.contentItem, "SkyUI old"), "archived file shown before asking")
+        findButton(dialog.contentItem, "Show archived").clicked()
+        verify(findText(dialog.contentItem, "SkyUI old"))
+        findButton(dialog.contentItem, "Install").clicked()
+        tryVerify(() => callCount("mods.install") === 1)
+        compare(lastParams("mods.install").mod_id, 12604)
+        compare(lastParams("mods.install").file_id, 1)
+        compare(lastParams("mods.install").profile, "default")
+        tryVerify(() => !dialog.opened)
+        win.close()
+    }
+
+    function test_filesDialogErrorAndEmpty() {
+        nativeBridge.signedIn = true
+        nativeBridge.premium = true
+        nativeBridge.failMethod = "mods.files"
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findButton(browse, "SkyUI"), 5000)
+        findButton(browse, "SkyUI").clicked()
+        const dialog = findDialog(win, "filesDialog")
+        tryVerify(() => dialog.opened && findText(dialog.contentItem, "the backend said no"), 5000)
+        dialog.close()
+        // an empty file list says so instead of showing rows
+        nativeBridge.failMethod = ""
+        nativeBridge.filesEmpty = true
+        findButton(browse, "SkyUI").clicked()
+        tryVerify(() => dialog.opened && findText(dialog.contentItem, "Nexus lists no files for this mod."), 5000)
+        verify(!findButton(dialog.contentItem, "Install"))
+        dialog.close()
+        win.close()
+    }
+
+    function test_freeAccountWaitsForBrowser() {
+        nativeBridge.signedIn = true
+        nativeBridge.premium = false
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        page.openExternal = url => { openedUrls = openedUrls.concat([url]) }
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findButton(browse, "SkyUI"), 5000)
+        findButton(browse, "SkyUI").clicked()
+        const dialog = findDialog(win, "filesDialog")
+        tryVerify(() => dialog.opened && findText(dialog.contentItem, "Pick a file to download and install into this profile."), 5000)
+        findButton(dialog.contentItem, "Install").clicked()
+        compare(callCount("mods.install"), 0, "a free account must not download direct")
+        compare(openedUrls.length, 1)
+        verify(openedUrls[0].startsWith("https://www.nexusmods.com/skyrimspecialedition/mods/12604"))
+        verify(page.waiting)
+        verify(findText(win.contentItem, "Waiting for browser download"))
+        // the poll finds the download and installs the archive
+        nativeBridge.downloadsFound = "/downloads/skyui.zip"
+        page.pollDownload()
+        tryVerify(() => callCount("mods.install") === 1)
+        compare(lastParams("mods.install").archive, "/downloads/skyui.zip")
+        compare(lastParams("mods.install").profile, "default")
+        tryVerify(() => !page.waiting)
+        win.close()
+    }
+
+    function test_browserWaitTimesOut() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        page.waiting = {gameId: "skyrim_se", profile: "default", modId: 12604, fileId: 1, label: "SkyUI"}
+        const timer = findChild(page, "pollTimer")
+        timer.ticks = 299
+        page.pollDownload()
+        tryVerify(() => findText(win.contentItem,
+            "Nothing arrived from the browser in 15 minutes; retry from the open Nexus tab if needed."), 5000)
+        verify(!page.waiting)
+        win.close()
+    }
+
+    function test_nxmLinkInstallsForMatchingGame() {
+        initialLink = "nxm://skyrimspecialedition/mods/12604/files/1?key=k&expires=1"
+        const win = openMods()
+        tryVerify(() => callCount("mods.install") >= 1, 5000)
+        const install = nativeBridge.calls.filter(c => c[0] === "mods.install")
+            .map(c => JSON.parse(c[1])).find(p => p.url)
+        verify(install, "no mods.install carrying the nxm url")
+        compare(install.game, "skyrim_se")
+        compare(install.url, initialLink)
+        compare(win.subpage, "skyrim_se")
+        compare(win.pendingLink, "", "the link must be consumed once")
+        win.close()
+    }
+
+    function test_nxmLinkWithoutMatchingGame() {
+        initialLink = "nxm://unknowndomain/mods/1/files/2"
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "No game in the backend matches unknowndomain"), 5000)
+        compare(callCount("mods.install"), 0)
+        win.close()
+    }
+
+    function test_apiKeyDialog() {
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findButton(browse, "Use API key"), 5000)
+        findButton(browse, "Use API key").clicked()
+        const dialog = findDialog(win, "keyDialog")
+        tryVerify(() => dialog.opened)
+        const store = findButton(dialog.contentItem, "Store key")
+        verify(!store.enabled, "a short key must not store")
+        const field = findChild(dialog.contentItem, "keyField")
+        field.text = "short"
+        verify(!store.enabled)
+        field.text = "abcdefghij"
+        // the actions row rebuilds when the key becomes valid; take the new plaque
+        const ready = findButton(dialog.contentItem, "Store key")
+        verify(ready.enabled)
+        ready.clicked()
+        tryVerify(() => callCount("mods.nexus") === 1)
+        compare(lastParams("mods.nexus").action, "set")
+        compare(lastParams("mods.nexus").key, "abcdefghij")
+        tryVerify(() => !dialog.opened)
+        win.close()
+    }
+
+    function test_checksAndUpdates() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findButton(win.contentItem, "Check health"), 5000)
+        findButton(win.contentItem, "Check health").clicked()
+        tryVerify(() => findText(win.contentItem, "Health issues found"), 5000)
+        verify(findText(win.contentItem, "skse64_loader.exe is missing"))
+        findButton(win.contentItem, "Requirements").clicked()
+        tryVerify(() => findText(win.contentItem, "Missing dependencies"), 5000)
+        verify(findText(win.contentItem, "Needs: RED4ext, Something (external)"))
+        findButton(win.contentItem, "Repair").clicked()
+        tryVerify(() => callCount("mods.repair") === 1)
+        findButton(win.contentItem, "Check updates").clicked()
+        tryVerify(() => findText(win.contentItem, "Mod updates available"), 5000)
+        verify(findText(win.contentItem, "5.1 -> 5.2"))
+        findButton(win.contentItem, "Update").clicked()
+        compare(lastParams("mods.update").name, "SkyUI")
+        win.close()
+    }
+
+    function test_profilePickerReloads() {
+        const win = openMods()
+        waitGames(win)
+        const picker = findChild(win.contentItem, "profilePicker")
+        verify(picker, "no profile picker for a two profile game")
+        tryVerify(() => picker.visible, 5000)
+        picker.activated(1)
+        tryVerify(() => {
+            const p = lastParams("mods.installed")
+            return p && p.profile === "vanilla-plus"
+        }, 5000)
+        win.close()
+    }
+
+    function test_setFolderConfigures() {
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        verify(findChild(page, "folderPick"), "no folder dialog on the page")
+        findButton(win.contentItem, "Show").clicked()
+        tryVerify(() => findButton(win.contentItem, "Set folder"), 5000)
+        // the native folder dialog cannot be driven offscreen; the accepted
+        // handler's call path is what the page owns
+        page.configureFolder(page.games[2], "/games/bg3")
+        tryVerify(() => callCount("mods.configure") === 1)
+        compare(lastParams("mods.configure").game, "baldurs_gate_3")
+        compare(lastParams("mods.configure").path, "/games/bg3")
+        page.configureFolder(page.games[2], "/bad")
+        // a successful refresh clears the error slot, so the problem reads on the notice
+        tryVerify(() => findText(win.contentItem, "Mods error: not a game folder"), 5000)
+        win.close()
+    }
+
+    function test_signOutRefreshes() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findButton(win.contentItem, "Sign out"), 5000)
+        verify(findText(win.contentItem, "Nexus: tester"))
+        findButton(win.contentItem, "Sign out").clicked()
+        tryVerify(() => callCount("mods.logout") === 1)
+        tryVerify(() => {
+            const button = findButton(win.contentItem, "Sign out")
+            return !button || !button.visible
+        }, 5000)
+        win.close()
+    }
+}

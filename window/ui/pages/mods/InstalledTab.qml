@@ -1,0 +1,253 @@
+import QtQuick
+import QtQuick.Layouts
+import Lithic
+import "../.."
+
+// One profile's modlist: the profile picker, the checks (updates, health,
+// repair, requirements), and a row per mod with its toggle and uninstall.
+ColumnLayout {
+    id: tab
+
+    property var game: null
+    property string profile: ""
+    property var installed: null
+    property bool busy: false
+
+    signal reloadRequested()
+    signal updatesLoaded(var updates)
+    signal failed(string message)
+    signal note(string text)
+    signal profileSelected(string profile)
+
+    property var health: null
+    property var missing: null
+    property string checking: ""
+    property bool loadingUpdates: false
+
+    readonly property var mods: installed ? installed.mods ?? [] : []
+    readonly property string currentProfile: (installed && installed.profile) || profile
+    readonly property var problems: (health ?? []).filter(f => f.severity !== "info")
+    readonly property var target: ({game: game ? game.id : "", profile: profile})
+
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+    spacing: LithicTokens.space.s4
+
+    function checkHealth() {
+        checking = "health"
+        Hikari.call("mods.health", target, result => {
+            health = result.findings ?? []
+            checking = ""
+        }, error => { checking = ""; tab.failed(error) })
+    }
+
+    function repair() {
+        if (checking) return
+        checking = "repair"
+        Hikari.call("mods.repair", target, result => {
+            checking = ""
+            if (!result.job) tab.note(result.detail || "Nothing to repair")
+            else { tab.note("Repairing mods"); health = null }
+        }, error => { checking = ""; tab.failed(error) })
+    }
+
+    function checkMissing() {
+        checking = "missing"
+        Hikari.call("mods.missing", target, result => {
+            missing = result.missing ?? []
+            checking = ""
+        }, error => { checking = ""; tab.failed(error) })
+    }
+
+    function checkUpdates() {
+        loadingUpdates = true
+        Hikari.call("mods.updates", target, result => {
+            loadingUpdates = false
+            tab.updatesLoaded(result)
+        }, error => { loadingUpdates = false; tab.failed(error) })
+    }
+
+    function toggle(name) {
+        if (busy) return
+        Hikari.call("mods.toggle", Object.assign({}, target, {name: name}), result => {
+            tab.reloadRequested()
+            tab.note(name + ": " + (result.enabled ? "Enabled" : "Disabled")
+                + ". Deploy to apply to the game folder.")
+        }, error => tab.failed(error))
+    }
+
+    function removeMod(name) {
+        hikari.confirm("Uninstall mod?", "Remove " + name + " from this profile?", () => {
+            Hikari.call("mods.remove", Object.assign({}, target, {name: name}), () => {
+                tab.note("Uninstalled " + name)
+                tab.reloadRequested()
+            }, error => tab.failed(error))
+        })
+    }
+
+    Flow {
+        Layout.fillWidth: true
+        spacing: LithicTokens.space.s2
+
+        Picker {
+            objectName: "profilePicker"
+            visible: !!game && game.profiles.length > 1
+            options: game ? game.profiles : []
+            currentIndex: game ? game.profiles.indexOf(tab.currentProfile) : -1
+            onActivated: index => tab.profileSelected(game.profiles[index])
+        }
+        Label {
+            visible: !game || game.profiles.length <= 1
+            typeRole: "mono"
+            inkRole: "fg2"
+            text: tab.currentProfile || "Default profile"
+        }
+        Action {
+            text: "Check updates"
+            kind: "quiet"
+            glyph: "update"
+            busy: tab.loadingUpdates
+            onClicked: tab.checkUpdates()
+        }
+        Action {
+            text: "Check health"
+            kind: "quiet"
+            glyph: "build"
+            busy: tab.checking === "health"
+            onClicked: tab.checkHealth()
+        }
+        Action {
+            text: "Repair"
+            kind: "quiet"
+            glyph: "auto_fix_high"
+            busy: tab.checking === "repair"
+            onClicked: tab.repair()
+        }
+        Action {
+            text: "Requirements"
+            kind: "quiet"
+            glyph: "link"
+            busy: tab.checking === "missing"
+            onClicked: tab.checkMissing()
+        }
+        Action {
+            text: "Refresh"
+            kind: "quiet"
+            glyph: "refresh"
+            onClicked: tab.reloadRequested()
+        }
+    }
+
+    Slab {
+        visible: !!tab.health && tab.problems.length === 0
+        tone: "alive"
+        Layout.fillWidth: true
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s2
+            Label { text: "Loaders healthy"; typeRole: "title" }
+            BodyText { text: "Every loader file is present in the game folder and reports logs."; muted: true }
+        }
+    }
+
+    Slab {
+        visible: tab.problems.length > 0
+        tone: "failed"
+        Layout.fillWidth: true
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s2
+            Label { text: "Health issues found"; typeRole: "title" }
+            Repeater {
+                model: tab.problems
+                delegate: Tablet {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    compact: true
+                    tone: modelData.severity === "error" ? "failed" : "attention"
+                    title: modelData.detail
+                    facts: modelData.mod ?? ""
+                    claim: ""
+                }
+            }
+        }
+    }
+
+    Slab {
+        visible: !!tab.missing && tab.missing.length === 0
+        tone: "alive"
+        Layout.fillWidth: true
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s2
+            Label { text: "Requirements satisfied"; typeRole: "title" }
+            BodyText { text: "Every listed dependency is already installed."; muted: true }
+        }
+    }
+
+    Slab {
+        visible: !!tab.missing && tab.missing.length > 0
+        tone: "attention"
+        Layout.fillWidth: true
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s2
+            Label { text: "Missing dependencies"; typeRole: "title" }
+            Repeater {
+                model: tab.missing ?? []
+                delegate: Tablet {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    compact: true
+                    tone: "attention"
+                    title: modelData.mod
+                    facts: "Needs: " + (modelData.needs ?? [])
+                        .map(need => need.external ? need.name + " (external)" : need.name).join(", ")
+                    claim: ""
+                }
+            }
+        }
+    }
+
+    Waiting {
+        active: !tab.installed
+        text: "Reading profile"
+        Layout.fillWidth: true
+    }
+
+    Empty {
+        visible: !!tab.installed && tab.mods.length === 0
+        Layout.fillWidth: true
+        glyph: "extension"
+        title: "No mods in this profile"
+        body: "Browse Nexus or install an archive to populate this profile."
+    }
+
+    Repeater {
+        model: tab.mods
+        delegate: SettingRow {
+            required property var modelData
+            required property int index
+            Layout.fillWidth: true
+            title: modelData.name
+            detail: "#" + (index + 1) + " · " + (modelData.enabled ? "Enabled" : "Disabled")
+            RowLayout {
+                spacing: LithicTokens.space.s3
+                Toggle {
+                    checked: modelData.enabled
+                    enabled: !tab.busy
+                    Accessible.name: "Toggle " + modelData.name
+                    Layout.alignment: Qt.AlignVCenter
+                    onToggled: tab.toggle(modelData.name)
+                }
+                Action {
+                    text: "Uninstall"
+                    danger: true
+                    enabled: !tab.busy
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: tab.removeMod(modelData.name)
+                }
+            }
+        }
+    }
+}
