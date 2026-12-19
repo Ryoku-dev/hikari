@@ -162,13 +162,21 @@ ColumnLayout {
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
-                PathField {
+                TextField {
+                    id: exeField
                     objectName: "exeField"
-                    kind: "file"
-                    path: tab.exeDraft
-                    placeholder: tab.game?.executable || "Default game executable"
-                    onEdited: path => tab.draftEdited("exe", path)
-                    onChooseRequested: exePicker.open()
+                    width: 320
+                    mono: true
+                    placeholderText: tab.game?.executable || "Default game executable"
+                    onTextEdited: tab.draftEdited("exe", text)
+                }
+                Plaque {
+                    objectName: "chooseExe"
+                    kind: "quiet"
+                    small: true
+                    glyph: "folder_open"
+                    text: "Choose"
+                    onClicked: exePicker.open()
                 }
                 Plaque {
                     objectName: "applyExe"
@@ -194,13 +202,21 @@ ColumnLayout {
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
-                PathField {
+                TextField {
+                    id: prefixField
                     objectName: "prefixField"
-                    kind: "folder"
-                    path: tab.prefixDraft
-                    placeholder: "One prefix per game"
-                    onEdited: path => tab.draftEdited("prefix", path)
-                    onChooseRequested: prefixPicker.open()
+                    width: 320
+                    mono: true
+                    placeholderText: "One prefix per game"
+                    onTextEdited: tab.draftEdited("prefix", text)
+                }
+                Plaque {
+                    objectName: "choosePrefix"
+                    kind: "quiet"
+                    small: true
+                    glyph: "folder_open"
+                    text: "Choose"
+                    onClicked: prefixPicker.open()
                 }
                 Plaque {
                     objectName: "applyPrefix"
@@ -258,13 +274,21 @@ ColumnLayout {
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
-                PathField {
+                TextField {
+                    id: savesField
                     objectName: "savesField"
-                    kind: "folder"
-                    path: tab.savesDraft
-                    placeholder: "Save directory"
-                    onEdited: path => tab.draftEdited("saves", path)
-                    onChooseRequested: savesPicker.open()
+                    width: 320
+                    mono: true
+                    placeholderText: "Save directory"
+                    onTextEdited: tab.draftEdited("saves", text)
+                }
+                Plaque {
+                    objectName: "chooseSaves"
+                    kind: "quiet"
+                    small: true
+                    glyph: "folder_open"
+                    text: "Choose"
+                    onClicked: savesPicker.open()
                 }
                 Plaque {
                     objectName: "applySaves"
@@ -307,5 +331,10 @@ ColumnLayout {
         onEnginesChanged: tab.wineChanged()
     }
 
+    // The fields report only typed edits; follow the drafts back into them,
+    // as the arguments row does, so Apply shows while the reader is typing.
+    onExeDraftChanged: exeField.text = exeDraft
+    onPrefixDraftChanged: prefixField.text = prefixDraft
+    onSavesDraftChanged: savesField.text = savesDraft
     onArgsDraftChanged: argsField.text = argsDraft
 }

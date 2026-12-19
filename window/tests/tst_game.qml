@@ -364,7 +364,8 @@ TestCase {
         page.tab = 1
         const exe = findChild(win.contentItem, "exeField")
         verify(exe)
-        exe.edited("/draft/exe")
+        exe.text = "/draft/exe"
+        exe.textEdited()
         verify(findChild(win.contentItem, "applyExe").visible)
         // an unrelated settings reload keeps the unapplied edit
         page.applySettings({launcher_args: "-console"}, "")
@@ -373,8 +374,26 @@ TestCase {
         page.tab = 0
         page.tab = 1
         const again = findChild(win.contentItem, "exeField")
-        compare(again.path, "/draft/exe")
+        compare(again.text, "/draft/exe")
         verify(findChild(win.contentItem, "applyExe").visible)
+        win.close()
+    }
+
+    function test_pathApplyVisibleWhileTyping() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const prefix = findChild(win.contentItem, "prefixField")
+        verify(prefix)
+        prefix.forceActiveFocus()
+        prefix.text = "/new/prefix"
+        prefix.textEdited()
+        // Apply shows while the field is still focused, no click-away needed
+        verify(prefix.activeFocus)
+        verify(findChild(win.contentItem, "applyPrefix").visible)
+        findChild(win.contentItem, "applyPrefix").clicked()
+        tryVerify(() => callsTo("game.settings.set").some(p => p.settings.wine_prefix === "/new/prefix"))
         win.close()
     }
 
@@ -406,7 +425,8 @@ TestCase {
         page.tab = 1
         const exe = findChild(win.contentItem, "exeField")
         verify(exe)
-        exe.edited("/new/exe")
+        exe.text = "/new/exe"
+        exe.textEdited()
         const apply = findChild(win.contentItem, "applyExe")
         verify(apply.visible)
         apply.clicked()
