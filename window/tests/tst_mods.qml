@@ -323,6 +323,11 @@ TestCase {
         tryVerify(() => callCount("mods.toggle") === 1)
         compare(lastParams("mods.toggle").name, "SkyUI")
         compare(lastParams("mods.toggle").game, "skyrim_se")
+        // the toggle notice offers Undo, which toggles back
+        const undo = findButton(win.contentItem, "Undo")
+        verify(undo, "no Undo on the toggle notice")
+        undo.clicked()
+        tryVerify(() => callCount("mods.toggle") === 2)
         tryVerify(() => findButton(win.contentItem, "Uninstall"), 5000)
         const uninstall = findButton(win.contentItem, "Uninstall")
         verify(uninstall)

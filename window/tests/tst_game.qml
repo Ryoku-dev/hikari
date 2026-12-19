@@ -257,6 +257,34 @@ TestCase {
         win.close()
     }
 
+    function test_headerNamesTheTitle() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        const heading = findChild(win.contentItem, "pageHeading")
+        tryCompare(heading, "text", "Test Game")
+        compare(findChild(win.contentItem, "gameHeader").stateLine, "")
+        win.close()
+    }
+
+    function test_settingsNoticeOffersUndo() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const hud = findChild(win.contentItem, "switch_show_mangohud")
+        verify(hud, "no MangoHud switch")
+        hud.checked = true
+        hud.toggled()
+        tryVerify(() => callsTo("game.settings.set").length === 1)
+        const undo = findButton(win.contentItem, "Undo")
+        verify(undo, "no Undo on the settings notice")
+        undo.clicked()
+        tryVerify(() => callsTo("game.settings.set").length === 2)
+        compare(callsTo("game.settings.set")[1].settings.show_mangohud, false)
+        win.close()
+    }
+
     function test_settingsTabWritesAndRollsBack() {
         const win = createTemporaryObject(app, testCase)
         const page = openGame(win)

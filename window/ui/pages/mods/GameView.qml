@@ -19,7 +19,7 @@ ColumnLayout {
     property bool busy: false
     property string captureState: ""
 
-    signal note(string text)
+    signal note(string text, var action)
     signal failed(string message)
     signal openMod(int modId, string name)
     signal apiKeyRequested()
@@ -65,13 +65,13 @@ ColumnLayout {
 
     function deploy() {
         Hikari.call("mods.deploy", {game: game.id, profile: profile},
-            () => view.note("Deploying profile: " + game.name + " · " + profile),
+            () => view.note("Deploying profile: " + game.name + " · " + profile, null),
             error => view.failed(error))
     }
 
     function update(row) {
         Hikari.call("mods.update", {game: game.id, profile: profile, name: row.mod},
-            () => view.note("Updating " + row.mod),
+            () => view.note("Updating " + row.mod, null),
             error => view.failed(error))
     }
 
@@ -82,7 +82,7 @@ ColumnLayout {
             const path = Hikari.localPath(selectedFile)
             if (!path || !view.game) return
             Hikari.call("mods.install", {game: view.game.id, profile: view.profile, archive: path},
-                () => view.note("Installing mod archive"),
+                () => view.note("Installing mod archive", null),
                 error => view.failed(error))
         }
     }
@@ -210,7 +210,7 @@ ColumnLayout {
         onReloadRequested: view.loadInstalled()
         onUpdatesLoaded: updates => view.updates = updates
         onFailed: message => view.failed(message)
-        onNote: text => view.note(text)
+        onNote: (text, action) => view.note(text, action)
         onProfileSelected: profile => view.profileSelected(profile)
     }
 

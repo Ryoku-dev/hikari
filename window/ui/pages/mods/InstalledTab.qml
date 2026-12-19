@@ -16,7 +16,7 @@ ColumnLayout {
     signal reloadRequested()
     signal updatesLoaded(var updates)
     signal failed(string message)
-    signal note(string text)
+    signal note(string text, var action)
     signal profileSelected(string profile)
 
     property var health: null
@@ -46,8 +46,8 @@ ColumnLayout {
         checking = "repair"
         Hikari.call("mods.repair", target, result => {
             checking = ""
-            if (!result.job) tab.note(result.detail || "Nothing to repair")
-            else { tab.note("Repairing mods"); health = null }
+            if (!result.job) tab.note(result.detail || "Nothing to repair", null)
+            else { tab.note("Repairing mods", null); health = null }
         }, error => { checking = ""; tab.failed(error) })
     }
 
@@ -72,14 +72,16 @@ ColumnLayout {
         Hikari.call("mods.toggle", Object.assign({}, target, {name: name}), result => {
             tab.reloadRequested()
             tab.note(name + ": " + (result.enabled ? "Enabled" : "Disabled")
-                + ". Deploy to apply to the game folder.")
+                + ". Deploy to apply to the game folder.",
+                () => Hikari.call("mods.toggle", Object.assign({}, target, {name: name}),
+                    () => tab.reloadRequested(), error => tab.failed(error)))
         }, error => tab.failed(error))
     }
 
     function removeMod(name) {
         hikari.confirm("Uninstall mod?", "Remove " + name + " from this profile?", () => {
             Hikari.call("mods.remove", Object.assign({}, target, {name: name}), () => {
-                tab.note("Uninstalled " + name)
+                tab.note("Uninstalled " + name, null)
                 tab.reloadRequested()
             }, error => tab.failed(error))
         })

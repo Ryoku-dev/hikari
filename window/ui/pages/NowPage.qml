@@ -82,7 +82,7 @@ PageView {
     }
 
     function refresh() { syncAll() }
-    Component.onCompleted: { reloadLibrary(); reloadAuth(); Hikari.refreshStatus() }
+    Component.onCompleted: { reloadLibrary(); reloadRunning(); reloadAuth(); Hikari.refreshStatus() }
 
     function reloadLibrary() {
         Hikari.call("library.list", {}, result => {
@@ -103,6 +103,15 @@ PageView {
     function reloadAuth() {
         Hikari.call("auth.status", {}, result => { auth = result.stores || {} })
     }
+    // Sessions that started before the window opened are running too; the
+    // events alone would only show what starts while it is open.
+    function reloadRunning() {
+        Hikari.call("game.running", {}, result => {
+            const map = {}
+            for (const g of (result.games || [])) map[Now.key(g)] = g
+            running = map
+        }, () => {})
+    }
     function syncAll() {
         if (refreshing) return
         refreshing = true
@@ -110,6 +119,7 @@ PageView {
     }
     function finishSync(error) {
         reloadLibrary()
+        reloadRunning()
         reloadAuth()
         Hikari.refreshStatus()
         refreshing = false
@@ -158,7 +168,7 @@ PageView {
             else if (name === "install.progress" && data) now.applyProgress(data)
             else if (name === "game.state" && data) now.applyGameState(data)
             else if (name === "auth.changed") now.reloadAuth()
-            else if (name === "daemon.state" && data.state === "live") { now.reloadLibrary(); now.reloadAuth() }
+            else if (name === "daemon.state" && data.state === "live") { now.reloadLibrary(); now.reloadRunning(); now.reloadAuth() }
         }
     }
 

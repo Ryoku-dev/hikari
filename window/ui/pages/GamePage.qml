@@ -70,7 +70,11 @@ PageView {
         onTriggered: page.contentY = Math.max(0, page.contentHeight - page.height)
     }
     onTabChanged: if (tab === 1) loadWineList()
-    onGameChanged: if (!game?.installed && tab > 0) tab = 0
+    onGameChanged: {
+        // The frame heading names the title once it loads, never the raw id.
+        hikari.detailTitle = game?.title || ""
+        if (!game?.installed && tab > 0) tab = 0
+    }
 
     function loadAll() {
         reloadGame()
@@ -113,7 +117,12 @@ PageView {
             page.settings = next
             Hikari.call("game.settings.set", {store: page.store, id: page.gameId, settings: next}, result => {
                 page.settings = result
-                if (description) hikari.notify(description)
+                if (description) {
+                    // Undo puts back exactly the fields this write changed.
+                    const inverse = {}
+                    for (const field of Object.keys(change)) inverse[field] = prev[field]
+                    hikari.notify(description, "Undo", () => page.applySettings(inverse, ""))
+                }
                 resolve()
             }, error => {
                 const back = Object.assign({}, page.settings)
@@ -293,8 +302,8 @@ PageView {
     }
 
     PageHeader {
+        objectName: "gameHeader"
         lead: "Launch, install and tune this title."
-        stateLine: page.game ? page.stateWord : "Waiting for game information from the daemon."
     }
 
     Empty {

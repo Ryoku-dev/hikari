@@ -31,6 +31,9 @@ Window {
     property string routeKey: "now"
     // The part after the key: "epic/<id>" for game, a game for mods.
     property string subpage: ""
+    // A detail page names itself here once its data loads; the heading
+    // shows it instead of the route's raw id.
+    property string detailTitle: ""
     readonly property var spec: Pages.spec(routeKey) || pages[0]
     // Detail routes keep their parent lit in the tree, as the web rail does.
     readonly property int pageIndex: routeKey === "game" || routeKey === "add-game"
@@ -67,8 +70,10 @@ Window {
         sidebar.search.forceActiveFocus()
         sidebar.search.selectAll()
     }
-    function notify(text) {
+    function notify(text, actionLabel, action) {
         toastText.text = text
+        noticeAction.text = actionLabel || ""
+        noticeAction.run = action || null
         toastTimer.restart()
     }
     function confirm(title, description, done, requiredText) {
@@ -88,6 +93,7 @@ Window {
         const section = slash < 0 ? "" : link.slice(slash + 1)
         const switching = key !== routeKey || !stage.item || (key === "game" && section !== subpage)
         if (switching) {
+            detailTitle = ""
             stage.source = ""
             Hikari.generation++
         }
@@ -135,11 +141,12 @@ Window {
         Masthead { id: masthead; width: parent.width }
         Label {
             id: pageHeading
+            objectName: "pageHeading"
             visible: !masthead.hero
             x: 24
             y: masthead.height + 4
             width: parent.width - 48
-            text: hikari.spec.name + (hikari.routeKey === "game" && hikari.subpage ? "  /  " + decodeURIComponent(hikari.subpage.split("/").slice(1).join("/")) : "")
+            text: hikari.detailTitle || hikari.spec.name
             typeRole: "sentence"
             font.pixelSize: hikari.tone.engraved ? 32 : token.pixelSize
             lineHeight: hikari.tone.engraved ? 40 : token.lineHeight
@@ -267,12 +274,28 @@ Window {
         visible: opacity > 0
         ChiselNumberBehavior on opacity { enabled: notice.snackbar; duration: Lithic.style.motion.effects }
         ChiselNumberBehavior on scale { enabled: notice.snackbar; duration: Lithic.style.motion.spatialFast }
-        Label {
-            id: toastText
+        RowLayout {
             width: parent.width
-            wrapMode: Text.Wrap
-            maximumLineCount: 5
-            ink: notice.snackbar ? Lithic.paint("snackbarInk") : Lithic.fg
+            Label {
+                id: toastText
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                maximumLineCount: 5
+                ink: notice.snackbar ? Lithic.paint("snackbarInk") : Lithic.fg
+            }
+            Plaque {
+                id: noticeAction
+                objectName: "noticeAction"
+                property var run: null
+                visible: !!text
+                Layout.alignment: Qt.AlignVCenter
+                small: true
+                kind: "tonal"
+                onClicked: {
+                    toastTimer.stop()
+                    if (run) run()
+                }
+            }
         }
         Timer { id: toastTimer; interval: 5500 }
         // takes the tap itself: a passive tap also pressed the row under the notice

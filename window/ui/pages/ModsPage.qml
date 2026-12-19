@@ -39,7 +39,7 @@ PageView {
 
     function refresh() { refreshMods() }
 
-    function say(text) { hikari.notify(text) }
+    function say(text, action) { hikari.notify(text, action ? "Undo" : "", action) }
     function fail(message) {
         error = message
         hikari.notify("Mods error: " + message)
@@ -316,7 +316,7 @@ PageView {
         revision: page.revision
         busy: page.busy
         captureState: page.captureState
-        onNote: text => page.say(text)
+        onNote: (text, action) => page.say(text, action)
         onFailed: message => page.fail(message)
         onOpenMod: (modId, name) => filesDialog.openFor(modId, name)
         onApiKeyRequested: keyDialog.open()

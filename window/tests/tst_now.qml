@@ -30,6 +30,7 @@ TestCase {
         property string launchError: ""
         property bool slowLibrary: false
         property int slowLibraryId: -1
+        property var runningFixture: []
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
         signal appearanceChanged()
@@ -48,6 +49,10 @@ TestCase {
                 return
             }
             if (method === "auth.status") { response(id, JSON.stringify({stores: authStores}), ""); return }
+            if (method === "game.running") {
+                response(id, JSON.stringify({games: runningFixture}), "")
+                return
+            }
             if (method === "library.refresh") {
                 response(id, refreshError ? "" : JSON.stringify({ok: true}), refreshError)
                 return
@@ -95,6 +100,7 @@ TestCase {
         nativeBridge.launchError = ""
         nativeBridge.slowLibrary = false
         nativeBridge.slowLibraryId = -1
+        nativeBridge.runningFixture = []
     }
     function each(item, visit) {
         visit(item)
@@ -172,6 +178,17 @@ TestCase {
         verify(retry)
         retry.clicked()
         tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        win.close()
+    }
+
+    function test_runningSeededOnLoad() {
+        // a session that started before the window opened must show as running
+        nativeBridge.runningFixture = [nativeBridge.games[0]]
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        tryCompare(page(win), "runningCount", 1)
+        verify(findText(win.contentItem, "On screen"))
+        verify(findText(win.contentItem, "1 running · 0 installing"))
         win.close()
     }
 

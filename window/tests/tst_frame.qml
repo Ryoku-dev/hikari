@@ -151,6 +151,22 @@ TestCase {
         win.close()
     }
 
+    function test_notifyCarriesAnOptionalAction() {
+        const win = createTemporaryObject(app, testCase)
+        let undone = false
+        win.notify("Setting saved.", "Undo", () => { undone = true })
+        const action = findChild(win.contentItem, "noticeAction")
+        verify(action, "no notice action plaque")
+        tryCompare(action, "visible", true)
+        compare(action.text, "Undo")
+        action.clicked()
+        verify(undone, "the notice action did not run")
+        // a plain notice carries no action
+        win.notify("Just so you know.")
+        tryCompare(action, "visible", false)
+        win.close()
+    }
+
     function test_replyToClosedPageIsDropped() {
         const win = createTemporaryObject(app, testCase)
         let delivered = false
