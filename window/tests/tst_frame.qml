@@ -56,6 +56,7 @@ TestCase {
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
         Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
         Lib.LibraryData.games = []
         Lib.LibraryData.installs = {}
         Lib.LibraryData.running = {}
@@ -313,6 +314,39 @@ TestCase {
         verify(action, "no Settings action on the update placard")
         action.clicked()
         compare(win.routeKey, "settings")
+        win.close()
+    }
+
+    function test_sidebarActivityBadges() {
+        const win = createTemporaryObject(app, testCase)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        let activityRow = null, modsRow = null, settingsRow = null
+        each(sidebar, item => {
+            if (item.text === "Activity" && item.depth === 1) activityRow = item
+            if (item.text === "Mods" && item.depth === 1) modsRow = item
+            if (item.text === "Settings" && item.depth === 0) settingsRow = item
+        })
+        verify(activityRow && modsRow && settingsRow, "missing sidebar rows")
+        compare(activityRow.activity, "")
+        compare(modsRow.activity, "")
+        compare(settingsRow.activity, "")
+        // an install lights Activity even while another page is open
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "g1", state: "downloading", percent: 10}))
+        tryCompare(activityRow, "activity", "becoming")
+        let notch = null
+        each(activityRow, item => { if (!notch && item.corner === "topRight" && item.visible) notch = item })
+        verify(notch, "no visible notch on the Activity row")
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "g1", state: "done", percent: 100}))
+        tryCompare(activityRow, "activity", "")
+        // a mods job lights Mods while the page is closed
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "install", phase: "downloading"}))
+        tryCompare(modsRow, "activity", "becoming")
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "install", ok: true}))
+        tryCompare(modsRow, "activity", "")
+        // an available update lights Settings
+        nativeBridge.updateAvailable = true
+        win.checkForUpdate()
+        tryCompare(settingsRow, "activity", "attention")
         win.close()
     }
 

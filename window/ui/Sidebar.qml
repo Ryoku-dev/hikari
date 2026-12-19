@@ -1,6 +1,7 @@
 import QtQuick
 import Lithic
 import "Pages.js" as Pages
+import "pages/library"
 
 // The sidebar tree: folders with the sheet's numbered index, the open page's
 // sections under it, and a search over the pages. Settings and About stand
@@ -188,6 +189,10 @@ Rectangle {
                                         gloss: leaf.entry.gloss
                                         glyph: sidebar.engraved ? "" : leaf.entry.glyph
                                         selected: hikari.pageIndex === leaf.modelData
+                                        activity: leaf.entry.key === "downloads"
+                                            ? (Object.keys(LibraryData.installs).length + Object.keys(LibraryData.running).length > 0 ? "becoming" : "")
+                                            : leaf.entry.key === "mods" && Hikari.modsJob ? "becoming"
+                                            : leaf.entry.key === "settings" && Hikari.updateInfo?.available ? "attention" : ""
                                         onClicked: hikari.navigate(leaf.entry.key)
                                         onFolded: {
                                             branch.header.forceActiveFocus(Qt.TabFocusReason)
@@ -273,6 +278,7 @@ Rectangle {
             glyph: "settings"
             groupFirst: true
             selected: hikari.routeKey === "settings"
+            activity: Hikari.updateInfo?.available ? "attention" : ""
             onClicked: hikari.navigate("settings")
             onStepped: direction => sidebar.step(settingsRow, direction)
         }

@@ -24,6 +24,8 @@ QtObject {
     property string version: ""
     // The last app.update.check result, kept here so it survives navigation.
     property var updateInfo: null
+    // The mods job in flight, for the sidebar's Mods notch while the page is closed.
+    property var modsJob: null
 
     signal event(string name, var data)
     signal notice(string text)
@@ -80,6 +82,8 @@ QtObject {
                 api.daemonError = value.error || ""
                 if (value.state === "live") api.refreshStatus()
             }
+            if (name === "mods.progress") api.modsJob = value
+            else if (name === "mods.done") api.modsJob = null
             api.event(name, value)
         }
         function onAppearanceChanged() { Lithic.reload() }

@@ -62,6 +62,7 @@ TestCase {
         Frame.Hikari.serial = 0
         Frame.Hikari.generation = 0
         Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
         nativeBridge.calls = []
     }
     function each(item, visit) {

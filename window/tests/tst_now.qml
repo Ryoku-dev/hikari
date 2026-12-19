@@ -89,6 +89,7 @@ TestCase {
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
         Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
         Lib.LibraryData.games = []
         Lib.LibraryData.installs = {}
         Lib.LibraryData.running = {}
