@@ -47,12 +47,16 @@ mkdir -p "$out"
 for page in "${pages[@]}"; do
 	for mode in dark light; do
 		for design in lithic material adwaita fluent; do
-			png="$out/$page-$mode-$design.png"
+			# a detail route (mods/<game>) keeps its slash in the file name; a capture
+			# state (HIKARI_CAPTURE_STATE) names the state it reached
+			png="$out/$page${HIKARI_CAPTURE_STATE:+-$HIKARI_CAPTURE_STATE}-$mode-$design.png"
+			mkdir -p "$(dirname "$png")"
 			log="$work/window.log"
 			timeout 30s env -i PATH="$PATH" HOME="$work/home" \
 				XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
 				XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
 				QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
+				HIKARI_CAPTURE_STATE="${HIKARI_CAPTURE_STATE:-}" \
 				LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
 				"$bin" --page "$page" >"$log" 2>&1 || { cat "$log"; exit 1; }
 			if grep -Eq "qrc:/|QQmlApplicationEngine failed|ReferenceError|TypeError" "$log"; then
