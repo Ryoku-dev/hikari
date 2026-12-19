@@ -360,6 +360,42 @@ TestCase {
         win.close()
     }
 
+    function test_undoTargetsTheToggledProfile() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        findToggle(win.contentItem, "Toggle SkyUI").click()
+        tryVerify(() => callCount("mods.toggle") === 1)
+        // switch profile while the toast is up: Undo must still hit the first
+        const picker = findChild(win.contentItem, "profilePicker")
+        picker.currentIndex = 1
+        picker.activated(1)
+        tryVerify(() => lastParams("mods.installed").profile === "vanilla-plus", 5000)
+        findButton(win.contentItem, "Undo").clicked()
+        tryVerify(() => callCount("mods.toggle") === 2)
+        compare(lastParams("mods.toggle").profile, "default")
+        compare(lastParams("mods.toggle").game, "skyrim_se")
+        win.close()
+    }
+
+    function test_undoWorksAfterLeavingMods() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        findToggle(win.contentItem, "Toggle SkyUI").click()
+        tryVerify(() => callCount("mods.toggle") === 1)
+        win.navigate("library")
+        // let the stage finish destroying the mods page before Undo runs
+        wait(100)
+        const undo = findButton(win.contentItem, "Undo")
+        verify(undo, "the toggle notice must outlive the page")
+        undo.clicked()
+        tryVerify(() => callCount("mods.toggle") === 2)
+        compare(lastParams("mods.toggle").profile, "default")
+        compare(lastParams("mods.toggle").game, "skyrim_se")
+        win.close()
+    }
+
     function test_browseSignInSearchSortAndMore() {
         nativeBridge.morePages = true
         const win = openMods()

@@ -69,15 +69,21 @@ ColumnLayout {
 
     function toggle(name) {
         if (busy) return
-        Hikari.call("mods.toggle", Object.assign({}, target, {name: name}), result => {
+        // Undo runs from the frame toast, after a profile switch or after
+        // this page is gone: carry a plain snapshot of the target, and keep
+        // its callbacks off page-owned objects.
+        const params = Object.assign({}, target, {name: name})
+        const gen = Hikari.generation
+        Hikari.call("mods.toggle", params, result => {
             tab.reloadRequested()
             tab.note(name + ": " + (result.enabled ? "Enabled" : "Disabled")
                 + ". Deploy to apply to the game folder.",
-                () => Hikari.call("mods.toggle", Object.assign({}, target, {name: name}),
-                    () => tab.reloadRequested(), error => tab.failed(error)))
+                () => Hikari.call("mods.toggle", params,
+                    () => { if (Hikari.generation === gen) tab.reloadRequested() },
+                    message => hikari.notify(message)))
         }, error => {
-            // The switch flips itself on click; refetch so the row shows the
-            // real enabled state again.
+            // Refetch so the list matches the backend even when it changed
+            // the mod before failing.
             tab.reloadRequested()
             tab.failed(error)
         })
