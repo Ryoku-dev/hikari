@@ -300,6 +300,29 @@ TestCase {
         win.close()
     }
 
+    function test_jobPanelWithoutGame() {
+        nativeBridge.gamesEmpty = true
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "No moddable titles detected"), 5000)
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "j", game: "",
+            phase: "setting up", current: 0, total: 0, message: "installing packages"}))
+        const panel = findChild(win.contentItem, "pageJobPanel")
+        verify(panel, "no job panel while no game is selected")
+        tryVerify(() => panel.visible)
+        verify(findText(panel, "setting up 0/0"))
+        findButton(panel, "Cancel").clicked()
+        compare(callCount("mods.cancel"), 1)
+        // with a game open the game view owns the panel instead
+        nativeBridge.gamesEmpty = false
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", ok: true}))
+        waitGames(win)
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "j2", game: "skyrim_se",
+            phase: "deploying", current: 1, total: 2}))
+        tryVerify(() => !panel.visible)
+        verify(findText(win.contentItem, "deploying 1/2"))
+        win.close()
+    }
+
     function test_restoreDeployedGame() {
         const win = openMods()
         waitGames(win)

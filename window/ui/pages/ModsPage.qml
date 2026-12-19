@@ -262,6 +262,16 @@ PageView {
         }
     }
 
+    // A job can run with no game selected (the one-time backend setup), so
+    // its progress and Cancel stay reachable here too; the game view owns
+    // the panel once a game is open.
+    JobPanel {
+        objectName: "pageJobPanel"
+        job: page.game ? null : page.job
+        lastLog: page.logLine
+        authUrl: page.authUrl
+    }
+
     Slab {
         visible: !!page.error
         tone: "failed"
