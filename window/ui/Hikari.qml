@@ -1,0 +1,84 @@
+pragma Singleton
+import QtQuick
+import Lithic
+
+// The page-facing bridge, one instance for the whole window. Hikari.call is
+// the only door to daemon RPCs: it takes the daemon's method name and a
+// params object, and answers through done(result) or failed(message).
+// Main.qml injects the native link (window/qt.go) as bridge; tests inject a
+// fake. Daemon events arrive on Hikari.event.
+QtObject {
+    id: api
+
+    property var bridge: null
+    property int serial: 0
+    // Bumped by the frame on a page switch so replies to a closed page are
+    // dropped instead of touching its dead items.
+    property int generation: 0
+    readonly property var pending: new Map()
+
+    property string daemonState: "offline"
+    property string daemonError: ""
+    // The last daemon.status result, kept here so every page reads one copy.
+    property var status: null
+    property string version: ""
+
+    signal event(string name, var data)
+    signal notice(string text)
+
+    function call(method, params, done, failed) {
+        if (!bridge) {
+            if (failed) failed("The native bridge is not ready.")
+            return
+        }
+        const id = ++serial
+        pending.set(id, {done, failed, owner: method === "daemon.status" ? -1 : generation})
+        bridge.call(id, method, JSON.stringify(params === undefined ? {} : params))
+    }
+
+    function refreshStatus() {
+        call("daemon.status", {}, result => {
+            status = result
+            version = result.version || ""
+            daemonState = "live"
+            daemonError = ""
+        }, error => {
+            daemonState = "offline"
+            daemonError = error
+        })
+    }
+
+    // Native extras, the same surface the Wails host gave the web page
+    // (frontend/web/src/host/bridge.ts).
+    function copy(text) { if (bridge) bridge.copy(text) }
+    function localPath(url) { return bridge ? bridge.localPath(url) : "" }
+    function openUrl(url) { Qt.openUrlExternally(url) }
+
+    property Connections link: Connections {
+        target: api.bridge
+        function onResponse(id, data, problem) {
+            const job = api.pending.get(id)
+            api.pending.delete(id)
+            if (!job) return
+            // A page may have closed while its query was in flight.
+            if (job.owner >= 0 && job.owner !== api.generation) {
+                if (problem) api.notice(problem)
+                return
+            }
+            if (problem) {
+                if (job.failed) job.failed(problem)
+                else api.notice(problem)
+            } else if (job.done) job.done(JSON.parse(data))
+        }
+        function onDaemonEvent(name, data) {
+            const value = JSON.parse(data)
+            if (name === "daemon.state") {
+                api.daemonState = value.state
+                api.daemonError = value.error || ""
+                if (value.state === "live") api.refreshStatus()
+            }
+            api.event(name, value)
+        }
+        function onAppearanceChanged() { Lithic.reload() }
+    }
+}

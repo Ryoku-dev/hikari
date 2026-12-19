@@ -1,0 +1,129 @@
+import QtQuick
+import QtQuick.Layouts
+import Lithic
+import "Pages.js" as Pages
+
+// The pane's running head: the sheet's section number, the folder and page,
+// the clock, and the ruler that shows where the page is read to.
+Item {
+    id: root
+    readonly property bool engraved: hikari.tone.engraved
+    readonly property bool hero: hikari.routeKey === "about"
+    readonly property var folder: Pages.folders[hikari.folderIndex]
+    readonly property string category: folder?.name || "Hikari"
+    readonly property real progress: hikari.readProgress
+    readonly property int endRoom: 72
+    implicitHeight: engraved ? 40 : 46
+
+    IconButton {
+        id: menu
+        x: 8
+        anchors.verticalCenter: parent.verticalCenter
+        glyph: "menu"
+        accessibleName: "Open navigation"
+        visible: !hikari.wide
+        onClicked: hikari.focusSearch()
+    }
+    RowLayout {
+        id: lead
+        x: hikari.wide ? 24 : 52
+        width: root.width - x - root.endRoom
+        y: root.engraved ? 2 : 0
+        height: root.height - (root.engraved ? 12 : 0)
+        spacing: 10
+        Label {
+            visible: root.engraved
+            text: "§ " + hikari.spec.index
+            typeRole: "monoSm"
+            ink: hikari.tone.accent
+            font.letterSpacing: 0.8
+        }
+        Label {
+            text: root.category + "  /  " + hikari.spec.name
+            typeRole: root.engraved ? "monoSm" : "detail"
+            inkRole: "fg2"
+            stamp: true
+        }
+        Label {
+            visible: root.engraved && hikari.showGloss && lead.width > 520
+            text: (root.folder ? root.folder.gloss + "・" : "") + hikari.spec.gloss
+            typeRole: "caption"
+            font.pixelSize: 11
+            font.letterSpacing: 1
+            inkRole: "fg3"
+        }
+        Item { Layout.fillWidth: true }
+        Label {
+            visible: Hikari.daemonState !== "live"
+            text: "Daemon offline"
+            typeRole: root.engraved ? "monoSm" : "detail"
+            ink: Lithic.amber
+            stamp: true
+        }
+        Rectangle {
+            visible: root.engraved && lead.width > 650
+            implicitWidth: 3
+            implicitHeight: 3
+            color: Lithic.fg3
+        }
+        Label {
+            id: clock
+            visible: root.engraved
+            text: Qt.formatTime(new Date(), "hh:mm")
+            typeRole: "monoSm"
+            font.letterSpacing: 1.2
+            inkRole: "fg2"
+            Timer {
+                running: clock.visible
+                repeat: true
+                interval: 1000
+                onTriggered: clock.text = Qt.formatTime(new Date(), "hh:mm")
+            }
+        }
+    }
+    Row {
+        anchors.right: parent.right
+        anchors.rightMargin: 6
+        anchors.verticalCenter: parent.verticalCenter
+        IconButton { glyph: "refresh"; accessibleName: "Refresh this page"; onClicked: hikari.refresh() }
+        IconButton { glyph: "close"; accessibleName: "Close Hikari"; onClicked: hikari.close() }
+    }
+    // the ruler: a tick every 8 px, every fifth one tall, drawn once per size or ink
+    Canvas {
+        id: ruler
+        visible: root.engraved
+        anchors.leftMargin: lead.x
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.rightMargin: root.endRoom
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 2
+        height: 7
+        property color ink: Lithic.vein
+        onInkChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onPaint: {
+            const c = getContext("2d");
+            c.reset();
+            c.fillStyle = ruler.ink;
+            for (let i = 0; i * 8 <= width; i++) {
+                const tall = i % 5 === 0;
+                c.fillRect(i * 8, tall ? 0 : 3, 1, tall ? 7 : 4);
+            }
+            c.fillRect(0, 6, width, 1);
+        }
+    }
+
+    // where the page is read to
+    Rectangle {
+        visible: root.engraved && root.progress >= 0
+        anchors.bottom: ruler.bottom
+        x: ruler.x + Math.max(0, Math.min(1, root.progress)) * Math.max(0, ruler.width - width)
+        width: 24
+        height: 3
+        color: hikari.tone.accent
+        Behavior on x {
+            NumberAnimation { duration: hikari.tone.quick; easing.type: Easing.OutCubic }
+        }
+    }
+}
