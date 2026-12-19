@@ -141,6 +141,7 @@ ColumnLayout {
             objectName: "browseRow"
             Layout.fillWidth: true
             mod: modelData
+            summary: modelData.summary ?? ""
             facts: [modelData.author || "Unknown author",
                     browse.day(modelData.updated || modelData.created),
                     modelData.version,

@@ -686,6 +686,31 @@ TestCase {
         win.close()
     }
 
+    function test_browseRowShowsSummary() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findChild(browse, "browseRow"), 5000)
+        const row = findChild(browse, "browseRow")
+        const summary = findChild(row, "browseSummary")
+        verify(summary, "no summary label on the browse row")
+        compare(summary.text, "A better interface.")
+        verify(summary.visible)
+        // without a summary the row keeps the standard height
+        nativeBridge.browseFixture[0].summary = ""
+        browse.search(0, true, "", browse.sorts[browse.sortIndex])
+        tryVerify(() => {
+            const r = findChild(browse, "browseRow")
+            return r && !findChild(r, "browseSummary").visible
+                && r.implicitHeight === Lithic.style.size.tabletHeight
+        }, 5000)
+        nativeBridge.browseFixture[0].summary = "A better interface."
+        win.close()
+    }
+
     function test_browseRowPictureOnlyWhenGiven() {
         nativeBridge.signedIn = true
         const win = openMods()
