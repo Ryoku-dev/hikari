@@ -13,6 +13,7 @@ PageView {
 
     property var status: null
     property var games: []
+    property var library: []
     property var account: null
     property var job: null
     property string error: ""
@@ -51,7 +52,7 @@ PageView {
 
     function refreshMods() {
         if (!loaded) loading = true
-        let left = 3
+        let left = 4
         let broken = false
         const settle = () => {
             if (--left > 0) return
@@ -77,8 +78,10 @@ PageView {
             }
             settle()
         }, message => { broken = true; fail(message); settle() })
+        // Covers for the game list; a failed read just leaves the glyphs.
+        Hikari.call("library.list", {}, result => { library = result.games ?? []; settle() },
+            () => settle())
     }
-
     // The query carries a short lived download key, so the url is never rebuilt from parts.
     function parseNxm(raw) {
         if (!raw.startsWith("nxm://")) return null
@@ -314,6 +317,7 @@ PageView {
     GameList {
         visible: !page.loading
         games: page.games
+        library: page.library
         status: page.status
         selectedId: page.selectedId
         onOpenGame: g => hikari.navigate("mods/" + encodeURIComponent(g.id))

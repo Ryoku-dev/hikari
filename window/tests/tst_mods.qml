@@ -84,6 +84,10 @@ TestCase {
             case "mods.account":
                 response(id, JSON.stringify({stored: signedIn, premium: premium, user: signedIn ? "tester" : ""}), "")
                 return
+            case "library.list":
+                response(id, JSON.stringify({games: [{id: "skyrim_se", store: "steam",
+                    title: "Skyrim Special Edition", artwork: {cover: "/art/skyrim.png"}}]}), "")
+                return
             case "mods.installed":
                 response(id, JSON.stringify({game: p.game, profile: p.profile || "default", mods: installedFixture}), "")
                 return
@@ -219,6 +223,18 @@ TestCase {
     function modsPage(win) {
         const stage = findChild(win.contentItem, "stage")
         return stage.item
+    }
+
+    function test_gameListShowsLibraryCover() {
+        const win = openMods()
+        waitGames(win)
+        const skyrim = findButton(win.contentItem, "Skyrim Special Edition")
+        verify(skyrim)
+        tryVerify(() => findChild(skyrim, "modGameArt"), 5000)
+        compare(findChild(skyrim, "modGameArt").game.id, "skyrim_se")
+        const cyberpunk = findButton(win.contentItem, "Cyberpunk 2077")
+        verify(!findChild(cyberpunk, "modGameArt"), "a game without library art keeps the glyph")
+        win.close()
     }
 
     function test_loadingThenGameGroups() {
