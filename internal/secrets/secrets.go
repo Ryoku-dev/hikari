@@ -22,6 +22,24 @@ var known = map[string]string{
 	SteamGridDB: "HIKARI_SGDB_KEY",
 }
 
+// keyringGet, keyringSet and keyringDelete are the Secret Service boundary.
+// They are variables so a test can fake a locked keyring whose Get blocks on
+// the unlock prompt; production always uses go-keyring.
+var (
+	keyringGet    = keyring.Get
+	keyringSet    = keyring.Set
+	keyringDelete = keyring.Delete
+)
+
+// SwapKeyringForTest replaces the Secret Service boundary and returns a
+// restore func. It lets daemon tests simulate a locked keyring without a live
+// D-Bus. Production code never calls it.
+func SwapKeyringForTest(get func(service, user string) (string, error), set func(service, user, password string) error, del func(service, user string) error) (restore func()) {
+	oldGet, oldSet, oldDel := keyringGet, keyringSet, keyringDelete
+	keyringGet, keyringSet, keyringDelete = get, set, del
+	return func() { keyringGet, keyringSet, keyringDelete = oldGet, oldSet, oldDel }
+}
+
 // Status tells the UI whether a secret exists and whether it is protected by
 // the desktop keyring. The value itself never leaves the daemon.
 type Status struct {
@@ -53,7 +71,7 @@ func (s *Store) Get(name string) (string, bool) {
 	if v := strings.TrimSpace(os.Getenv(known[name])); v != "" {
 		return v, true
 	}
-	if v, err := keyring.Get(service(), name); err == nil && v != "" {
+	if v, err := keyringGet(service(), name); err == nil && v != "" {
 		return v, true
 	}
 	if v, ok := s.readFile()[name]; ok && v != "" {
@@ -69,7 +87,7 @@ func (s *Store) Set(name, value string) error {
 	if value == "" {
 		return s.Delete(name)
 	}
-	if err := keyring.Set(service(), name, value); err == nil {
+	if err := keyringSet(service(), name, value); err == nil {
 		if err := s.deleteFileKey(name); err != nil {
 			// The new key is protected, but an old plaintext copy would stay
 			// on disk and Status would still claim the keyring is the only
@@ -89,7 +107,7 @@ func (s *Store) Delete(name string) error {
 		return fmt.Errorf("hikari: %q is not a secret this daemon stores", name)
 	}
 	errFile := s.deleteFileKey(name)
-	errKeyring := keyring.Delete(service(), name)
+	errKeyring := keyringDelete(service(), name)
 	if errors.Is(errKeyring, keyring.ErrNotFound) {
 		errKeyring = nil
 	}
@@ -112,7 +130,7 @@ func (s *Store) Status(name string) Status {
 	if v := strings.TrimSpace(os.Getenv(known[name])); v != "" {
 		return Status{Name: name, Set: true, Encrypted: false, Backend: "environment"}
 	}
-	if v, err := keyring.Get(service(), name); err == nil && v != "" {
+	if v, err := keyringGet(service(), name); err == nil && v != "" {
 		return Status{Name: name, Set: true, Encrypted: true, Backend: "keyring"}
 	}
 	if v, ok := s.readFile()[name]; ok && v != "" {
@@ -144,10 +162,10 @@ func (s *Store) Migrate(name, plaintext string) (string, error) {
 }
 
 func keyringAvailable() bool {
-	if err := keyring.Set(service(), "probe", "1"); err != nil {
+	if err := keyringSet(service(), "probe", "1"); err != nil {
 		return false
 	}
-	_ = keyring.Delete(service(), "probe")
+	_ = keyringDelete(service(), "probe")
 	return true
 }
 

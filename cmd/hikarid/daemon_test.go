@@ -96,6 +96,13 @@ func startDaemonServer(t *testing.T) (*daemon, *api.Client, *api.Server) {
 	t.Cleanup(cancel)
 	srv := api.NewServer(discardLogger())
 	d.register(srv, ctx)
+	// The keyring load is async now; let it settle so tests see a loaded daemon
+	// the way the old synchronous startup gave them. Under the offline test env
+	// it finishes at once (no bus, file fallback).
+	select {
+	case <-d.secretsLoaded:
+	case <-time.After(2 * time.Second):
+	}
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx, filepath.Join(runtime, "hikari.sock")) }()
 	t.Cleanup(func() { cancel(); <-done })

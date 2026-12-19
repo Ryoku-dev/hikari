@@ -10,10 +10,25 @@ import (
 	"hikari/internal/secrets"
 )
 
+// keyringReady fails a secrets call while the startup keyring read is still
+// parked on a locked keyring, so the call returns a clear error instead of
+// hanging on the same unlock prompt.
+func (d *daemon) keyringReady() error {
+	select {
+	case <-d.secretsLoaded:
+		return nil
+	default:
+		return api.Errorf(api.CodeNotAvailable, "the desktop keyring is locked; unlock it and try again")
+	}
+}
+
 // registerSecrets exposes API keys as write only. A client can set one and can
 // read whether it exists, never its value.
 func (d *daemon) registerSecrets(srv *api.Server) {
 	srv.Register("settings.secretStatus", func(c context.Context, params json.RawMessage) (any, error) {
+		if err := d.keyringReady(); err != nil {
+			return nil, err
+		}
 		var p struct {
 			Name string `json:"name"`
 		}
@@ -36,6 +51,9 @@ func (d *daemon) registerSecrets(srv *api.Server) {
 	})
 
 	srv.Register("settings.setSecret", func(c context.Context, params json.RawMessage) (any, error) {
+		if err := d.keyringReady(); err != nil {
+			return nil, err
+		}
 		var p struct {
 			Name  string `json:"name"`
 			Value string `json:"value"`
@@ -65,6 +83,9 @@ func (d *daemon) registerSecrets(srv *api.Server) {
 	})
 
 	srv.Register("settings.deleteSecret", func(c context.Context, params json.RawMessage) (any, error) {
+		if err := d.keyringReady(); err != nil {
+			return nil, err
+		}
 		var p struct {
 			Name string `json:"name"`
 		}

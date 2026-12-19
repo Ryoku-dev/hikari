@@ -103,6 +103,8 @@ func TestPlaintextKeyIsMigratedOutOfSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Migration and the key load now run off the startup path; drive them here.
+	d.loadSecrets()
 	if got, _ := d.secrets.Get("steamgriddb"); got != "plain-key" {
 		t.Fatalf("keyring value = %q", got)
 	}

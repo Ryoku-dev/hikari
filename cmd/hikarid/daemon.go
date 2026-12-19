@@ -83,6 +83,11 @@ type daemon struct {
 	modsCancel     context.CancelFunc
 	modsSettingsAt time.Time
 	modsSetupTried bool
+
+	// secretsLoaded is closed once the startup keyring read finishes. A locked
+	// keyring parks that read on an unlock prompt, so secrets calls check this
+	// and fail with a clear error instead of queueing behind the same prompt.
+	secretsLoaded chan struct{}
 }
 
 type installJob struct {
@@ -177,8 +182,6 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 	}
 
 	store := secrets.New(filepath.Join(paths.DataDir, "secrets.json"))
-	migrateSecrets(log, store, paths, &settings)
-	sgdbKey, _ := store.Get(secrets.SteamGridDB)
 
 	return &daemon{
 		log:      log,
@@ -192,7 +195,7 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		games:    launch.NewManager(log, runner),
 		umu:      umuresolver.NewResolver(filepath.Join(paths.DataDir, "umu_ids.json")),
 		art:      art.New(filepath.Join(cacheDir(), "hikari", "art")),
-		artwork:  artwork.New(sgdbKey),
+		artwork:  artwork.New(""),
 		wine:     winemgr.New(paths.DataDir),
 		started:  time.Now(),
 
@@ -204,11 +207,29 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		tools:        dxvk.NewInstaller(filepath.Join(paths.DataDir, "tools"), log),
 		runtimes:     runtimes.NewInstaller(filepath.Join(paths.DataDir, "runtimes"), log),
 		jobs:         map[string]*installJob{},
+
+		secretsLoaded: make(chan struct{}),
 	}, nil
+}
+
+// loadSecrets reads the keyring off the startup path. A locked Secret Service
+// makes go-keyring wait for the user to answer an unlock prompt, so this runs
+// in its own goroutine once the daemon is registered: requests that do not
+// need the key are answered while the read is parked, and the SteamGridDB key
+// reaches the searcher when the keyring answers. The file fallback still works
+// when no keyring is running.
+func (d *daemon) loadSecrets() {
+	settings := d.settings
+	migrateSecrets(d.log, d.secrets, d.paths, &settings)
+	if key, ok := d.secrets.Get(secrets.SteamGridDB); ok {
+		d.artwork.SetKey(key)
+	}
+	close(d.secretsLoaded)
 }
 
 func (d *daemon) register(srv *api.Server, ctx context.Context) {
 	d.baseCtx = ctx
+	go d.loadSecrets()
 	srv.Register("daemon.status", d.handleStatus)
 	srv.Register("daemon.stop", d.handleStop)
 	d.registerLibrary(srv)
