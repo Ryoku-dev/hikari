@@ -332,5 +332,20 @@ func sampleGames() []library.Game {
 		}
 		games[i].Executable = games[i].ID + "/Binaries/Win64/Game.exe"
 	}
+	// One installed title carries an update so the detail page's Update
+	// action has a demo state to show.
+	games[1].UpdateAvailable = true
 	return games
+}
+
+// LaunchOptions gives the detail page's launch picker entries to choose
+// between; the daemon treats them like any store's options.
+func (p *Provider) LaunchOptions(ctx context.Context, g library.Game) ([]library.LaunchOption, error) {
+	if !g.Installed {
+		return nil, nil
+	}
+	return []library.LaunchOption{
+		{Name: g.Title, Type: "basic"},
+		{Name: "Alternate executable", Type: "altExe", Exe: g.Executable},
+	}, nil
 }
