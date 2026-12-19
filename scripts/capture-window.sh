@@ -5,14 +5,29 @@
 #
 #   scripts/capture-window.sh /dev/shm/hikari-shots/foundation about now
 #
-# Everything runs in a temp home under TMPDIR; nothing touches the real
-# library, config or desktop. The daemon is killed by its exact PID.
+# A page may carry a :state suffix to capture a state a click would reach:
+#
+#   accounts:signedout   all three stores signed out
+#   accounts:login       the manual authorization-code flow open on Epic
+#   settings:updates     an available update after the check
+#   settings:dialog      the Wine remove confirm open
+#   settings:wine        scrolled to the Wine and engine sections
+#   settings:logs        scrolled to the artwork key and the log
+#   downloads:busy       an install in flight and a game running
+#   downloads:canceled   a canceled install waiting to be dismissed
+#
+# The state PNGs are named <page>-<state>-<mode>-<style>.png. States are set
+# up through the CLI (and one raw RPC the CLI has no verb for) before each
+# run; the window itself only reads HIKARI_CAPTURE_STATE to open a fold or
+# confirm a click would open. Everything runs in a temp home under TMPDIR;
+# nothing touches the real library, config or desktop. The daemon is killed
+# by its exact PID.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
-out="${1:?usage: capture-window.sh <outdir> [page ...]}"
+out="${1:?usage: capture-window.sh <outdir> [page[:state] ...]}"
 shift || true
-pages=("$@")
-if [ ${#pages[@]} -eq 0 ]; then pages=(now about); fi
+specs=("$@")
+if [ ${#specs[@]} -eq 0 ]; then specs=(now about); fi
 
 bin="$here/window/build/hikari-ui"
 [ -x "$bin" ] || bash "$here/scripts/build-window-qml.sh"
@@ -31,9 +46,44 @@ cleanup() {
 trap cleanup EXIT
 
 (cd "$here" && go build -mod=vendor -o "$work/hikarid" ./cmd/hikarid)
+(cd "$here" && go build -mod=vendor -o "$work/hikari" ./cmd/hikari)
+
+# The CLI in the same temp runtime the daemon owns.
+cli() {
+	env -i PATH="$PATH" HOME="$work/home" XDG_RUNTIME_DIR="$work/runtime" \
+		XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
+		XDG_CACHE_HOME="$work/cache" "$work/hikari" "$@"
+}
+# One raw RPC for a call the CLI has no verb for (install cancel).
+rpc() {
+	python3 - "$work/runtime/hikari.sock" "$1" "$2" <<'py'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2],
+                       "params": json.loads(sys.argv[3])}) + "\n").encode())
+print(s.recv(65536).decode().strip())
+py
+}
+
+# A Hikari-managed Wine build the remove confirm can act on, only when a
+# settings:dialog capture asks for one.
+seed_wine=0
+for spec in "${specs[@]}"; do
+	[ "$spec" = "settings:dialog" ] && seed_wine=1
+done
+if [ "$seed_wine" = 1 ]; then
+	mkdir -p "$work/data/hikari/tools/wine/demo-wine/bin"
+	printf '#!/bin/sh\nexit 0\n' > "$work/data/hikari/tools/wine/demo-wine/bin/wine"
+	chmod +x "$work/data/hikari/tools/wine/demo-wine/bin/wine"
+fi
+
+# HIKARI_DEMO_INSTALL_MS slows the simulated download so a capture can catch
+# it mid-flight; the page grabs 900 ms after load.
 env -i PATH="$PATH" HOME="$work/home" DBUS_SESSION_BUS_ADDRESS="$dbus_address" \
 	XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
 	XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
+	HIKARI_DEMO_INSTALL_MS=600 \
 	"$work/hikarid" --demo >"$work/daemon.log" 2>&1 &
 daemon_pid=$!
 for _ in $(seq 1 100); do
@@ -43,18 +93,54 @@ for _ in $(seq 1 100); do
 done
 if ! [ -S "$work/runtime/hikari.sock" ]; then cat "$work/daemon.log"; exit 1; fi
 
+# Bring the daemon to the state a capture needs, before every run: installs
+# finish and sessions end, so each picture starts from the same place.
+setup_state() {
+	case "$1:$2" in
+	accounts:signedout)
+		for s in epic gog amazon; do cli auth logout "$s" >/dev/null; done ;;
+	accounts:login)
+		cli auth logout epic >/dev/null ;;
+	downloads:busy|downloads:canceled)
+		rpc game.install.cancel '{"store":"epic","id":"demo-epic-3"}' >/dev/null 2>&1 || true
+		cli stop epic demo-epic-1 >/dev/null 2>&1 || true
+		cli install epic demo-epic-3 --path "$work/home/games/mochi" >/dev/null
+		if [ "$2" = busy ]; then cli launch epic demo-epic-1 >/dev/null; fi ;;
+	esac
+}
+
 mkdir -p "$out"
-for page in "${pages[@]}"; do
+for spec in "${specs[@]}"; do
+	page="${spec%%:*}"
+	state=""
+	[ "$spec" != "$page" ] && state="${spec#*:}"
+	capstate=""
+	case "$state" in updates|login|dialog|wine|logs) capstate="$state" ;; esac
 	for mode in dark light; do
 		for design in lithic material adwaita fluent; do
-			png="$out/$page-$mode-$design.png"
+			png="$out/$page${state:+-$state}-$mode-$design.png"
 			log="$work/window.log"
-			timeout 30s env -i PATH="$PATH" HOME="$work/home" \
-				XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
-				XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
-				QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
-				LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
-				"$bin" --page "$page" >"$log" 2>&1 || { cat "$log"; exit 1; }
+			setup_state "$page" "$state"
+			run_window() {
+				timeout 30s env -i PATH="$PATH" HOME="$work/home" \
+					XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
+					XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
+					QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
+					LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
+					HIKARI_CAPTURE_STATE="$capstate" \
+					"$bin" --page "$page"
+			}
+			if [ "$state" = canceled ]; then
+				# The cancel must land while the page is open, so the terminal
+				# event reaches the window before it grabs itself.
+				run_window >"$log" 2>&1 &
+				wpid=$!
+				sleep 0.7
+				rpc game.install.cancel '{"store":"epic","id":"demo-epic-3"}' >/dev/null 2>&1 || true
+				wait "$wpid" || { cat "$log"; exit 1; }
+			else
+				run_window >"$log" 2>&1 || { cat "$log"; exit 1; }
+			fi
 			if grep -Eq "qrc:/|QQmlApplicationEngine failed|ReferenceError|TypeError" "$log"; then
 				cat "$log"
 				exit 1
