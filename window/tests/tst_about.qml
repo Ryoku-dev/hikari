@@ -108,4 +108,11 @@ TestCase {
         compare(nativeBridge.copied, "/run/user/1000/hikari.sock")
         win.close()
     }
+
+    function test_designNamesActiveStyle() {
+        const win = createTemporaryObject(app, testCase)
+        verify(findText(win.contentItem, Lithic.style.name + " (Ryoku beta)"),
+               "the Design fact must name the style in use, not always Lithic")
+        win.close()
+    }
 }
