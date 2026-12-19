@@ -94,7 +94,17 @@ Item {
     }
     readonly property int selectedIndex: selectedGame ? filtered.indexOf(selectedGame) : -1
 
+    // A model swap resets the list's currentIndex to 0; that transient must
+    // not seat a new selection, and the index is re-seated once it settles.
+    property bool listSettling: false
+    Timer {
+        id: settleList
+        interval: 0
+        onTriggered: { view.listSettling = false; rowList.currentIndex = view.selectedIndex }
+    }
     onFilteredChanged: {
+        listSettling = true
+        settleList.restart()
         if (filtered.length === 0) { selectedKey = ""; return }
         if (!filtered.some(g => LibraryData.key(g.store, g.id) === selectedKey))
             selectedKey = LibraryData.key(filtered[0].store, filtered[0].id)
@@ -250,8 +260,8 @@ Item {
                         Layout.fillHeight: true
                         Layout.minimumWidth: 0
                         model: view.filtered
-                        currentIndex: view.selectedIndex
                         onCurrentIndexChanged: {
+                            if (view.listSettling) return
                             const g = view.filtered[currentIndex]
                             if (g) view.selectedKey = LibraryData.key(g.store, g.id)
                         }
@@ -264,6 +274,9 @@ Item {
                             onSelectRequested: view.selectedKey = LibraryData.key(modelData.store, modelData.id)
                         }
                     }
+                    // select() writes currentIndex itself on a key move, breaking a
+                    // plain binding; a Binding re-seats it when the list reorders
+                    Binding { target: rowList; property: "currentIndex"; value: view.selectedIndex }
                     Flickable {
                         Layout.preferredWidth: 360
                         Layout.fillHeight: true

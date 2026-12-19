@@ -308,6 +308,28 @@ TestCase {
         win.close()
     }
 
+    function test_listSelectionSurvivesSort() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        findChild(win.contentItem, "libraryViewMode").activated(1)
+        const rows = findChild(win.contentItem, "gameRows")
+        verify(rows)
+        const v = view(win)
+        compare(v.filtered.map(g => g.title).join(","), "Alpha Game,Beta Game,Delta Game,Gamma Game")
+        tryCompare(v, "listSettling", false)
+        // a key move writes currentIndex inside RowList, as Down does
+        rows.select(2)
+        tryCompare(rows, "currentIndex", 2)
+        compare(Lib.LibraryData.key(v.selectedGame.store, v.selectedGame.id), "steam/s1")
+        v.sort = "store"
+        tryCompare(v, "selectedIndex", 3)
+        // the highlighted row must stay the one the inspector shows
+        tryCompare(rows, "currentIndex", 3)
+        compare(Lib.LibraryData.key(v.selectedGame.store, v.selectedGame.id), "steam/s1")
+        win.close()
+    }
+
     function test_filterChipHighlightFollowsTheFilter() {
         // no Favorites or Updates chip yet, so one appearing shifts the indexes
         nativeBridge.games = sampleGames.map(g => Object.assign({}, g, {favorite: false, update_available: false}))
