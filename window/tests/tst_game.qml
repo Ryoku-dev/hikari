@@ -1,0 +1,430 @@
+import QtQuick
+import QtTest
+import Lithic
+import "../ui" as Frame
+
+// The title page on a local fake bridge: loading, the hero actions, install
+// progress, settings writes and rollback, the logs tab and the crash note.
+// No test contacts the daemon or changes a real setting.
+TestCase {
+    id: testCase
+    name: "GamePage"
+    when: windowShown
+    property string initialPage: "now"
+    property string initialLink: ""
+
+    property var fixture: ({})
+    property bool holdGame: false
+    property bool failSettings: false
+    property bool failDryRun: false
+
+    QtObject {
+        id: nativeBridge
+        readonly property bool showGloss: true
+        property var calls: []
+        property string copied: ""
+        signal response(int id, string data, string problem)
+        signal daemonEvent(string name, string data)
+        signal appearanceChanged()
+        function call(id, method, params) {
+            const p = JSON.parse(params)
+            calls = calls.concat([[method, p]])
+            if (method === "daemon.status") {
+                response(id, JSON.stringify({version: "0.9.4", stores: []}), "")
+                return
+            }
+            if (method === "library.get") {
+                if (!testCase.holdGame) response(id, JSON.stringify(testCase.fixture), "")
+                return
+            }
+            if (method === "game.settings.get") {
+                response(id, JSON.stringify({
+                    wine_version: {bin: "", name: "", type: "", source: ""},
+                    wine_prefix: "", target_exe: "", launcher_args: "", saves_path: "",
+                    show_mangohud: false, use_gamemode: false, enable_fsr: false,
+                    offline_mode: false, disable_umu: false, auto_install_dxvk: false,
+                    auto_install_vkd3d: false, auto_install_dxvk_nvapi: false,
+                    eac_runtime: false, battleye_runtime: false, enable_eos_overlay: false
+                }), "")
+                return
+            }
+            if (method === "game.settings.set") {
+                if (testCase.failSettings) response(id, "", "settings boom")
+                else response(id, JSON.stringify(p.settings), "")
+                return
+            }
+            if (method === "game.launch_options") {
+                response(id, JSON.stringify({options: [
+                    {name: "Play", type: "basic"},
+                    {name: "Alternate", type: "altExe", exe: "alt.exe"}
+                ]}), "")
+                return
+            }
+            if (method === "game.launch") {
+                if (p.dry_run) {
+                    if (testCase.failDryRun) response(id, "", "dry run broke")
+                    else response(id, JSON.stringify({plan: {argv: ["/bin/game", "-x y"], env: {WINEPREFIX: "/p"}}}), "")
+                } else {
+                    response(id, JSON.stringify({state: "launching"}), "")
+                }
+                return
+            }
+            if (method === "game.install_info") {
+                response(id, JSON.stringify({title: fixture.title, version: "1.0",
+                    download_size: 500000000, disk_size: 1200000000,
+                    dlcs: [{id: "dlc1", title: "Soundtrack"}]}), "")
+                return
+            }
+            if (method === "game.log") {
+                response(id, JSON.stringify({store: p.store, id: p.id, running: false, exit_code: 0, lines: []}), "")
+                return
+            }
+            if (method === "wine.versions") {
+                response(id, JSON.stringify({versions: [
+                    {name: "Proton 9", bin: "/p9", type: "proton", source: "hikari"},
+                    {name: "System Wine", bin: "/usr/bin/wine", type: "wine", source: "system"}
+                ]}), "")
+                return
+            }
+            if (method === "wine.releases") {
+                response(id, JSON.stringify({releases: [{tag: "v9.1", variant: "GE", size: 524288000}]}), "")
+                return
+            }
+            if (method === "opti.status") {
+                response(id, JSON.stringify({game_id: p.id, installed: false}), "")
+                return
+            }
+            if (method === "opti.detect") {
+                response(id, JSON.stringify({gpus: [{name: "Test GPU"}]}), "")
+                return
+            }
+            response(id, "{}", "")
+        }
+        function copy(text) { copied = text }
+        function localPath(url) { return String(url).replace("file://", "") }
+    }
+    Component { id: app; Frame.Main { width: 1100; height: 760 } }
+
+    function init() {
+        Frame.Hikari.bridge = nativeBridge
+        Frame.Hikari.pending.clear()
+        Frame.Hikari.serial = 0
+        Frame.Hikari.generation = 0
+        Frame.Hikari.daemonState = "live"
+        Frame.Hikari.daemonError = ""
+        Frame.Hikari.status = null
+        Frame.Hikari.version = ""
+        nativeBridge.calls = []
+        nativeBridge.copied = ""
+        holdGame = false
+        failSettings = false
+        failDryRun = false
+        fixture = {
+            store: "epic", id: "Test Game", title: "Test Game", developer: "Demo Studio",
+            installed: true, install_path: "/opt/games/test", platform: "Windows",
+            version: "1.0", executable: "Game.exe", install_size: "2 GiB",
+            runner: "legendary", source: "demo", can_run_offline: true
+        }
+    }
+    function each(item, visit) {
+        visit(item)
+        for (const child of item.children) each(child, visit)
+    }
+    function findText(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text) found = item })
+        return found
+    }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => {
+            if (!found && item.text === text && typeof item.clicked === "function") found = item
+        })
+        return found
+    }
+    function callsTo(method) {
+        return nativeBridge.calls.filter(c => c[0] === method).map(c => c[1])
+    }
+    function openGame(win, store, id) {
+        win.navigate("game/" + (store || "epic") + "/" + encodeURIComponent(id || "Test Game"))
+        const stage = findChild(win.contentItem, "stage")
+        tryCompare(stage, "status", Loader.Ready)
+        return stage.item
+    }
+    function confirmDialog(win, word) {
+        const dialog = findChild(win.contentItem, "confirmation")
+        verify(dialog, "no confirmation dialog opened")
+        tryCompare(dialog, "visible", true)
+        if (word) {
+            let input = null
+            each(dialog.contentItem, item => { if (!input && item.selectByMouse === true) input = item })
+            verify(input, "no typed confirmation field")
+            input.text = word
+        }
+        const go = findButton(win.contentItem, "Confirm")
+        verify(go, "no Confirm action")
+        go.clicked()
+    }
+
+    function test_loadsGameAndSpecs() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => page.game && page.game.title === "Test Game")
+        compare(page.stateWord, "Installed")
+        const play = findChild(win.contentItem, "heroPrimary")
+        verify(play)
+        compare(play.text, "Play")
+        verify(findText(win.contentItem, "Specifications"))
+        verify(findText(win.contentItem, "OptiScaler"))
+        verify(findText(win.contentItem, "2 GiB"))
+        win.close()
+    }
+
+    function test_loadingEmptyAndBack() {
+        holdGame = true
+        const win = createTemporaryObject(app, testCase)
+        openGame(win)
+        verify(findText(win.contentItem, "Loading title details"))
+        const back = findButton(win.contentItem, "Back to Library")
+        verify(back)
+        back.clicked()
+        compare(win.routeKey, "library")
+        win.close()
+    }
+
+    function test_playStopAndLaunchOption() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        // pick the alternate entry, then Play carries it
+        page.tab = 1
+        const picker = findChild(win.contentItem, "optionPicker")
+        verify(picker, "no launch option picker")
+        picker.activated(1)
+        compare(page.pickedOptionName, "Alternate")
+        page.tab = 0
+        findChild(win.contentItem, "heroPrimary").clicked()
+        const launches = callsTo("game.launch").filter(p => !p.dry_run)
+        compare(launches.length, 1)
+        compare(launches[0].option.name, "Alternate")
+        nativeBridge.daemonEvent("game.state", JSON.stringify({store: "epic", id: "Test Game", state: "playing", pid: 7}))
+        tryCompare(page, "running", true)
+        const stop = findChild(win.contentItem, "heroPrimary")
+        compare(stop.text, "Stop")
+        stop.clicked()
+        compare(callsTo("game.stop").length, 1)
+        nativeBridge.daemonEvent("game.state", JSON.stringify({store: "epic", id: "Test Game", state: "stopped"}))
+        tryCompare(page, "running", false)
+        compare(findChild(win.contentItem, "heroPrimary").text, "Play")
+        win.close()
+    }
+
+    function test_favoriteToggles() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        findChild(win.contentItem, "heroFavorite").clicked()
+        compare(page.game.favorite, true)
+        const fav = callsTo("game.favorite")
+        compare(fav.length, 1)
+        compare(fav[0].favorite, true)
+        win.close()
+    }
+
+    function test_installProgressAndCancel() {
+        fixture.installed = false
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        verify(findChild(win.contentItem, "startInstall"), "no install panel for an uninstalled title")
+        verify(findText(win.contentItem, "Optional add-ons"))
+        // start the install with the default folder
+        findChild(win.contentItem, "startInstall").clicked()
+        const installs = callsTo("game.install")
+        compare(installs.length, 1)
+        compare(installs[0].path, "~/Games/Hikari")
+        compare(installs[0].platform, "Windows")
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "Test Game", state: "downloading", percent: 42, bytes: "500MB"}))
+        tryVerify(() => page.installProgress && page.installProgress.percent === 42)
+        const cancel = findChild(win.contentItem, "heroPrimary")
+        compare(cancel.text, "Cancel install")
+        cancel.clicked()
+        compare(callsTo("game.install.cancel").length, 1)
+        fixture.installed = true
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "Test Game", state: "done", percent: 100}))
+        tryVerify(() => page.game.installed)
+        tryCompare(findChild(win.contentItem, "heroPrimary"), "text", "Play")
+        win.close()
+    }
+
+    function test_settingsTabWritesAndRollsBack() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const hud = findChild(win.contentItem, "switch_show_mangohud")
+        verify(hud, "no MangoHud switch")
+        hud.checked = true
+        hud.toggled()
+        tryVerify(() => callsTo("game.settings.set").length === 1)
+        const writes = callsTo("game.settings.set")
+        compare(writes[0].settings.show_mangohud, true)
+        tryVerify(() => page.settings.show_mangohud === true)
+        // a failed write puts the field back
+        failSettings = true
+        hud.checked = false
+        hud.toggled()
+        tryVerify(() => callsTo("game.settings.set").length === 2)
+        tryVerify(() => page.settings.show_mangohud === true)
+        win.close()
+    }
+
+    function test_winePickerAndProtonDownload() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const picker = findChild(win.contentItem, "winePicker")
+        verify(picker, "no compatibility picker")
+        tryVerify(() => picker.options.length === 3)
+        picker.activated(1)
+        tryVerify(() => callsTo("game.settings.set").length === 1)
+        const writes = callsTo("game.settings.set")
+        compare(writes.length, 1)
+        compare(writes[0].settings.wine_version.bin, "/p9")
+        compare(writes[0].settings.wine_version.type, "proton")
+        findChild(win.contentItem, "getProton").clicked()
+        const downloads = callsTo("wine.download")
+        compare(downloads.length, 1)
+        compare(downloads[0].tag, "v9.1")
+        win.close()
+    }
+
+    function test_pathApplyAndSavesSync() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const exe = findChild(win.contentItem, "exeField")
+        verify(exe)
+        exe.edited("/new/exe")
+        const apply = findChild(win.contentItem, "applyExe")
+        verify(apply.visible)
+        apply.clicked()
+        tryVerify(() => callsTo("game.settings.set").length >= 1)
+        const writes = callsTo("game.settings.set")
+        compare(writes[writes.length - 1].settings.target_exe, "/new/exe")
+        findChild(win.contentItem, "downloadSaves").clicked()
+        const syncs = callsTo("game.saves.sync")
+        compare(syncs.length, 1)
+        compare(syncs[0].direction, "download")
+        findChild(win.contentItem, "uploadSaves").clicked()
+        compare(callsTo("game.saves.sync")[1].direction, "upload")
+        win.close()
+    }
+
+    function test_logsTabDryRunAndCopy() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 2
+        tryVerify(() => callsTo("game.launch").some(p => p.dry_run))
+        const copy = findChild(win.contentItem, "copyCommand")
+        verify(copy, "no copy action for the dry run")
+        copy.clicked()
+        compare(nativeBridge.copied, "/bin/game '-x y'")
+        // the error state reads the daemon's answer
+        failDryRun = true
+        page.refresh()
+        tryVerify(() => findText(win.contentItem, "dry run broke"))
+        win.close()
+    }
+
+    function test_crashNoteOpensLogs() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        nativeBridge.daemonEvent("game.state", JSON.stringify({store: "epic", id: "Test Game", state: "crashed", error: "it died"}))
+        tryCompare(page, "crashed", true)
+        compare(page.stateWord, "Exited unexpectedly")
+        const view = findButton(win.contentItem, "View logs")
+        verify(view, "no crash note with View logs")
+        view.clicked()
+        compare(page.tab, 2)
+        win.close()
+    }
+
+    function test_updateAndRepair() {
+        fixture.update_available = true
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        compare(page.stateWord, "Update ready")
+        findChild(win.contentItem, "heroUpdate").clicked()
+        compare(callsTo("game.update").length, 1)
+        findChild(win.contentItem, "heroRepair").clicked()
+        compare(callsTo("game.repair").length, 1)
+        win.close()
+    }
+
+    function test_uninstallAsksFirst() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        findChild(win.contentItem, "heroUninstall").clicked()
+        confirmDialog(win, "uninstall")
+        const removes = callsTo("game.uninstall")
+        compare(removes.length, 1)
+        compare(removes[0].keep_files, false)
+        win.close()
+    }
+
+    function test_removeLocalTitle() {
+        fixture.store = "local"
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win, "local")
+        tryVerify(() => !!page.game)
+        const remove = findChild(win.contentItem, "heroRemoveLocal")
+        verify(remove, "no Remove action for a local title")
+        remove.clicked()
+        confirmDialog(win, "")
+        const removes = callsTo("game.remove_local")
+        compare(removes.length, 1)
+        compare(removes[0].id, "Test Game")
+        tryCompare(win, "routeKey", "library")
+        win.close()
+    }
+
+    function test_optiInstallFollowsTheJob() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        const enable = findChild(win.contentItem, "optiEnable")
+        verify(enable, "no Enable OptiScaler action")
+        enable.clicked()
+        compare(callsTo("opti.install").length, 1)
+        nativeBridge.daemonEvent("opti.progress", JSON.stringify({store: "epic", id: "Test Game", phase: "copying", percent: 50, done: false}))
+        verify(findText(win.contentItem, "copying 50%"), "no job phase line")
+        const before = callsTo("opti.status").length
+        nativeBridge.daemonEvent("opti.progress", JSON.stringify({store: "epic", id: "Test Game", phase: "done", done: true}))
+        tryVerify(() => callsTo("opti.status").length > before)
+        // another game's events never reach this panel
+        nativeBridge.daemonEvent("opti.progress", JSON.stringify({store: "gog", id: "other", phase: "copying", percent: 10, done: false}))
+        verify(!findText(win.contentItem, "copying 10%"))
+        win.close()
+    }
+
+    function test_settingsTabShutWhileNotInstalled() {
+        fixture.installed = false
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        // the Tabs part lives under the page; activating Settings must bounce
+        let tabsPart = null
+        each(page, item => { if (!tabsPart && item.model && item.model.length === 3 && typeof item.activated === "function") tabsPart = item })
+        verify(tabsPart, "no game tabs")
+        tabsPart.activated(1)
+        compare(page.tab, 0)
+        win.close()
+    }
+}

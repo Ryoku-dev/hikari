@@ -6,7 +6,8 @@
 #   scripts/capture-window.sh /dev/shm/hikari-shots/foundation about now
 #
 # An entry may be page:state (library:list, library:empty, library:error,
-# add-game:covers) to reach a capture-gated state of that page.
+# add-game:covers) to reach a capture-gated state of that page, or a detail
+# route with a tab query (game/epic/<id>?tab=settings&scroll=end).
 #
 # Everything runs in a temp home under TMPDIR; nothing touches the real
 # library, config or desktop. The daemon is killed by its exact PID.
@@ -48,12 +49,20 @@ if ! [ -S "$work/runtime/hikari.sock" ]; then cat "$work/daemon.log"; exit 1; fi
 
 mkdir -p "$out"
 for entry in "${pages[@]}"; do
-	# an entry may be page:state to reach a capture-gated state (list, covers)
+	# An entry is a route with an optional :state suffix (library:list,
+	# game/epic/<id>?tab=settings). The route goes to --page, the state to
+	# the page through HIKARI_CAPTURE_STATE, a ?tab= query through
+	# LITHIC_GAME_TAB and LITHIC_GAME_SCROLL. File names flatten the route
+	# and append the state, so every picture lands in one folder.
 	page="${entry%%:*}"
 	state=""
 	[ "$entry" != "$page" ] && state="${entry#*:}"
-	name="$page"
-	[ -n "$state" ] && name="$page-$state"
+	route="${page%%\?*}"
+	tab=""
+	scroll=""
+	case "$page" in *"?tab="*) tab="${page##*"?tab="}" ;; esac
+	case "$page" in *"&scroll=end"*) scroll="end"; tab="${tab%%&*}" ;; esac
+	name="$(printf '%s' "$page" | tr '/?=&' '____')${state:+-$state}"
 	for mode in dark light; do
 		for design in lithic material adwaita fluent; do
 			png="$out/$name-$mode-$design.png"
@@ -64,7 +73,8 @@ for entry in "${pages[@]}"; do
 				QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
 				LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
 				HIKARI_CAPTURE_STATE="$state" \
-				"$bin" --page "$page" >"$log" 2>&1 || { cat "$log"; exit 1; }
+				LITHIC_GAME_TAB="$tab" LITHIC_GAME_SCROLL="$scroll" \
+				"$bin" --page "$route" >"$log" 2>&1 || { cat "$log"; exit 1; }
 			if grep -Eq "qrc:/|QQmlApplicationEngine failed|ReferenceError|TypeError" "$log"; then
 				cat "$log"
 				exit 1

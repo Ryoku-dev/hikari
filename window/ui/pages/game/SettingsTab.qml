@@ -1,0 +1,309 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import Lithic
+import "../.."
+
+// The web Settings tab: launch option, executable and compatibility paths,
+// runtime switches and the installed Wine builds. Every change applies at
+// once through the page's settings queue; a failed write rolls back.
+ColumnLayout {
+    id: tab
+
+    property var game: null
+    property var settings: null
+    property var options: []
+    property var wineList: []
+    property string pickedOptionName: ""
+
+    property string exeDraft: ""
+    property string prefixDraft: ""
+    property string savesDraft: ""
+    property string argsDraft: ""
+    property var prevSettings: null
+
+    readonly property bool isProton: (settings?.wine_version?.type ?? "") === "proton"
+    readonly property var wineOptions: [{label: "System Wine"}].concat(
+        wineList.map(v => ({label: v.name + " (" + (v.type || "wine") + ")"})))
+    readonly property int wineIndex: {
+        const bin = settings?.wine_version?.bin ?? ""
+        if (!bin) return 0
+        const at = wineList.findIndex(v => v.bin === bin)
+        return at >= 0 ? at + 1 : 0
+    }
+
+    signal patch(var change, string description)
+    signal optionPicked(string name)
+    signal syncSaves(string direction)
+    signal getLatestProton()
+    signal wineChanged()
+
+    spacing: Lithic.style.size.slabTitleGap
+
+    // A reload only replaces a field the reader has not edited: the draft
+    // still equal to the last saved value follows the new one.
+    onSettingsChanged: {
+        const next = settings
+        const prev = prevSettings
+        prevSettings = next
+        if (!next) {
+            exeDraft = ""; prefixDraft = ""; savesDraft = ""; argsDraft = ""
+            return
+        }
+        if (!prev || exeDraft === (prev.target_exe ?? "")) exeDraft = next.target_exe ?? ""
+        if (!prev || prefixDraft === (prev.wine_prefix ?? "")) prefixDraft = next.wine_prefix ?? ""
+        if (!prev || savesDraft === (prev.saves_path ?? "")) savesDraft = next.saves_path ?? ""
+        if (!prev || argsDraft === (prev.launcher_args ?? "")) argsDraft = next.launcher_args ?? ""
+    }
+
+    FileDialog {
+        id: exePicker
+        title: "Choose game executable"
+        onAccepted: {
+            tab.exeDraft = Hikari.localPath(exePicker.selectedFile)
+            tab.patch({target_exe: tab.exeDraft}, "Updated executable")
+        }
+    }
+    FolderDialog {
+        id: prefixPicker
+        title: "Choose prefix folder"
+        onAccepted: {
+            tab.prefixDraft = Hikari.localPath(prefixPicker.selectedFolder)
+            tab.patch({wine_prefix: tab.prefixDraft}, "Updated Wine prefix")
+        }
+    }
+    FolderDialog {
+        id: savesPicker
+        title: "Choose saves folder"
+        onAccepted: {
+            tab.savesDraft = Hikari.localPath(savesPicker.selectedFolder)
+            tab.patch({saves_path: tab.savesDraft}, "Updated save path")
+        }
+    }
+
+    Panel {
+        visible: tab.options.length > 0
+        title: "Launch option"
+        spacingInside: 0
+        SettingRow {
+            Layout.fillWidth: true
+            first: true
+            title: "Active launch configuration"
+            detail: "Select which executable entry starts when you press Play"
+            Picker {
+                id: optionPicker
+                objectName: "optionPicker"
+                options: tab.options.map(opt => ({label: opt.name}))
+                onActivated: index => tab.optionPicked(tab.options[index].name)
+            }
+            Binding {
+                target: optionPicker
+                property: "currentIndex"
+                value: Math.max(0, tab.options.findIndex(opt => opt.name === (tab.pickedOptionName || tab.options[0]?.name)))
+            }
+        }
+    }
+
+    Panel {
+        title: "Executable and compatibility"
+        spacingInside: 0
+
+        SettingRow {
+            Layout.fillWidth: true
+            first: true
+            stacked: true
+            title: "Compatibility layer"
+            detail: "Choose Wine or Proton build for this title"
+            changed: !!(tab.settings?.wine_version?.bin)
+            onResetRequested: tab.patch({wine_version: null}, "Reset to system Wine")
+            Flow {
+                width: parent.width
+                spacing: LithicTokens.space.s2
+                Picker {
+                    id: winePicker
+                    objectName: "winePicker"
+                    options: tab.wineOptions
+                    onActivated: index => {
+                        if (index === 0) {
+                            tab.patch({wine_version: null}, "Using system Wine")
+                            return
+                        }
+                        const picked = tab.wineList[index - 1]
+                        if (!picked) return
+                        tab.patch({wine_version: {bin: picked.bin, name: picked.name, type: picked.type, source: picked.source}},
+                            "Runtime: " + picked.name)
+                    }
+                }
+                Binding {
+                    target: winePicker
+                    property: "currentIndex"
+                    value: tab.wineIndex
+                }
+                Plaque {
+                    kind: "quiet"
+                    small: true
+                    glyph: "download"
+                    text: "Get latest Proton"
+                    objectName: "getProton"
+                    onClicked: tab.getLatestProton()
+                }
+            }
+        }
+
+        SettingRow {
+            Layout.fillWidth: true
+            stacked: true
+            title: "Custom executable"
+            detail: "Override when the launcher needs a pre-loader or mod loader binary"
+            changed: !!tab.settings?.target_exe
+            onResetRequested: {
+                tab.exeDraft = ""
+                tab.patch({target_exe: ""}, "Cleared custom executable")
+            }
+            Flow {
+                width: parent.width
+                spacing: LithicTokens.space.s2
+                PathField {
+                    objectName: "exeField"
+                    kind: "file"
+                    path: tab.exeDraft
+                    placeholder: tab.game?.executable || "Default game executable"
+                    onEdited: path => tab.exeDraft = path
+                    onChooseRequested: exePicker.open()
+                }
+                Plaque {
+                    objectName: "applyExe"
+                    visible: tab.exeDraft !== (tab.settings?.target_exe ?? "")
+                    kind: "tonal"
+                    small: true
+                    text: "Apply"
+                    onClicked: tab.patch({target_exe: tab.exeDraft.trim()}, "Updated executable")
+                }
+            }
+        }
+
+        SettingRow {
+            Layout.fillWidth: true
+            stacked: true
+            title: "Wine prefix"
+            detail: "Directory holding registry and Windows runtime files"
+            changed: !!tab.settings?.wine_prefix
+            onResetRequested: {
+                tab.prefixDraft = ""
+                tab.patch({wine_prefix: ""}, "Reset Wine prefix")
+            }
+            Flow {
+                width: parent.width
+                spacing: LithicTokens.space.s2
+                PathField {
+                    objectName: "prefixField"
+                    kind: "folder"
+                    path: tab.prefixDraft
+                    placeholder: "One prefix per game"
+                    onEdited: path => tab.prefixDraft = path
+                    onChooseRequested: prefixPicker.open()
+                }
+                Plaque {
+                    objectName: "applyPrefix"
+                    visible: tab.prefixDraft !== (tab.settings?.wine_prefix ?? "")
+                    kind: "tonal"
+                    small: true
+                    text: "Apply"
+                    onClicked: tab.patch({wine_prefix: tab.prefixDraft.trim()}, "Updated Wine prefix")
+                }
+            }
+        }
+
+        SettingRow {
+            Layout.fillWidth: true
+            stacked: true
+            title: "Launcher arguments"
+            detail: "Additional command-line flags passed to the game process"
+            changed: !!tab.settings?.launcher_args
+            onResetRequested: {
+                tab.argsDraft = ""
+                tab.patch({launcher_args: ""}, "Cleared launcher arguments")
+            }
+            Flow {
+                width: parent.width
+                spacing: LithicTokens.space.s2
+                TextField {
+                    id: argsField
+                    objectName: "argsField"
+                    width: 320
+                    mono: true
+                    placeholderText: "-fullscreen"
+                    onTextEdited: tab.argsDraft = text
+                }
+                Plaque {
+                    objectName: "applyArgs"
+                    visible: tab.argsDraft !== (tab.settings?.launcher_args ?? "")
+                    kind: "tonal"
+                    small: true
+                    text: "Apply"
+                    onClicked: tab.patch({launcher_args: tab.argsDraft.trim()}, "Updated arguments")
+                }
+            }
+        }
+
+        SettingRow {
+            Layout.fillWidth: true
+            stacked: true
+            title: "Save path"
+            detail: "Folder used when syncing cloud saves"
+            changed: !!tab.settings?.saves_path
+            onResetRequested: {
+                tab.savesDraft = ""
+                tab.patch({saves_path: ""}, "Cleared save path")
+            }
+            Flow {
+                width: parent.width
+                spacing: LithicTokens.space.s2
+                PathField {
+                    objectName: "savesField"
+                    kind: "folder"
+                    path: tab.savesDraft
+                    placeholder: "Save directory"
+                    onEdited: path => tab.savesDraft = path
+                    onChooseRequested: savesPicker.open()
+                }
+                Plaque {
+                    objectName: "applySaves"
+                    visible: tab.savesDraft !== (tab.settings?.saves_path ?? "")
+                    kind: "tonal"
+                    small: true
+                    text: "Apply"
+                    onClicked: tab.patch({saves_path: tab.savesDraft.trim()}, "Updated save path")
+                }
+                Plaque {
+                    visible: tab.game?.store === "epic"
+                    kind: "line"
+                    small: true
+                    text: "Download saves"
+                    objectName: "downloadSaves"
+                    onClicked: tab.syncSaves("download")
+                }
+                Plaque {
+                    visible: tab.game?.store === "epic"
+                    kind: "line"
+                    small: true
+                    text: "Upload saves"
+                    objectName: "uploadSaves"
+                    onClicked: tab.syncSaves("upload")
+                }
+            }
+        }
+    }
+
+    SwitchPanel {
+        settings: tab.settings
+        store: tab.game?.store || ""
+        onPatch: (change, description) => tab.patch(change, description)
+    }
+
+    WinePanel {
+        onEnginesChanged: tab.wineChanged()
+    }
+
+    onArgsDraftChanged: argsField.text = argsDraft
+}
