@@ -494,9 +494,27 @@ PageView {
                         }
                     }
                     BladeMeter {
+                        id: storeMeter
+                        objectName: "storeMeter"
                         Layout.fillWidth: true
                         value: now.games.length ? now.installedCount / now.games.length : 0
                         bladeInk: Lithic.jade
+                        // Qt's software renderer paints a Shape that lies wholly
+                        // outside the page clip unclipped (ryomanager issue #8), so
+                        // this bar would leak past the page's bottom edge. Hide it
+                        // until it scrolls into view; opacity keeps its layout slot so
+                        // the rows below it do not move.
+                        function syncVisibility() {
+                            const p = mapToItem(now.contentItem, 0, 0)
+                            opacity = p.y < now.contentY + now.height && p.y + height > now.contentY ? 1 : 0
+                        }
+                        Component.onCompleted: syncVisibility()
+                        Connections {
+                            target: now
+                            function onContentYChanged() { storeMeter.syncVisibility() }
+                            function onHeightChanged() { storeMeter.syncVisibility() }
+                            function onContentHeightChanged() { Qt.callLater(storeMeter.syncVisibility) }
+                        }
                     }
                     RowLayout {
                         spacing: LithicTokens.space.s3

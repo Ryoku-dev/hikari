@@ -261,8 +261,14 @@ TestCase {
         const win = createTemporaryObject(app, testCase)
         const page = openGame(win)
         tryVerify(() => !!page.game)
+        // The title shows once, in the hero slab; the frame draws no second
+        // heading above it, and the running head names the game like the web
+        // sheet ("STORE · Title"), never the raw id or the route's "Title".
         const heading = findChild(win.contentItem, "pageHeading")
-        tryCompare(heading, "text", "Test Game")
+        tryCompare(heading, "visible", false)
+        const place = findChild(win.contentItem, "mastheadPlace")
+        tryCompare(place, "text", "EPIC · Test Game")
+        verify(findText(win.contentItem, "Test Game"))
         compare(findChild(win.contentItem, "gameHeader").stateLine, "")
         win.close()
     }

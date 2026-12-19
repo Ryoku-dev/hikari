@@ -76,6 +76,7 @@ TestCase {
         function localPath(url) { return String(url).replace("file://", "") }
     }
     Component { id: app; Frame.Main { width: 1100; height: 760 } }
+    Component { id: shortApp; Frame.Main { width: 1100; height: 420 } }
 
     function init() {
         Frame.Hikari.bridge = nativeBridge
@@ -143,6 +144,23 @@ TestCase {
         verify(findText(win.contentItem, "Installed 2"))
         verify(findText(win.contentItem, "Not installed 1"))
         verify(findText(win.contentItem, "· Played 12 Jan 2026"))
+        win.close()
+    }
+
+    function test_storeMeterHiddenBelowFold() {
+        // The meter sits below the fold in a short window. Qt's software
+        // renderer paints a Shape wholly outside the page clip unclipped, so
+        // the meter must hide until it scrolls in (ryomanager issue #8).
+        const win = createTemporaryObject(shortApp, testCase)
+        tryVerify(() => findText(win.contentItem, "Titles by store"))
+        const sheet = page(win)
+        const meter = findChild(win.contentItem, "storeMeter")
+        verify(meter)
+        sheet.contentY = 0
+        tryVerify(() => meter.opacity === 0)
+        // once it scrolls into view it shows again
+        sheet.contentY = sheet.contentHeight - sheet.height
+        tryVerify(() => meter.opacity === 1)
         win.close()
     }
 

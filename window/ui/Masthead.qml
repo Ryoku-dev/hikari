@@ -8,9 +8,16 @@ import "Pages.js" as Pages
 Item {
     id: root
     readonly property bool engraved: hikari.tone.engraved
-    readonly property bool hero: hikari.routeKey === "about"
+    // About and the title page carry their own heading in the body (the hero
+    // slab names the game), so the frame draws no second title above them.
+    readonly property bool hero: hikari.routeKey === "about" || hikari.routeKey === "game"
     readonly property var folder: Pages.folders[hikari.folderIndex]
     readonly property string category: folder?.name || "Hikari"
+    // The title page names itself in the running head as the web sheet did:
+    // "STORE · Title", from detailTitle once the game loads, never the raw id.
+    readonly property string place: hikari.routeKey === "game"
+        ? hikari.subpage.split("/")[0].toUpperCase() + " · " + (hikari.detailTitle || hikari.spec.name)
+        : root.category + "  /  " + hikari.spec.name
     readonly property real progress: hikari.readProgress
     readonly property int endRoom: 72
     implicitHeight: engraved ? 40 : 46
@@ -39,7 +46,8 @@ Item {
             font.letterSpacing: 0.8
         }
         Label {
-            text: root.category + "  /  " + hikari.spec.name
+            objectName: "mastheadPlace"
+            text: root.place
             typeRole: root.engraved ? "monoSm" : "detail"
             inkRole: "fg2"
             stamp: true

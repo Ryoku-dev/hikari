@@ -125,10 +125,13 @@ FolderDialog { id: dir; onAccepted: path = Hikari.localPath(dir.selectedFolder) 
   under its sidebar row and the masthead's read-progress ruler for free.
 
 The frame draws the page title (the masthead and the heading above the stage).
-A detail page names itself through `hikari.detailTitle` once its data loads,
-and the heading shows that instead of the route's raw id.
-A page's `PageHeader` carries the lead, state line and facts; only a hero page
-(About) sets its own `title`. Do not repeat the page name in the page body.
+A detail page names itself through `hikari.detailTitle` once its data loads;
+the title page shows that in the masthead as `STORE · Title` (never the raw
+id) and carries its one heading in the hero slab, so the frame draws no second
+title above it.
+A page's `PageHeader` carries the lead, state line and facts; a hero page
+(About, the title page) sets its own heading in the body. Do not repeat the
+page name in the page body.
 
 ## Lithic rules
 
