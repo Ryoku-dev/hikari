@@ -46,8 +46,8 @@ func startDaemon(t *testing.T) (*daemon, *api.Client) {
 	return d, client
 }
 
-// startDaemonServer is startDaemon, plus the api.Server, for tests that need to
-// attach another transport (the websocket the window uses) to the same daemon.
+// startDaemonServer is startDaemon, plus the api.Server, for tests that need
+// to publish events on the same daemon the client talks to.
 func startDaemonServer(t *testing.T) (*daemon, *api.Client, *api.Server) {
 	t.Helper()
 	cfgRoot := t.TempDir()

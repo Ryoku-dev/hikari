@@ -48,7 +48,7 @@ func startTestServer(t *testing.T) (string, *api.Server) {
 func TestCallRoundTrip(t *testing.T) {
 	socket, _ := startTestServer(t)
 	l := &link{socket: socket, emit: func(string, any) {}}
-	out, err := l.call("test.echo", json.RawMessage(`{"x":1}`))
+	out, err := l.call("test.echo", json.RawMessage(`{"x":1}`), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestCallEmptyParamsAndNullResult(t *testing.T) {
 		return nil, nil
 	})
 	l := &link{socket: socket, emit: func(string, any) {}}
-	out, err := l.call("test.null", nil)
+	out, err := l.call("test.null", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +79,34 @@ func TestCallEmptyParamsAndNullResult(t *testing.T) {
 func TestCallRPCError(t *testing.T) {
 	socket, _ := startTestServer(t)
 	l := &link{socket: socket, emit: func(string, any) {}}
-	_, err := l.call("test.fail", nil)
+	_, err := l.call("test.fail", nil, 0)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
 	var rpcErr *api.Error
 	if !errors.As(err, &rpcErr) || rpcErr.Message != "no such game" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A browser login waits for the person, so the bridge must be able to raise
+// one call's reply deadline above the 30 s default without touching others.
+func TestCallHonorsPerCallTimeout(t *testing.T) {
+	socket, srv := startTestServer(t)
+	srv.Register("test.slow", func(c context.Context, params json.RawMessage) (any, error) {
+		time.Sleep(150 * time.Millisecond)
+		return map[string]any{"ok": true}, nil
+	})
+	l := &link{socket: socket, emit: func(string, any) {}}
+	if _, err := l.call("test.slow", nil, 30*time.Millisecond); err == nil {
+		t.Fatal("a 30ms deadline should expire before the 150ms reply")
+	}
+	out, err := l.call("test.slow", nil, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != `{"ok":true}` {
+		t.Fatalf("got %s", out)
 	}
 }
 

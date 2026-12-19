@@ -26,8 +26,8 @@ TestCase {
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
         signal appearanceChanged()
-        function call(id, method, params) {
-            calls = calls.concat([[method, params]])
+        function call(id, method, params, timeoutMs) {
+            calls = calls.concat([[method, params, timeoutMs]])
             if (hold[method]) { pending[method] = id; return }
             answer(id, method, params)
         }
@@ -148,6 +148,31 @@ TestCase {
         findButton(slab, "Complete").clicked()
         tryVerify(() => called("auth.login").some(c => JSON.parse(c[1]).code === "abc"))
         tryVerify(() => findText(win.contentItem, "Signed in to GOG"))
+        tryCompare(field, "visible", false)
+        tryVerify(() => findText(slab, "Connected"))
+        win.close()
+    }
+
+    function test_autoLoginWaitsSevenMinutes() {
+        const win = createTemporaryObject(app, testCase)
+        const slab = findChild(win.contentItem, "store-gog")
+        findButton(slab, "Log in").clicked()
+        tryVerify(() => called("auth.login.auto").length === 1)
+        // The daemon waits five minutes for the person; the call must not
+        // die at the 30 s default and open a second login.
+        compare(called("auth.login.auto")[0][2], 7 * 60 * 1000)
+        win.close()
+    }
+
+    function test_lateLoginClearsManualFlow() {
+        const win = createTemporaryObject(app, testCase)
+        const slab = findChild(win.contentItem, "store-gog")
+        findButton(slab, "Log in").clicked()
+        const field = findChild(slab, "code-gog")
+        tryCompare(field, "visible", true)
+        // The login completes daemon-side while the code slab is open.
+        nativeBridge.gogIn = true
+        nativeBridge.daemonEvent("auth.changed", JSON.stringify({store: "gog", logged_in: true}))
         tryCompare(field, "visible", false)
         tryVerify(() => findText(slab, "Connected"))
         win.close()

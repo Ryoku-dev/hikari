@@ -471,9 +471,9 @@ func TestModsRepairSaysWhenThereIsNothingToDo(t *testing.T) {
 	}
 }
 
-// The window talks to the daemon over a websocket, and net/http cancels the
-// request context when that connection ends. Mods jobs write to game folders,
-// so they must run from the daemon's context instead of the caller's.
+// A request context can end while its job is still running (the caller goes
+// away). Mods jobs write to game folders, so they must run from the daemon's
+// context instead of the caller's.
 func TestModsJobSurvivesTheRequestContext(t *testing.T) {
 	d, _, srv := startDaemonServer(t)
 	reqCtx, cancelReq := context.WithCancel(context.Background())

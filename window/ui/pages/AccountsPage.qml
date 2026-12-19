@@ -63,6 +63,10 @@ PageView {
             readonly property var st: page.auth[store] || {logged_in: false}
             property bool busy: false
             property var flow: null
+            // A login that completes while the code slab is open (the auto
+            // flow finishing late) closes it; a stale flow must not outlive
+            // the connected session.
+            onStChanged: if (st.logged_in && flow) { flow = null; codeField.text = "" }
             objectName: "store-" + store
             Layout.fillWidth: true
             Layout.minimumWidth: 0
@@ -71,6 +75,8 @@ PageView {
             function login() {
                 if (busy) return
                 busy = true
+                // The daemon waits up to five minutes for the person in the
+                // browser; give this call seven, like the web client did.
                 Hikari.call("auth.login.auto", {store}, () => {
                     busy = false
                     page.loadAuth()
@@ -79,7 +85,7 @@ PageView {
                     // Automatic Chromium login unavailable; fall back to the code flow.
                     busy = false
                     startManual(true)
-                })
+                }, 7 * 60 * 1000)
             }
             function startManual(openBrowser) {
                 busy = true

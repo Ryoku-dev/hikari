@@ -42,8 +42,9 @@ type link struct {
 func newLink() *link { return &link{socket: socketPath(), emit: emitEvent} }
 
 // call runs one RPC. When the daemon is absent it asks for a start and
-// retries briefly.
-func (l *link) call(method string, params json.RawMessage) (json.RawMessage, error) {
+// retries briefly. A positive timeout raises the reply deadline above the
+// 30 s default, for calls that wait for a person.
+func (l *link) call(method string, params json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
 	if len(params) == 0 {
 		params = json.RawMessage("{}")
 	}
@@ -59,7 +60,11 @@ func (l *link) call(method string, params json.RawMessage) (json.RawMessage, err
 			continue
 		}
 		var out json.RawMessage
-		err = c.Call(method, params, &out)
+		if timeout > 0 {
+			err = c.CallTimeout(method, params, &out, timeout)
+		} else {
+			err = c.Call(method, params, &out)
+		}
 		c.Close()
 		if err != nil {
 			return nil, err

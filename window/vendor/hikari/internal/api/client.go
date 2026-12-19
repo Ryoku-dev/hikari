@@ -3,9 +3,9 @@ package api
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -50,6 +50,12 @@ func (c *Client) Subscribe(events ...string) error {
 }
 
 func (c *Client) Call(method string, params any, out any) error {
+	return c.CallTimeout(method, params, out, 30*time.Second)
+}
+
+// CallTimeout is Call with a caller-set reply deadline, for the one RPC
+// that waits for a person in a browser (auth.login.auto).
+func (c *Client) CallTimeout(method string, params any, out any, timeout time.Duration) error {
 	c.wmu.Lock()
 	c.id++
 	id := c.id
@@ -63,7 +69,7 @@ func (c *Client) Call(method string, params any, out any) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
-	_ = c.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	_ = c.conn.SetReadDeadline(time.Now().Add(timeout))
 
 	for {
 		line, err := c.r.ReadString('\n')
@@ -145,7 +151,9 @@ func (c *Client) AwaitEvent(method string, timeout time.Duration) (json.RawMessa
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return nil, errors.New("timed out waiting for event " + method)
+			// Same shape as the socket read deadline below, so callers treat
+			// either expiry as a timeout, not a disconnect.
+			return nil, fmt.Errorf("timed out waiting for event %s: %w", method, os.ErrDeadlineExceeded)
 		}
 		_ = c.conn.SetReadDeadline(deadline)
 		line, err := c.r.ReadString('\n')

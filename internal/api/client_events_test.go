@@ -3,12 +3,34 @@ package api
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"net"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 )
+
+// AwaitEvent's own expiry must look like the socket read deadline, a
+// net.Error timeout, or the window's event pump drops a healthy connection
+// and flaps daemon.state offline/live.
+func TestAwaitEventExpiryIsANetTimeout(t *testing.T) {
+	_, path := startServer(t)
+	c := dial(t, path)
+	if err := c.Subscribe(); err != nil {
+		t.Fatal(err)
+	}
+	// A nanosecond budget is already spent when the loop checks it, the
+	// same branch an event landing on the deadline reaches.
+	_, err := c.AwaitEvent("install.progress", time.Nanosecond)
+	if err == nil {
+		t.Fatal("expected a timeout")
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("AwaitEvent expiry = %v, want a net.Error timeout", err)
+	}
+}
 
 func TestAwaitEventDispatchesToOnEvent(t *testing.T) {
 	s, path := startServer(t)
