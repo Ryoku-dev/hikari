@@ -21,6 +21,7 @@ TestCase {
         property bool failSearch: false
         property bool failAdd: false
         property bool failRefresh: false
+        property bool failLibrary: false
         property var calls: []
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
@@ -28,7 +29,11 @@ TestCase {
         function call(id, method, params) {
             calls = calls.concat([[method, params]])
             if (method === "daemon.status") { response(id, JSON.stringify({ version: "0.9.4", stores: [], engines: {} }), ""); return }
-            if (method === "library.list") { response(id, JSON.stringify({ games: [] }), ""); return }
+            if (method === "library.list") {
+                if (failLibrary) response(id, "", "the socket is closed")
+                else response(id, JSON.stringify({ games: [] }), "")
+                return
+            }
             if (method === "game.running") { response(id, JSON.stringify({ games: [] }), ""); return }
             if (method === "artwork.search") {
                 if (failSearch) response(id, "", "the cover service is down")
@@ -64,6 +69,8 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
         Lib.LibraryData.games = []
         Lib.LibraryData.installs = {}
         Lib.LibraryData.running = {}
@@ -75,6 +82,7 @@ TestCase {
         nativeBridge.failSearch = false
         nativeBridge.failAdd = false
         nativeBridge.failRefresh = false
+        nativeBridge.failLibrary = false
         nativeBridge.calls = []
     }
     function each(item, visit) {
@@ -89,6 +97,11 @@ TestCase {
         return found
     }
     function page(root) { return findChild(root.contentItem, "addGame") }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text && typeof item.clicked === "function") found = item })
+        return found
+    }
 
     function test_validationRequiresTitleAndPath() {
         const win = createTemporaryObject(app, testCase)
@@ -137,6 +150,28 @@ TestCase {
         win.close()
     }
 
+    function test_coverFieldFollowsThePickedCover() {
+        nativeBridge.candidates = [
+            { name: "Alpha Game", covers: [ { url: "https://art.invalid/a.jpg", width: 600, height: 900 } ] }
+        ]
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        const p = page(win)
+        const field = findChild(win.contentItem, "addCover")
+        verify(field)
+        field.text = "https://typed.invalid/cover.jpg"
+        compare(p.cover, "https://typed.invalid/cover.jpg")
+        findChild(win.contentItem, "addTitle").text = "Alpha"
+        findChild(win.contentItem, "addSearch").clicked()
+        tryCompare(p.covers, "length", 1)
+        const choice = findNamed(win.contentItem, "Select cover: Alpha Game · 600×900")
+        verify(choice, "no cover choice button")
+        choice.clicked()
+        compare(p.cover, "https://art.invalid/a.jpg")
+        tryCompare(field, "text", "https://art.invalid/a.jpg")
+        win.close()
+    }
+
     function test_changingTitleClearsCovers() {
         nativeBridge.candidates = [ { name: "Alpha", covers: [ { url: "https://art.invalid/a.jpg" } ] } ]
         const win = createTemporaryObject(app, testCase)
@@ -177,7 +212,8 @@ TestCase {
         compare(params.title, "My Game")
         compare(params.executable, "/home/me/games/mygame")
         compare(params.platform, "linux")
-        tryVerify(() => nativeBridge.countOf("library.refresh") > 0)
+        tryVerify(() => nativeBridge.countOf("library.list") > 0)
+        compare(nativeBridge.countOf("library.refresh"), 0)
         tryCompare(win, "routeKey", "library")
         tryVerify(() => spy.count > 0)
         verify(spy.signalArguments[0][0].indexOf("My Game") >= 0)
@@ -200,7 +236,7 @@ TestCase {
     }
 
     function test_retryRefreshAfterAdd() {
-        nativeBridge.failRefresh = true
+        nativeBridge.failLibrary = true
         const win = createTemporaryObject(app, testCase)
         win.navigate("add-game")
         const p = page(win)
@@ -212,11 +248,25 @@ TestCase {
         verify(p.note.indexOf("Game was added, but the catalogue could not refresh.") === 0)
         const submit = findChild(win.contentItem, "addSubmit")
         compare(submit.text, "Retry refresh")
-        // a second submit retries the refresh only, it does not add again
-        nativeBridge.failRefresh = false
+        // a second submit retries the re-read only, it does not add again
+        nativeBridge.failLibrary = false
         submit.clicked()
         tryCompare(win, "routeKey", "library")
         compare(nativeBridge.countOf("game.add_local"), 1)
+        win.close()
+    }
+
+    function test_addSucceedsWhenStoresAreOffline() {
+        nativeBridge.failRefresh = true
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        findChild(win.contentItem, "addTitle").text = "My Game"
+        findChild(win.contentItem, "addExe").edited("/home/me/games/mygame")
+        findChild(win.contentItem, "addSubmit").clicked()
+        // the list read answers offline; a stalled store re-sync must not
+        // turn a successful add into a false failure
+        tryCompare(win, "routeKey", "library")
+        compare(nativeBridge.countOf("library.refresh"), 0)
         win.close()
     }
 
@@ -225,6 +275,27 @@ TestCase {
         win.navigate("add-game")
         findChild(win.contentItem, "addCancel").clicked()
         compare(win.routeKey, "library")
+        win.close()
+    }
+
+    function test_storeOriginReturnsToStore() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        findButton(win.contentItem, "Add game").clicked()
+        compare(win.routeKey, "add-game")
+        compare(win.subpage, "store")
+        findChild(win.contentItem, "addCancel").clicked()
+        compare(win.routeKey, "store")
+        win.close()
+    }
+
+    function test_addFromStoreReturnsToStore() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game/store")
+        findChild(win.contentItem, "addTitle").text = "My Game"
+        findChild(win.contentItem, "addExe").edited("/home/me/games/mygame")
+        findChild(win.contentItem, "addSubmit").clicked()
+        tryCompare(win, "routeKey", "store")
         win.close()
     }
 }

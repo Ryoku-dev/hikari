@@ -61,6 +61,8 @@ TestCase {
         Frame.Hikari.pending.clear()
         Frame.Hikari.serial = 0
         Frame.Hikari.generation = 0
+        Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
         nativeBridge.calls = []
     }
     function each(item, visit) {
@@ -127,6 +129,18 @@ TestCase {
         compare(grid.detail({ available: true, version: "usage: gogdl", path: "/bin/gogdl" }).text, "/bin/gogdl")
         verify(findText(win.contentItem, "Ready"))
         verify(findText(win.contentItem, "Missing"))
+        win.close()
+    }
+
+    function test_percentlessProgressSweeps() {
+        const win = createTemporaryObject(host, testCase)
+        const panel = findChild(win.contentItem, "installPanel")
+        panel.progress = { state: "downloading", percent: null }
+        let bar = null
+        each(panel, item => { if (!bar && item.indeterminate !== undefined) bar = item })
+        verify(bar, "no progress blade in the install panel")
+        verify(bar.indeterminate)
+        verify(bar.active, "the panel sweep never runs without active")
         win.close()
     }
 }

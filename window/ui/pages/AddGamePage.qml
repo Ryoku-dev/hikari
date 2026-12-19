@@ -24,6 +24,8 @@ PageView {
     property bool adding: false
     property bool addedNeedsRefresh: false
     property int searchReq: 0
+    // close in place: return to the page the reader came from, as the web dialog does
+    readonly property string backRoute: hikari.subpage === "store" ? "store" : "library"
 
     function refresh() {}
 
@@ -101,11 +103,13 @@ PageView {
 
     function refreshAfterAdd(cleanTitle) {
         adding = true
-        Hikari.call("library.refresh", {}, () => {
+        // a local list read, not a store re-sync: the add already succeeded
+        // and a slow or offline store must not turn it into a false failure
+        Hikari.call("library.list", {}, () => {
             adding = false
             addedNeedsRefresh = false
             Hikari.notice("Added " + cleanTitle + " to the library.")
-            hikari.navigate("library")
+            hikari.navigate(page.backRoute)
         }, message => {
             adding = false
             addedNeedsRefresh = true
@@ -186,13 +190,16 @@ PageView {
                         Layout.fillWidth: true
                         spacing: LithicTokens.space.s2
                         TextField {
+                            id: coverField
                             objectName: "addCover"
                             Layout.fillWidth: true
                             label: "Cover artwork URL"
                             placeholderText: "Enter a title and search covers"
-                            text: page.cover
                             onTextChanged: page.cover = text
                         }
+                        // typing breaks a plain text binding; a Binding re-applies
+                        // the picked cover so the field shows what will be stored
+                        Binding { target: coverField; property: "text"; value: page.cover }
                         Plaque {
                             objectName: "addSearch"
                             Layout.alignment: Qt.AlignBottom
@@ -301,7 +308,7 @@ PageView {
             typeRole: "caption"
             wrapMode: Text.Wrap
         }
-        Plaque { objectName: "addCancel"; kind: "quiet"; text: "Cancel"; onClicked: hikari.navigate("library") }
+        Plaque { objectName: "addCancel"; kind: "quiet"; text: "Cancel"; onClicked: hikari.navigate(page.backRoute) }
         Plaque {
             objectName: "addSubmit"
             kind: "gold"

@@ -84,6 +84,7 @@ T.AbstractButton {
             visible: !!tile.install && tile.install.state !== "failed"
             value: tile.install && typeof tile.install.percent === "number" ? tile.install.percent / 100 : 0
             indeterminate: !(tile.install && typeof tile.install.percent === "number")
+            active: true
         }
     }
 

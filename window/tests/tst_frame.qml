@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // The frame's routes, sidebar, drawer and bridge plumbing, on a local fake
 // bridge. No test contacts the daemon or changes a real setting.
@@ -18,6 +19,7 @@ TestCase {
         property var calls: []
         property string copied: ""
         property int slowId: -1
+        property bool updateAvailable: false
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
         signal appearanceChanged()
@@ -30,6 +32,10 @@ TestCase {
             }
             if (method === "test.boom") { response(id, "", "boom happened"); return }
             if (method === "test.slow") { slowId = id; return }
+            if (method === "app.update.check") {
+                response(id, JSON.stringify({available: updateAvailable, version: "0.9.5"}), "")
+                return
+            }
             response(id, "{}", "")
         }
         function finishSlow() { response(slowId, "{}", "") }
@@ -49,10 +55,21 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.copied = ""
         nativeBridge.slowId = -1
+        nativeBridge.updateAvailable = false
         Lithic.reduceMotion = false
+        Lithic.undo = null
     }
 
     function each(item, visit) {
@@ -62,6 +79,11 @@ TestCase {
     function findText(root, text) {
         let found = null
         each(root, item => { if (!found && item.text === text) found = item })
+        return found
+    }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text && typeof item.clicked === "function") found = item })
         return found
     }
 
@@ -163,7 +185,168 @@ TestCase {
         verify(undone, "the notice action did not run")
         // a plain notice carries no action
         win.notify("Just so you know.")
-        tryCompare(action, "visible", false)
+        const plain = findChild(win.contentItem, "noticeAction")
+        verify(plain)
+        tryCompare(plain, "visible", false)
+        win.close()
+    }
+
+    function test_newerNoticeKeepsTheOlderUndo() {
+        const win = createTemporaryObject(app, testCase)
+        let undone = false
+        win.notify("Setting saved.", "Undo", () => { undone = true })
+        win.notify("Daemon error.")
+        verify(findText(win.contentItem, "Setting saved."), "the newer notice replaced the older one")
+        verify(findText(win.contentItem, "Daemon error."))
+        const action = findChild(win.contentItem, "noticeAction")
+        verify(action, "the newer notice dropped the older one's Undo")
+        tryCompare(action, "visible", true)
+        action.clicked()
+        verify(undone, "the notice action did not run")
+        verify(!findText(win.contentItem, "Setting saved."))
+        verify(findText(win.contentItem, "Daemon error."))
+        win.close()
+    }
+
+    function test_stickyNoticeOutlivesTheTimer() {
+        const win = createTemporaryObject(app, testCase)
+        win.notify("Hikari 0.9.5 is available", "Settings", () => {}, {tone: "attention", sticky: true})
+        win.notify("Plain note.")
+        wait(5600)
+        verify(findText(win.contentItem, "Hikari 0.9.5 is available"), "the sticky notice expired")
+        verify(!findText(win.contentItem, "Plain note."), "the timed notice stayed")
+        win.close()
+    }
+
+    function test_noticeStackCapsAtThree() {
+        const win = createTemporaryObject(app, testCase)
+        win.notify("One.")
+        win.notify("Two.")
+        win.notify("Three.")
+        win.notify("Four.")
+        verify(!findText(win.contentItem, "One."), "the oldest notice was not dropped")
+        verify(findText(win.contentItem, "Two."))
+        verify(findText(win.contentItem, "Four."))
+        win.close()
+    }
+
+    function test_ctrlZUndoesTheLatestNotice() {
+        const win = createTemporaryObject(app, testCase)
+        let undone = 0
+        win.notify("First.", "Undo", () => { undone = 1 })
+        win.notify("Second.", "Undo", () => { undone = 2 })
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(undone, 2, "Ctrl+Z did not undo the latest notice")
+        verify(!findText(win.contentItem, "Second."))
+        verify(findText(win.contentItem, "First."))
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(undone, 1)
+        verify(typeof Lithic.undo === "function", "the dialog's Undo shortcut has no host handler")
+        win.close()
+    }
+
+    function test_searchHotkeysPreferThePageFilter() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const filter = findChild(win.contentItem, "librarySearch")
+        verify(filter, "no library filter field")
+        wait(100)
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        tryVerify(() => filter.activeFocus, 5000, "Ctrl+K did not focus the page filter")
+        win.navigate("about")
+        wait(100)
+        keyClick(Qt.Key_Slash)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        tryVerify(() => sidebar.search.activeFocus, 5000, "'/' did not fall back to the page search")
+        win.close()
+    }
+
+    function test_slashTypesIntoAFocusedField() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const field = findChild(win.contentItem, "addTitle")
+        verify(field)
+        field.forceActiveFocus()
+        wait(100)
+        keyClick("/")
+        compare(field.text, "/", "the slash shortcut stole a keystroke from the field")
+        win.close()
+    }
+
+    function test_escapeLeavesDetailRoutes() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("game/epic/Test%20Game")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        wait(100)
+        keyClick(Qt.Key_Escape)
+        compare(win.routeKey, "library", "Escape did not leave the title page")
+        win.navigate("add-game/store")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        wait(100)
+        keyClick(Qt.Key_Escape)
+        compare(win.routeKey, "store", "Escape did not return to the add game origin")
+        // not while typing in a field
+        win.navigate("add-game")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const field = findChild(win.contentItem, "addTitle")
+        field.forceActiveFocus()
+        wait(100)
+        keyClick(Qt.Key_Escape)
+        compare(win.routeKey, "add-game", "Escape left the page mid-edit")
+        win.close()
+    }
+
+    function test_liveChecksForAnUpdate() {
+        nativeBridge.updateAvailable = true
+        const win = createTemporaryObject(app, testCase)
+        // the transition to live checks once and keeps the result shared
+        tryVerify(() => Frame.Hikari.updateInfo && Frame.Hikari.updateInfo.available)
+        tryVerify(() => findText(win.contentItem, "Hikari 0.9.5 is available"))
+        let placard = null
+        each(win.contentItem, item => {
+            if (!placard && String(item.objectName).indexOf("placard") === 0
+                && item.text === "Hikari 0.9.5 is available") placard = item
+        })
+        verify(placard, "no update placard")
+        const action = findButton(placard, "Settings")
+        verify(action, "no Settings action on the update placard")
+        action.clicked()
+        compare(win.routeKey, "settings")
+        win.close()
+    }
+
+    function test_sidebarActivityBadges() {
+        const win = createTemporaryObject(app, testCase)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        let activityRow = null, modsRow = null, settingsRow = null
+        each(sidebar, item => {
+            if (item.text === "Activity" && item.depth === 1) activityRow = item
+            if (item.text === "Mods" && item.depth === 1) modsRow = item
+            if (item.text === "Settings" && item.depth === 0) settingsRow = item
+        })
+        verify(activityRow && modsRow && settingsRow, "missing sidebar rows")
+        compare(activityRow.activity, "")
+        compare(modsRow.activity, "")
+        compare(settingsRow.activity, "")
+        // an install lights Activity even while another page is open
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "g1", state: "downloading", percent: 10}))
+        tryCompare(activityRow, "activity", "becoming")
+        let notch = null
+        each(activityRow, item => { if (!notch && item.corner === "topRight" && item.visible) notch = item })
+        verify(notch, "no visible notch on the Activity row")
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "g1", state: "done", percent: 100}))
+        tryCompare(activityRow, "activity", "")
+        // a mods job lights Mods while the page is closed
+        nativeBridge.daemonEvent("mods.progress", JSON.stringify({job: "install", phase: "downloading"}))
+        tryCompare(modsRow, "activity", "becoming")
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "install", ok: true}))
+        tryCompare(modsRow, "activity", "")
+        // an available update lights Settings
+        nativeBridge.updateAvailable = true
+        win.checkForUpdate()
+        tryCompare(settingsRow, "activity", "attention")
         win.close()
     }
 

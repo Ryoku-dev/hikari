@@ -15,8 +15,9 @@ PageView {
     id: now
 
     property var games: []
-    property var installs: ({})
-    property var running: ({})
+    // the shared copies, so a job that ran while this page was closed shows
+    readonly property var installs: LibraryData.installs
+    readonly property var running: LibraryData.running
     property var auth: ({})
     property bool loading: true
     property bool loaded: false
@@ -82,35 +83,24 @@ PageView {
     }
 
     function refresh() { syncAll() }
-    Component.onCompleted: { reloadLibrary(); reloadRunning(); reloadAuth(); Hikari.refreshStatus() }
+    Component.onCompleted: { reloadLibrary(); LibraryData.loadRunning(); reloadAuth(); Hikari.refreshStatus() }
 
-    function reloadLibrary() {
+    function reloadLibrary(done) {
         Hikari.call("library.list", {}, result => {
             games = result.games || []
             loading = false
             loaded = true
             loadError = ""
-            // a finished job leaves the list, as the web store does on refresh
-            const kept = {}
-            for (const k in installs) if (installs[k].state !== "done") kept[k] = installs[k]
-            installs = kept
+            if (done) done("")
         }, error => {
             loading = false
             loaded = true
             if (!games.length) loadError = error
+            if (done) done(error)
         })
     }
     function reloadAuth() {
         Hikari.call("auth.status", {}, result => { auth = result.stores || {} })
-    }
-    // Sessions that started before the window opened are running too; the
-    // events alone would only show what starts while it is open.
-    function reloadRunning() {
-        Hikari.call("game.running", {}, result => {
-            const map = {}
-            for (const g of (result.games || [])) map[Now.key(g)] = g
-            running = map
-        }, () => {})
     }
     function syncAll() {
         if (refreshing) return
@@ -118,26 +108,16 @@ PageView {
         Hikari.call("library.refresh", {}, () => finishSync(null), error => finishSync(error))
     }
     function finishSync(error) {
-        reloadLibrary()
-        reloadRunning()
+        LibraryData.loadRunning()
         reloadAuth()
         Hikari.refreshStatus()
-        refreshing = false
-        hikari.notify(error ? "Refresh failed. " + error : "Library refreshed.")
-    }
-    function applyProgress(progress) {
-        const k = Now.key(progress)
-        const next = Object.assign({}, installs)
-        if (progress.state === "done") delete next[k]
-        else next[k] = progress
-        installs = next
-    }
-    function applyGameState(event) {
-        const k = Now.key(event)
-        const next = Object.assign({}, running)
-        if (event.state === "stopped" || event.state === "stopping") delete next[k]
-        else next[k] = event
-        running = next
+        // the busy state and the notice wait for the reload's reply, and a
+        // failed reload is reported even with a list in hand, as the web does
+        reloadLibrary(reloadError => {
+            refreshing = false
+            const problem = error || reloadError
+            hikari.notify(problem ? "Refresh failed. " + problem : "Library refreshed.")
+        })
     }
     function playOrStop(game) {
         const k = Now.key(game)
@@ -165,10 +145,8 @@ PageView {
         target: Hikari
         function onEvent(name, data) {
             if (name === "library.changed") now.reloadLibrary()
-            else if (name === "install.progress" && data) now.applyProgress(data)
-            else if (name === "game.state" && data) now.applyGameState(data)
             else if (name === "auth.changed") now.reloadAuth()
-            else if (name === "daemon.state" && data.state === "live") { now.reloadLibrary(); now.reloadRunning(); now.reloadAuth() }
+            else if (name === "daemon.state" && data.state === "live") { now.reloadLibrary(); now.reloadAuth() }
         }
     }
 
@@ -299,6 +277,7 @@ PageView {
                             Layout.fillWidth: true
                             visible: !!now.featuredInstall && now.featuredInstall.state !== "failed"
                             value: (now.featuredInstall?.percent || 0) / 100
+                            indeterminate: !!now.featuredInstall && now.featuredInstall.percent == null
                             active: visible
                         }
                         RowLayout {

@@ -2,15 +2,16 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import ".."
+import "library"
 
 // Live installs and open sessions, ported from the web Activity page.
-// Progress arrives on install.progress
-// and game.state; rows live in ListModels and are updated in place, so a fast
-// event stream repaints one row instead of rebuilding the list.
+// Rows mirror LibraryData, the one shared copy every page reads, so a job
+// that ran while this page was closed is here when it opens. Rows live in
+// ListModels and are updated in place, so a fast event stream repaints one
+// row instead of rebuilding the list.
 PageView {
     id: page
 
-    property var byKey: ({})
     property string error: ""
     property var installKeys: ({})
     property var playingKeys: ({})
@@ -19,23 +20,13 @@ PageView {
     ListModel { id: installs }
     ListModel { id: playing }
 
-    function refresh() { loadGames(); loadRunning() }
-    Component.onCompleted: { loadGames(); loadRunning() }
+    function refresh() { LibraryData.load() }
+    Component.onCompleted: { LibraryData.load(); syncInstalls(); syncRunning() }
 
-    function loadGames() {
-        Hikari.call("library.list", {}, result => {
-            const map = {}
-            for (const g of result.games || []) map[g.store + "/" + g.id] = g
-            byKey = map
-            retitle()
-        }, () => {})
+    function title(store, id) {
+        const g = LibraryData.games.find(x => x.store === store && x.id === id)
+        return g ? g.title : id
     }
-    function loadRunning() {
-        Hikari.call("game.running", {}, result => {
-            for (const g of result.games || []) applyPlaying(g)
-        }, () => {})
-    }
-    function title(store, id) { return byKey[store + "/" + id]?.title || id }
     function retitle() {
         for (let i = 0; i < installs.count; ++i) {
             const row = installs.get(i)
@@ -62,36 +53,41 @@ PageView {
         }
         for (const field in row) model.setProperty(at, field, row[field])
     }
-    function applyProgress(p) {
-        const key = p.store + "/" + p.id
-        if (p.state === "done") { removeRow(installs, installKeys, key); return }
-        upsert(installs, installKeys, {
-            key, store: p.store, gameId: p.id, title: title(p.store, p.id),
-            jobState: p.state || "",
-            percent: typeof p.percent === "number" ? p.percent : -1,
-            bytes: p.bytes || "", eta: p.eta || "",
-            speed: typeof p.down_speed === "number" ? p.down_speed : -1
-        })
-    }
-    function applyPlaying(ev) {
-        const key = ev.store + "/" + ev.id
-        if (ev.state === "stopped" || ev.state === "stopping") {
-            removeRow(playing, playingKeys, key)
-            return
+    function syncInstalls() {
+        for (let i = installs.count - 1; i >= 0; --i) {
+            const row = installs.get(i)
+            if (!LibraryData.installs[row.key]) removeRow(installs, installKeys, row.key)
         }
-        upsert(playing, playingKeys, {
-            key, store: ev.store, gameId: ev.id, gameTitle: title(ev.store, ev.id),
-            runState: ev.state || "", pid: ev.pid || 0
-        })
+        for (const k in LibraryData.installs) {
+            const p = LibraryData.installs[k]
+            upsert(installs, installKeys, {
+                key: k, store: p.store, gameId: p.id, title: title(p.store, p.id),
+                jobState: p.state || "",
+                percent: typeof p.percent === "number" ? p.percent : -1,
+                bytes: p.bytes || "", eta: p.eta || "",
+                speed: typeof p.down_speed === "number" ? p.down_speed : -1
+            })
+        }
+    }
+    function syncRunning() {
+        for (let i = playing.count - 1; i >= 0; --i) {
+            const row = playing.get(i)
+            if (!LibraryData.running[row.key]) removeRow(playing, playingKeys, row.key)
+        }
+        for (const k in LibraryData.running) {
+            const ev = LibraryData.running[k]
+            upsert(playing, playingKeys, {
+                key: k, store: ev.store, gameId: ev.id, gameTitle: title(ev.store, ev.id),
+                runState: ev.state || "", pid: ev.pid || 0
+            })
+        }
     }
 
     Connections {
-        target: Hikari
-        function onEvent(name, data) {
-            if (name === "install.progress") page.applyProgress(data)
-            if (name === "game.state") page.applyPlaying(data)
-            if (name === "library.changed") page.loadGames()
-        }
+        target: LibraryData
+        function onInstallsChanged() { page.syncInstalls() }
+        function onRunningChanged() { page.syncRunning() }
+        function onGamesChanged() { page.retitle() }
     }
 
     PageHeader {
@@ -221,7 +217,7 @@ PageView {
                         visible: dl.finished
                         text: "Dismiss"
                         kind: "quiet"
-                        onClicked: page.removeRow(installs, page.installKeys, dl.key)
+                        onClicked: LibraryData.clearInstall(dl.key)
                     }
                     Action {
                         visible: !dl.finished

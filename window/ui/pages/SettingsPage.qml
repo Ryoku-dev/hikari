@@ -10,7 +10,8 @@ import "settings"
 PageView {
     id: page
 
-    property var updateInfo: null
+    // the shared result, so it survives navigation and the frame's own check
+    readonly property var updateInfo: Hikari.updateInfo
     property bool checkingUpdate: false
     property bool applyingUpdate: false
     // Only the capture harness sets this, to reach a state a click would reach.
@@ -60,7 +61,7 @@ PageView {
         checkingUpdate = true
         Hikari.call("app.update.check", {}, result => {
             checkingUpdate = false
-            updateInfo = result
+            Hikari.updateInfo = result
             hikari.notify(result.available
                 ? "Update available: " + (result.version || "")
                 : "Hikari is up to date")

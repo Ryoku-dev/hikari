@@ -23,6 +23,8 @@ T.AbstractButton {
     // a folder holding the open page while it is shut
     property bool holdsSelection: false
     property string trailing: ""
+    // a mineral tone when the page has live work or an update (the web rail's notch)
+    property string activity: ""
     // Material draws the tree as Android's Settings list: each line a segment of its group,
     // 2 apart, and a category's icon on a circle
     property bool groupFirst: root.depth === 0
@@ -282,6 +284,16 @@ T.AbstractButton {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(fold.visible ? fold.width : 0, count.visible ? count.implicitWidth : 0)
             height: parent.height
+
+            // the web rail's notch: a corner mark in Lithic, a dot in the round designs
+            Notch {
+                visible: root.activity !== ""
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: 3
+                corner: "topRight"
+                fill: Lithic.stone(root.activity)
+            }
 
             Label {
                 id: count

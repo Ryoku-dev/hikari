@@ -28,6 +28,11 @@ Window {
     onWideChanged: drawerOpen = false
 
     readonly property var pages: Pages.pages
+    // a text input holding the caret keeps its own keys ('/', Escape, undo)
+    readonly property bool typingFocus: {
+        const f = activeFocusItem
+        return !!f && f.cursorPosition !== undefined
+    }
     property string routeKey: "now"
     // The part after the key: "epic/<id>" for game, a game for mods.
     property string subpage: ""
@@ -66,15 +71,47 @@ Window {
     }
     function focusSearch() {
         if (question.visible) return
+        // the page's own filter first, as the web focuses its search input
+        const field = stage.item?.pageSearch
+        if (field) { field.forceActiveFocus(); field.selectAll(); return }
         if (!wide) drawerOpen = true
         sidebar.search.forceActiveFocus()
         sidebar.search.selectAll()
     }
-    function notify(text, actionLabel, action) {
-        toastText.text = text
-        noticeAction.text = actionLabel || ""
-        noticeAction.run = action || null
-        toastTimer.restart()
+    // Notices stack, newest at the foot, each with its own action and timer,
+    // so a newer notice never drops an older one's Undo. A sticky notice (the
+    // update placard) stays until dismissed or acted on. At most three show.
+    ListModel { id: noticeModel }
+    property var noticeRuns: ({})
+    property int noticeSeq: 0
+    function notify(text, actionLabel, action, options) {
+        const opts = options || {}
+        const id = ++noticeSeq
+        if (action) noticeRuns[id] = action
+        noticeModel.append({id: id, text: text, label: actionLabel || "",
+                            noticeTone: opts.tone || "", sticky: !!opts.sticky})
+        while (noticeModel.count > 3) {
+            delete noticeRuns[noticeModel.get(0).id]
+            noticeModel.remove(0)
+        }
+    }
+    function dismissNotice(id) {
+        for (let i = 0; i < noticeModel.count; ++i) {
+            if (noticeModel.get(i).id === id) { noticeModel.remove(i); break }
+        }
+        delete noticeRuns[id]
+    }
+    function undoLatest() {
+        for (let i = noticeModel.count - 1; i >= 0; --i) {
+            const n = noticeModel.get(i)
+            if (n.label === "Undo" && noticeRuns[n.id]) {
+                const run = noticeRuns[n.id]
+                dismissNotice(n.id)
+                run()
+                return true
+            }
+        }
+        return false
     }
     function confirm(title, description, done, requiredText) {
         question.show(title, description, done, requiredText || "")
@@ -82,6 +119,17 @@ Window {
     function refresh() {
         if (typeof stage.item?.refresh === "function") stage.item.refresh()
         else Hikari.refreshStatus()
+    }
+    // The web checks on every transition to live and keeps a persistent
+    // placard with a Settings action; the capture harness checks by hand.
+    function checkForUpdate() {
+        Hikari.call("app.update.check", {}, result => {
+            Hikari.updateInfo = result
+            if (result.available) {
+                notify(result.version ? "Hikari " + result.version + " is available" : "Update available",
+                    "Settings", () => hikari.navigate("settings"), {tone: "attention", sticky: true})
+            }
+        }, () => {})
     }
     function navigate(link) {
         const slash = link.indexOf("/")
@@ -108,9 +156,14 @@ Window {
     Connections {
         target: Hikari
         function onNotice(text) { hikari.notify(text) }
+        function onDaemonStateChanged() {
+            if (Hikari.daemonState === "live" && !hikari.capturing) hikari.checkForUpdate()
+        }
     }
     Component.onCompleted: {
         Hikari.bridge = nativeBridge
+        // the vendored dialog's Ctrl+Z calls the host's undo
+        Lithic.undo = hikari.undoLatest
         navigate(initialPage || "now")
         if (pendingLink) navigate("mods")
         Hikari.refreshStatus()
@@ -118,9 +171,20 @@ Window {
 
     Shortcut { sequence: "Ctrl+K"; onActivated: hikari.focusSearch() }
     Shortcut { sequence: "Ctrl+F"; onActivated: hikari.focusSearch() }
+    // '/' mirrors Ctrl+K but never steals the slash from a field being typed in
+    Shortcut { sequence: "/"; enabled: !hikari.typingFocus; onActivated: hikari.focusSearch() }
     Shortcut { sequence: "Escape"; enabled: hikari.drawerOpen; onActivated: hikari.focusPage() }
+    // Escape unwinds a detail route back to its list, as the web hotkey does
+    Shortcut {
+        sequence: "Escape"
+        enabled: !hikari.drawerOpen && !question.visible && !hikari.typingFocus
+            && (hikari.routeKey === "game" || hikari.routeKey === "add-game")
+        onActivated: hikari.navigate(stage.item?.backRoute || "library")
+    }
     Shortcut { sequence: "Ctrl+Q"; onActivated: hikari.close() }
     Shortcut { sequence: "F5"; onActivated: hikari.refresh() }
+    // a text field holding the caret claims Ctrl+Z before shortcuts are asked
+    Shortcut { sequence: "Ctrl+Z"; enabled: !question.visible; onActivated: hikari.undoLatest() }
 
     Rectangle {
         anchors.fill: parent
@@ -258,48 +322,61 @@ Window {
             Field { id: input; visible: !!question.requiredText }
         }
     }
-    // Material draws the notice as its snackbar; the other styles as a slab.
-    Slab {
-        id: notice
-        readonly property bool snackbar: Lithic.style.id === "material"
+    // Material draws each notice as its snackbar; the other styles as a slab.
+    ColumnLayout {
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: pane.horizontalCenter
-        anchors.bottomMargin: snackbar ? 12 : 22
-        width: Math.min(pane.width - 48, 540)
-        fill: snackbar ? Lithic.paint("snackbar") : Lithic.stone4
-        inset: snackbar ? Lithic.style.size.placardInset : Lithic.style.size.slabInset
-        Binding on cut { when: notice.snackbar; value: Lithic.style.corner.snackbar }
-        opacity: toastTimer.running ? 1 : 0
-        scale: toastTimer.running || !snackbar ? 1 : 0.8
-        visible: opacity > 0
-        ChiselNumberBehavior on opacity { enabled: notice.snackbar; duration: Lithic.style.motion.effects }
-        ChiselNumberBehavior on scale { enabled: notice.snackbar; duration: Lithic.style.motion.spatialFast }
-        RowLayout {
-            width: parent.width
-            Label {
-                id: toastText
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                maximumLineCount: 5
-                ink: notice.snackbar ? Lithic.paint("snackbarInk") : Lithic.fg
-            }
-            Plaque {
-                id: noticeAction
-                objectName: "noticeAction"
-                property var run: null
-                visible: !!text
-                Layout.alignment: Qt.AlignVCenter
-                small: true
-                kind: "tonal"
-                onClicked: {
-                    toastTimer.stop()
-                    if (run) run()
+        anchors.bottomMargin: Lithic.style.id === "material" ? 12 : 22
+        spacing: LithicTokens.space.s2
+        Repeater {
+            model: noticeModel
+            delegate: Slab {
+                id: placard
+                required property int id
+                required property string text
+                required property string label
+                required property string noticeTone
+                required property bool sticky
+                readonly property bool snackbar: Lithic.style.id === "material"
+                objectName: "placard" + id
+                Layout.preferredWidth: Math.min(pane.width - 48, 540)
+                tone: noticeTone
+                fill: snackbar ? Lithic.paint("snackbar")
+                    : noticeTone ? Lithic.mineralField(noticeTone) : Lithic.stone4
+                inset: snackbar ? Lithic.style.size.placardInset : Lithic.style.size.slabInset
+                Binding on cut { when: placard.snackbar; value: Lithic.style.corner.snackbar }
+                RowLayout {
+                    width: parent.width
+                    Label {
+                        Layout.fillWidth: true
+                        text: placard.text
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 5
+                        ink: placard.snackbar ? Lithic.paint("snackbarInk") : Lithic.fg
+                    }
+                    Plaque {
+                        objectName: "noticeAction"
+                        visible: placard.label !== ""
+                        text: placard.label
+                        Layout.alignment: Qt.AlignVCenter
+                        small: true
+                        kind: "tonal"
+                        onClicked: {
+                            const run = hikari.noticeRuns[placard.id]
+                            hikari.dismissNotice(placard.id)
+                            if (run) run()
+                        }
+                    }
                 }
+                Timer {
+                    interval: 5500
+                    running: !placard.sticky
+                    onTriggered: hikari.dismissNotice(placard.id)
+                }
+                // takes the tap itself: a passive tap also pressed the row under the notice
+                TapHandler { gesturePolicy: TapHandler.WithinBounds; onTapped: hikari.dismissNotice(placard.id) }
             }
         }
-        Timer { id: toastTimer; interval: 5500 }
-        // takes the tap itself: a passive tap also pressed the row under the notice
-        TapHandler { gesturePolicy: TapHandler.WithinBounds; onTapped: toastTimer.stop() }
     }
 
     // One PNG per run for scripts/capture-window.sh: wait for the page and

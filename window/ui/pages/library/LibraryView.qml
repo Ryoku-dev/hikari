@@ -18,6 +18,8 @@ Item {
         : contentState === 4 ? (hikari.wide ? rowList.listView : narrowFlick) : null
 
     property string query: ""
+    // the frame's Ctrl+K and '/' focus this filter before the sidebar page search
+    readonly property alias pageSearch: searchField
     property string filter: mode === "library" ? "installed" : "all"
     property bool explicitFilter: false
     property string sort: "title"
@@ -94,7 +96,17 @@ Item {
     }
     readonly property int selectedIndex: selectedGame ? filtered.indexOf(selectedGame) : -1
 
+    // A model swap resets the list's currentIndex to 0; that transient must
+    // not seat a new selection, and the index is re-seated once it settles.
+    property bool listSettling: false
+    Timer {
+        id: settleList
+        interval: 0
+        onTriggered: { view.listSettling = false; rowList.currentIndex = view.selectedIndex }
+    }
     onFilteredChanged: {
+        listSettling = true
+        settleList.restart()
         if (filtered.length === 0) { selectedKey = ""; return }
         if (!filtered.some(g => LibraryData.key(g.store, g.id) === selectedKey))
             selectedKey = LibraryData.key(filtered[0].store, filtered[0].id)
@@ -153,7 +165,7 @@ Item {
                 kind: "line"
                 glyph: "add"
                 text: "Add game"
-                onClicked: hikari.navigate("add-game")
+                onClicked: hikari.navigate("add-game/" + view.mode)
             }
         }
 
@@ -187,16 +199,19 @@ Item {
         }
 
         Filters {
+            id: scopeFilters
             objectName: "libraryFilters"
             Layout.fillWidth: true
             accessibleName: "Library filters"
             model: view.filterItems
-            currentIndex: view.filterIndex
             onActivated: index => {
                 view.explicitFilter = true
                 view.filter = view.filterItems[index].value
             }
         }
+        // a chip writes currentIndex itself on click, breaking a plain binding;
+        // a Binding re-applies the active filter after that and when chips shift
+        Binding { target: scopeFilters; property: "currentIndex"; value: view.filterIndex }
 
         StackLayout {
             Layout.fillWidth: true
@@ -247,8 +262,8 @@ Item {
                         Layout.fillHeight: true
                         Layout.minimumWidth: 0
                         model: view.filtered
-                        currentIndex: view.selectedIndex
                         onCurrentIndexChanged: {
+                            if (view.listSettling) return
                             const g = view.filtered[currentIndex]
                             if (g) view.selectedKey = LibraryData.key(g.store, g.id)
                         }
@@ -261,6 +276,9 @@ Item {
                             onSelectRequested: view.selectedKey = LibraryData.key(modelData.store, modelData.id)
                         }
                     }
+                    // select() writes currentIndex itself on a key move, breaking a
+                    // plain binding; a Binding re-seats it when the list reorders
+                    Binding { target: rowList; property: "currentIndex"; value: view.selectedIndex }
                     Flickable {
                         Layout.preferredWidth: 360
                         Layout.fillHeight: true

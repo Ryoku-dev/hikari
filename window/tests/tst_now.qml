@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // The Now page on a local fake bridge: the featured title, the quick shelf,
 // the breakdown, loading, empty and error states, play and stop, refresh,
@@ -87,6 +88,15 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Frame.Hikari.updateInfo = null
+        Frame.Hikari.modsJob = null
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.games = [
             {store: "epic", id: "g1", title: "Sushi Racer Ultra", installed: true,
@@ -365,6 +375,58 @@ TestCase {
         const add = findButton(win.contentItem, "Add local game")
         add.clicked()
         compare(win.routeKey, "add-game")
+        win.close()
+    }
+
+    function test_refreshWaitsForTheReload() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        nativeBridge.slowLibrary = true
+        findButton(win.contentItem, "Refresh").clicked()
+        tryVerify(() => nativeBridge.count("library.refresh") === 1)
+        // the re-sync answered but the list read has not: still busy, no notice
+        verify(page(win).refreshing, "the spinner stopped before the reload finished")
+        verify(!findText(win.contentItem, "Library refreshed."))
+        nativeBridge.finishLibrary()
+        tryVerify(() => findText(win.contentItem, "Library refreshed."))
+        tryCompare(page(win), "refreshing", false)
+        win.close()
+    }
+
+    function test_refreshReportsFailedReload() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        nativeBridge.libraryError = "the daemon died"
+        findButton(win.contentItem, "Refresh").clicked()
+        tryVerify(() => findText(win.contentItem, "Refresh failed. the daemon died"))
+        tryCompare(page(win), "refreshing", false)
+        win.close()
+    }
+
+    function test_installSeededWhenOpenedMidJob() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        nativeBridge.daemonEvent("install.progress",
+            JSON.stringify({store: "epic", id: "g3", state: "downloading", percent: 40}))
+        win.navigate("now")
+        tryVerify(() => findText(win.contentItem, "Mochi Mansion"))
+        verify(findText(win.contentItem, "Installing"))
+        verify(findText(win.contentItem, "0 running · 1 installing"))
+        win.close()
+    }
+
+    function test_percentlessInstallSweeps() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        // the opening downloading phase reports no percent; the blade must sweep
+        nativeBridge.daemonEvent("install.progress",
+            JSON.stringify({store: "epic", id: "g3", state: "downloading", percent: null}))
+        tryVerify(() => findText(win.contentItem, "Installing"))
+        let bar = null
+        each(win.contentItem, item => { if (!bar && item.indeterminate !== undefined) bar = item })
+        verify(bar, "no progress blade in the Now hero")
+        verify(bar.indeterminate, "a percent-less install draws a frozen bar")
+        verify(bar.active, "the sweep never runs without active")
         win.close()
     }
 }

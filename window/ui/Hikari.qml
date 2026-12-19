@@ -22,6 +22,10 @@ QtObject {
     // The last daemon.status result, kept here so every page reads one copy.
     property var status: null
     property string version: ""
+    // The last app.update.check result, kept here so it survives navigation.
+    property var updateInfo: null
+    // The mods job in flight, for the sidebar's Mods notch while the page is closed.
+    property var modsJob: null
 
     signal event(string name, var data)
     signal notice(string text)
@@ -34,7 +38,9 @@ QtObject {
             return
         }
         const id = ++serial
-        pending.set(id, {done, failed, owner: method === "daemon.status" ? -1 : generation})
+        // frame-owned reads answer shared state, so they outlive the page
+        const frameOwned = method === "daemon.status" || method === "app.update.check"
+        pending.set(id, {done, failed, owner: frameOwned ? -1 : generation})
         bridge.call(id, method, JSON.stringify(params === undefined ? {} : params), timeoutMs || 0)
     }
 
@@ -78,6 +84,8 @@ QtObject {
                 api.daemonError = value.error || ""
                 if (value.state === "live") api.refreshStatus()
             }
+            if (name === "mods.progress") api.modsJob = value
+            else if (name === "mods.done") api.modsJob = null
             api.event(name, value)
         }
         function onAppearanceChanged() { Lithic.reload() }
