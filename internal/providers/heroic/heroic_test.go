@@ -265,3 +265,16 @@ func TestDefaultSettingsFromGamesConfig(t *testing.T) {
 		t.Error("steam game should have no heroic settings")
 	}
 }
+
+func TestFoundReportsHeroicOnThisPC(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "absent")
+	if New(root).Found() {
+		t.Error("Found = true with no Heroic config, want false")
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !New(root).Found() {
+		t.Error("Found = false with a Heroic config present, want true")
+	}
+}

@@ -23,6 +23,17 @@ func NewWithRoots(roots ...string) *Provider { return &Provider{roots: roots} }
 
 func (p *Provider) Store() string { return library.StoreSteam }
 
+// Found reports whether any Steam root is on this PC. The import has no
+// login to check, so daemon.status uses this to say found or not found.
+func (p *Provider) Found() bool {
+	for _, root := range p.steamRoots() {
+		if st, err := os.Stat(root); err == nil && st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Provider) steamRoots() []string {
 	if p.roots != nil {
 		return p.roots

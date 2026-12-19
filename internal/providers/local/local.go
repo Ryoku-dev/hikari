@@ -41,6 +41,10 @@ func New(registryPath string) *Provider { return &Provider{path: registryPath} }
 
 func (p *Provider) Store() string { return library.StoreLocal }
 
+// Found is always true: the local registry is Hikari's own, not another
+// launcher's tree, so it is here whenever the daemon is.
+func (p *Provider) Found() bool { return true }
+
 func (p *Provider) List(ctx context.Context) ([]library.Game, error) {
 	p.mu.Lock()
 	entries, err := p.loadLocked()
