@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // The frame's routes, sidebar, drawer and bridge plumbing, on a local fake
 // bridge. No test contacts the daemon or changes a real setting.
@@ -49,6 +50,13 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.copied = ""
         nativeBridge.slowId = -1

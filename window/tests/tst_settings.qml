@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // Settings on a local fake bridge: the daemon reading, engines, the update
 // check, Wine builds and their confirm, the artwork key and the log report.
@@ -87,6 +88,13 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.copied = ""
         nativeBridge.failUpdate = false

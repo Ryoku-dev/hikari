@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // The title page on a local fake bridge: loading, the hero actions, install
 // progress, settings writes and rollback, the logs tab and the crash note.
@@ -114,6 +115,13 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.copied = ""
         holdGame = false
@@ -254,6 +262,19 @@ TestCase {
         nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "Test Game", state: "done", percent: 100}))
         tryVerify(() => page.game.installed)
         tryCompare(findChild(win.contentItem, "heroPrimary"), "text", "Play")
+        win.close()
+    }
+
+    function test_installProgressSeededWhenOpenedMidJob() {
+        fixture.installed = false
+        const win = createTemporaryObject(app, testCase)
+        // the job runs while the title page is closed, on Now
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "Test Game", state: "downloading", percent: 42, bytes: "500MB"}))
+        const page = openGame(win)
+        tryVerify(() => page.installProgress && page.installProgress.percent === 42)
+        compare(page.stateWord, "Installing")
+        compare(findChild(win.contentItem, "heroPrimary").text, "Cancel install")
+        fixture.installed = true
         win.close()
     }
 

@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // The Now page on a local fake bridge: the featured title, the quick shelf,
 // the breakdown, loading, empty and error states, play and stop, refresh,
@@ -87,6 +88,13 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.games = [
             {store: "epic", id: "g1", title: "Sushi Racer Ultra", installed: true,
@@ -365,6 +373,18 @@ TestCase {
         const add = findButton(win.contentItem, "Add local game")
         add.clicked()
         compare(win.routeKey, "add-game")
+        win.close()
+    }
+
+    function test_installSeededWhenOpenedMidJob() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        nativeBridge.daemonEvent("install.progress",
+            JSON.stringify({store: "epic", id: "g3", state: "downloading", percent: 40}))
+        win.navigate("now")
+        tryVerify(() => findText(win.contentItem, "Mochi Mansion"))
+        verify(findText(win.contentItem, "Installing"))
+        verify(findText(win.contentItem, "0 running · 1 installing"))
         win.close()
     }
 }

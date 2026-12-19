@@ -70,6 +70,12 @@ QtObject {
             refreshing = false
             error = message
         })
+        loadRunning()
+    }
+
+    // Sessions that started before the window opened are running too; the
+    // events alone would only show what starts while it is open.
+    function loadRunning() {
         Hikari.call("game.running", {}, result => {
             const map = {}
             for (const g of (result.games || [])) map[key(g.store, g.id)] = g
@@ -93,6 +99,13 @@ QtObject {
         const next = Object.assign({}, installs)
         if (value.state === "done") delete next[k]
         else next[k] = value
+        installs = next
+    }
+
+    // Dismiss on a finished row, the web store's clearProgress.
+    function clearInstall(key) {
+        const next = Object.assign({}, installs)
+        delete next[key]
         installs = next
     }
 

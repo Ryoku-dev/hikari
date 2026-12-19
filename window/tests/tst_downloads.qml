@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import Lithic
 import "../ui" as Frame
+import "../ui/pages/library" as Lib
 
 // Activity on a local fake bridge: the empty state, progress rows updated in
 // place at high event rates, cancel and dismiss, running sessions and stop.
@@ -52,6 +53,13 @@ TestCase {
         Frame.Hikari.daemonError = ""
         Frame.Hikari.status = null
         Frame.Hikari.version = ""
+        Lib.LibraryData.games = []
+        Lib.LibraryData.installs = {}
+        Lib.LibraryData.running = {}
+        Lib.LibraryData.loaded = false
+        Lib.LibraryData.loading = false
+        Lib.LibraryData.refreshing = false
+        Lib.LibraryData.error = ""
         nativeBridge.calls = []
         nativeBridge.copied = ""
         nativeBridge.failStop = false
@@ -195,6 +203,28 @@ TestCase {
         findButton(row, "Stop").clicked()
         tryVerify(() => findText(win.contentItem, "Action failed"))
         verify(findText(win.contentItem, "no such session"))
+        win.close()
+    }
+
+    function test_seedsJobsThatRanWhileClosed() {
+        nativeBridge.runningSeed = [{store: "epic", id: "g1", state: "playing", pid: 7}]
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        progress("epic", "g1", "downloading", 30)
+        progress("gog", "g2", "failed", 80)
+        nativeBridge.daemonEvent("game.state", JSON.stringify({store: "epic", id: "g1", state: "playing", pid: 7}))
+        win.navigate("downloads")
+        const row = findChild(win.contentItem, "install-epic/g1")
+        verify(row, "the in-flight install is missing after reopening Activity")
+        tryVerify(() => findText(row, "Sushi Racer Ultra"))
+        const failed = findChild(win.contentItem, "install-gog/g2")
+        verify(failed, "the job that failed while the page was closed left no trace")
+        compare(failed.tone, "failed")
+        verify(findChild(win.contentItem, "run-epic/g1"), "the open session is missing")
+        // Dismiss clears the shared copy, so every page agrees
+        findButton(failed, "Dismiss").clicked()
+        tryVerify(() => !findChild(win.contentItem, "install-gog/g2"))
+        verify(!Lib.LibraryData.installs["gog/g2"], "Dismiss left the failed job in the shared store")
         win.close()
     }
 }

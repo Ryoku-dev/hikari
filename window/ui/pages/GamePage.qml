@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Lithic
 import ".."
 import "game"
+import "library"
 
 // The title page, ported from the web GameDetail page. The
 // route is game/<store>/<id>; hikari.subpage carries "store/id" with the id
@@ -24,7 +25,8 @@ PageView {
     property var opti: null
     property var log: null
     property bool crashed: false
-    property var installProgress: null
+    // the shared copy, so a job that ran while this page was closed shows
+    readonly property var installProgress: LibraryData.installFor({store: page.store, id: page.gameId})
     property var runState: null
     property var wineList: []
     property string pickedOptionName: ""
@@ -271,14 +273,8 @@ PageView {
         target: Hikari
         function onEvent(name, data) {
             const mine = data?.store === page.store && data?.id === page.gameId
-            if (name === "install.progress" && mine) {
-                if (data.state === "done") {
-                    installProgress = null
-                    reloadGame()
-                } else {
-                    installProgress = data
-                }
-            }
+            // LibraryData keeps the progress; a finished job re-reads the title
+            if (name === "install.progress" && mine && data.state === "done") reloadGame()
             if (name === "game.state" && mine) {
                 if (data.state === "stopped" || data.state === "stopping") {
                     runState = null
