@@ -18,14 +18,16 @@ import (
 )
 
 type Importer struct {
-	root string
+	roots []string
 
 	mu    sync.Mutex
 	cache map[string]library.Game
 }
 
-func New(root string) *Importer {
-	return &Importer{root: root, cache: map[string]library.Game{}}
+// New reads one or more Heroic config roots, native first and Flatpak after.
+// Games are merged by key so a title present in both roots appears once.
+func New(roots ...string) *Importer {
+	return &Importer{roots: roots, cache: map[string]library.Game{}}
 }
 
 func (i *Importer) Store() string { return library.StoreHeroic }
@@ -48,6 +50,7 @@ type HeroicGameInfo struct {
 	ArtSquare     string `json:"art_square"`
 	ArtLogo       string `json:"art_logo"`
 	ArtIcon       string `json:"art_icon"`
+	FolderName    string `json:"folder_name"`
 	CloudSave     bool   `json:"cloud_save_enabled"`
 	CanRunOffline bool   `json:"canRunOffline"`
 	Namespace     string `json:"namespace"`
@@ -68,13 +71,29 @@ func (i *Importer) List(ctx context.Context) ([]library.Game, error) {
 	// their keys so the install merge does not resurrect them as phantom
 	// standalone games titled with a raw app id.
 	dlc := map[string]bool{}
+	for _, root := range i.roots {
+		i.listRoot(root, games, dlc)
+	}
 
+	out := make([]library.Game, 0, len(games))
+	for _, g := range games {
+		out = append(out, g)
+	}
+	i.mu.Lock()
+	i.cache = games
+	i.mu.Unlock()
+	return out, nil
+}
+
+// listRoot reads one Heroic config root. A broken or missing file in this root
+// is skipped so it cannot hide the games in another root.
+func (i *Importer) listRoot(root string, games map[string]library.Game, dlc map[string]bool) {
 	for cacheFile, runner := range map[string]string{
 		"legendary_library.json": "legendary",
 		"gog_library.json":       "gog",
 		"nile_library.json":      "nile",
 	} {
-		entries, err := readHeroicGameInfos(filepath.Join(i.root, "store_cache", cacheFile), cacheListKey(runner))
+		entries, err := readHeroicGameInfos(filepath.Join(root, "store_cache", cacheFile), cacheListKey(runner))
 		if err != nil {
 			slog.Warn("heroic: skipping unreadable library cache", "file", cacheFile, "err", err)
 			continue
@@ -91,18 +110,10 @@ func (i *Importer) List(ctx context.Context) ([]library.Game, error) {
 		}
 	}
 
-	i.mergeLegendaryInstalled(games, dlc)
-	i.mergeGOGInstalled(games, dlc)
-	i.mergeNileInstalled(games, dlc)
-
-	out := make([]library.Game, 0, len(games))
-	for _, g := range games {
-		out = append(out, g)
-	}
-	i.mu.Lock()
-	i.cache = games
-	i.mu.Unlock()
-	return out, nil
+	i.mergeLegendaryInstalled(root, games, dlc)
+	i.mergeGOGInstalled(root, games, dlc)
+	i.mergeNileInstalled(root, games, dlc)
+	i.mergeSideload(root, games)
 }
 
 func (i *Importer) convert(e HeroicGameInfo, runner string) (library.Game, bool) {
@@ -224,8 +235,8 @@ func (s *heroicSize) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (i *Importer) mergeLegendaryInstalled(games map[string]library.Game, dlc map[string]bool) {
-	b, err := os.ReadFile(filepath.Join(i.root, "legendaryConfig", "legendary", "installed.json"))
+func (i *Importer) mergeLegendaryInstalled(root string, games map[string]library.Game, dlc map[string]bool) {
+	b, err := os.ReadFile(filepath.Join(root, "legendaryConfig", "legendary", "installed.json"))
 	if err != nil {
 		return
 	}
@@ -262,8 +273,8 @@ func (i *Importer) mergeLegendaryInstalled(games map[string]library.Game, dlc ma
 	}
 }
 
-func (i *Importer) mergeGOGInstalled(games map[string]library.Game, dlc map[string]bool) {
-	b, err := os.ReadFile(filepath.Join(i.root, "gog_store", "installed.json"))
+func (i *Importer) mergeGOGInstalled(root string, games map[string]library.Game, dlc map[string]bool) {
+	b, err := os.ReadFile(filepath.Join(root, "gog_store", "installed.json"))
 	if err != nil {
 		return
 	}
@@ -305,8 +316,8 @@ func (i *Importer) mergeGOGInstalled(games map[string]library.Game, dlc map[stri
 	}
 }
 
-func (i *Importer) mergeNileInstalled(games map[string]library.Game, dlc map[string]bool) {
-	b, err := os.ReadFile(filepath.Join(i.root, "nile_config", "nile", "installed.json"))
+func (i *Importer) mergeNileInstalled(root string, games map[string]library.Game, dlc map[string]bool) {
+	b, err := os.ReadFile(filepath.Join(root, "nile_config", "nile", "installed.json"))
 	if err != nil {
 		return
 	}
@@ -345,11 +356,20 @@ func (i *Importer) mergeNileInstalled(games map[string]library.Game, dlc map[str
 
 func (i *Importer) DefaultSettings(g library.Game) (config.GameSettings, bool) {
 	switch g.Store {
-	case library.StoreEpic, library.StoreGOG, library.StoreAmazon:
+	case library.StoreEpic, library.StoreGOG, library.StoreAmazon, library.StoreLocal:
 	default:
 		return config.GameSettings{}, false
 	}
-	path := filepath.Join(i.root, "GamesConfig", g.ID+".json")
+	for _, root := range i.roots {
+		if s, found := defaultSettingsInRoot(root, g); found {
+			return s, true
+		}
+	}
+	return config.GameSettings{}, false
+}
+
+func defaultSettingsInRoot(root string, g library.Game) (config.GameSettings, bool) {
+	path := filepath.Join(root, "GamesConfig", g.ID+".json")
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return config.GameSettings{}, false
@@ -444,4 +464,56 @@ func (h heroicGameSettings) toGameSettings() config.GameSettings {
 	return s
 }
 
-func (i *Importer) Root() string { return i.root }
+func (i *Importer) Root() string {
+	if len(i.roots) > 0 {
+		return i.roots[0]
+	}
+	return ""
+}
+
+// mergeSideload imports Heroic's manually added games. They have no store, so
+// they become local games launched with the exe and Wine prefix Heroic records
+// for them in GamesConfig.
+func (i *Importer) mergeSideload(root string, games map[string]library.Game) {
+	b, err := os.ReadFile(filepath.Join(root, "sideload_apps", "library.json"))
+	if err != nil {
+		return
+	}
+	var wrapper struct {
+		Games []HeroicGameInfo `json:"games"`
+	}
+	if json.Unmarshal(b, &wrapper) != nil {
+		return
+	}
+	for _, e := range wrapper.Games {
+		if e.AppName == "" || e.IsDLCCheck() {
+			continue
+		}
+		title := e.Title
+		if title == "" {
+			title = e.AppName
+		}
+		installPath := e.Install.InstallPath
+		if installPath == "" {
+			installPath = e.FolderName
+		}
+		platform := e.Install.Platform
+		if platform == "" {
+			platform = "Windows"
+		}
+		g := library.Game{
+			Store:         library.StoreLocal,
+			ID:            e.AppName,
+			Title:         title,
+			Installed:     e.IsInstalled,
+			InstallPath:   installPath,
+			Platform:      platform,
+			Executable:    e.Install.Executable,
+			Runner:        library.RunnerLocal,
+			Source:        library.SourceHeroicImport,
+			CanRunOffline: e.CanRunOffline,
+		}
+		g.Artwork = library.Artwork{Cover: e.ArtCover, Square: e.ArtSquare}
+		games[g.Key()] = g
+	}
+}

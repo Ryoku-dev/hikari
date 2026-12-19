@@ -1,0 +1,13 @@
+{
+	"sPZQ5kmzYj5KnZKdxE2bR1": {
+		"winePrefix": "/home/tester/Games/Heroic/Prefixes/Sideload Sampler",
+		"wineVersion": {
+			"bin": "/home/tester/.local/share/Steam/compatibilitytools.d/GE-Proton/proton",
+			"name": "Proton - GE-Proton",
+			"type": "proton"
+		},
+		"autoInstallDxvk": true
+	},
+	"version": "v0",
+	"explicit": true
+}

@@ -1,0 +1,18 @@
+{
+	"games": [
+		{
+			"runner": "sideload",
+			"app_name": "sPZQ5kmzYj5KnZKdxE2bR1",
+			"title": "Sideload Sampler",
+			"install": {
+				"executable": "Sampler/Bin/Sampler.exe",
+				"platform": "Windows"
+			},
+			"folder_name": "/home/tester/Games/Sideload/Sampler",
+			"art_cover": "https://cdn.example.test/sideload-cover.jpg",
+			"art_square": "https://cdn.example.test/sideload-square.jpg",
+			"is_installed": true,
+			"canRunOffline": true
+		}
+	]
+}

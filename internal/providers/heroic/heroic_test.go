@@ -265,3 +265,78 @@ func TestDefaultSettingsFromGamesConfig(t *testing.T) {
 		t.Error("steam game should have no heroic settings")
 	}
 }
+
+// Sideloaded games have no store; they import as local games with the exe and
+// the Wine prefix Heroic records for them.
+func TestSideloadImportedAsLocal(t *testing.T) {
+	imp := New("testdata/heroic-sideload")
+	games, err := imp.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := game(t, games, library.StoreLocal, "sPZQ5kmzYj5KnZKdxE2bR1")
+	if !g.Installed || g.Title != "Sideload Sampler" || g.Runner != library.RunnerLocal {
+		t.Fatalf("bad sideload game: %+v", g)
+	}
+	if g.Executable != "Sampler/Bin/Sampler.exe" || g.InstallPath != "/home/tester/Games/Sideload/Sampler" {
+		t.Fatalf("bad sideload install info: %+v", g)
+	}
+	if g.Source != library.SourceHeroicImport {
+		t.Fatalf("sideload source: %q", g.Source)
+	}
+	s, found := imp.DefaultSettings(g)
+	if !found || s.WinePrefix != "/home/tester/Games/Heroic/Prefixes/Sideload Sampler" {
+		t.Fatalf("sideload prefix lost: %+v %v", s, found)
+	}
+}
+
+// The same title in the native and the Flatpak root appears once, and a game
+// only in the second root is still imported.
+func TestMultipleRootsMergeAndDedupe(t *testing.T) {
+	writeCache := func(root, app, title string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, "store_cache"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cache := `[{"app_name":"` + app + `","runner":"legendary","title":"` + title + `","is_installed":true,"install":{"install_path":"/games/` + app + `","platform":"Windows"}}]`
+		if err := os.WriteFile(filepath.Join(root, "store_cache", "legendary_library.json"), []byte(cache), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	native := t.TempDir()
+	flatpak := t.TempDir()
+	writeCache(native, "sharedapp", "Shared Game")
+	writeCache(flatpak, "sharedapp", "Shared Game")
+	writeCache(flatpak, "flatpakonly", "Flatpak Only")
+
+	games, err := New(native, flatpak).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 2 {
+		t.Fatalf("want 2 games (shared once + flatpak-only), got %+v", games)
+	}
+	game(t, games, library.StoreEpic, "sharedapp")
+	game(t, games, library.StoreEpic, "flatpakonly")
+}
+
+// A corrupt sideload file is skipped without hiding the store caches.
+func TestCorruptSideloadIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sideload_apps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sideload_apps", "library.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	games, err := New(root).List(context.Background())
+	if err != nil {
+		t.Fatalf("corrupt sideload must not be fatal: %v", err)
+	}
+	if len(games) != 5 {
+		t.Fatalf("store caches lost after corrupt sideload: %d games", len(games))
+	}
+}
