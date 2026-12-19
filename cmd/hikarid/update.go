@@ -76,6 +76,11 @@ func (d *daemon) appImageUpdate(ctx context.Context) (*update.Install, update.In
 
 func (d *daemon) registerUpdate(srv *api.Server) {
 	srv.Register("app.update.check", func(c context.Context, params json.RawMessage) (any, error) {
+		if len(d.demo) > 0 {
+			// Demo builds stay offline; offer a fake newer release so the
+			// update row and its Apply action can be seen without GitHub.
+			return map[string]any{"available": true, "version": d.version + "-demo", "notes": "Demo release.", "current": d.version}, nil
+		}
 		info, err := d.updateInfo(c)
 		if err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)

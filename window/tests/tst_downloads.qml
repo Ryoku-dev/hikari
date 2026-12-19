@@ -1,0 +1,200 @@
+import QtQuick
+import QtTest
+import Lithic
+import "../ui" as Frame
+
+// Activity on a local fake bridge: the empty state, progress rows updated in
+// place at high event rates, cancel and dismiss, running sessions and stop.
+TestCase {
+    id: testCase
+    name: "DownloadsPage"
+    when: windowShown
+    property string initialPage: "downloads"
+    property string initialLink: ""
+
+    QtObject {
+        id: nativeBridge
+        readonly property bool showGloss: true
+        property var calls: []
+        property string copied: ""
+        property bool failStop: false
+        property var runningSeed: []
+        signal response(int id, string data, string problem)
+        signal daemonEvent(string name, string data)
+        signal appearanceChanged()
+        function call(id, method, params) {
+            calls = calls.concat([[method, params]])
+            if (method === "library.list") {
+                response(id, JSON.stringify({games: [
+                    {store: "epic", id: "g1", title: "Sushi Racer Ultra"},
+                    {store: "gog", id: "g2", title: "Wasabi Wars II"}]}), "")
+                return
+            }
+            if (method === "game.running") { response(id, JSON.stringify({games: runningSeed}), ""); return }
+            if (method === "game.stop") {
+                if (failStop) response(id, "", "no such session")
+                else response(id, JSON.stringify({state: "stopped"}), "")
+                return
+            }
+            response(id, "{}", "")
+        }
+        function copy(text) { copied = text }
+        function localPath(url) { return String(url).replace("file://", "") }
+    }
+    Component { id: app; Frame.Main { width: 1100; height: 760 } }
+
+    function init() {
+        Frame.Hikari.bridge = nativeBridge
+        Frame.Hikari.pending.clear()
+        Frame.Hikari.serial = 0
+        Frame.Hikari.generation = 0
+        Frame.Hikari.daemonState = "offline"
+        Frame.Hikari.daemonError = ""
+        Frame.Hikari.status = null
+        Frame.Hikari.version = ""
+        nativeBridge.calls = []
+        nativeBridge.copied = ""
+        nativeBridge.failStop = false
+        nativeBridge.runningSeed = []
+    }
+    function each(item, visit) {
+        visit(item)
+        for (const child of item.children || []) each(child, visit)
+    }
+    function findText(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text) found = item })
+        return found
+    }
+    function findTextWith(root, part) {
+        let found = null
+        each(root, item => { if (!found && typeof item.text === "string" && item.text.indexOf(part) >= 0) found = item })
+        return found
+    }
+    function shown(item) {
+        for (let it = item; it; it = it.parent) if (it.visible === false) return false
+        return true
+    }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => {
+            if (!found && item.text === text && typeof item.clicked === "function" && shown(item)) found = item
+        })
+        return found
+    }
+    function called(method) {
+        return nativeBridge.calls.filter(c => c[0] === method)
+    }
+    function progress(store, id, state, percent) {
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({
+            store, id, state, percent, bytes: "128MB", eta: "00:01:00", down_speed: 4.2}))
+    }
+
+    function test_emptyStateOpensLibrary() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Nothing running or downloading"))
+        verify(findText(win.contentItem, "0 transfers · 0 running"))
+        findButton(win.contentItem, "Open Library").clicked()
+        compare(win.routeKey, "library")
+        win.close()
+    }
+
+    function test_progressRowUpdatesInPlace() {
+        const win = createTemporaryObject(app, testCase)
+        progress("epic", "g1", "downloading", 10)
+        const row = findChild(win.contentItem, "install-epic/g1")
+        verify(row)
+        tryVerify(() => findText(row, "Sushi Racer Ultra"))
+        verify(findTextWith(row, "10.0%"))
+        verify(findTextWith(row, "4.2 MiB/s"))
+        verify(findTextWith(row, "ETA 00:01:00"))
+        progress("epic", "g1", "downloading", 55)
+        // The same delegate must survive the update: no list rebuild.
+        compare(findChild(win.contentItem, "install-epic/g1"), row)
+        tryVerify(() => findTextWith(row, "55.0%"))
+        win.close()
+    }
+
+    function test_highRateKeepsDelegates() {
+        const win = createTemporaryObject(app, testCase)
+        progress("epic", "g1", "downloading", 1)
+        progress("gog", "g2", "downloading", 2)
+        const row1 = findChild(win.contentItem, "install-epic/g1")
+        const row2 = findChild(win.contentItem, "install-gog/g2")
+        verify(row1)
+        verify(row2)
+        for (let i = 0; i < 200; ++i) progress("epic", "g1", "downloading", i % 100)
+        compare(findChild(win.contentItem, "install-epic/g1"), row1)
+        compare(findChild(win.contentItem, "install-gog/g2"), row2)
+        tryVerify(() => findTextWith(row1, "99.0%"))
+        verify(findTextWith(row2, "2.0%"))
+        win.close()
+    }
+
+    function test_doneRemovesRow() {
+        const win = createTemporaryObject(app, testCase)
+        progress("epic", "g1", "downloading", 90)
+        verify(findChild(win.contentItem, "install-epic/g1"))
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "g1", state: "done", percent: 100}))
+        tryVerify(() => !findChild(win.contentItem, "install-epic/g1"))
+        tryVerify(() => findText(win.contentItem, "Nothing running or downloading"))
+        win.close()
+    }
+
+    function test_cancelCallsRpc() {
+        const win = createTemporaryObject(app, testCase)
+        progress("epic", "g1", "downloading", 40)
+        const row = findChild(win.contentItem, "install-epic/g1")
+        findButton(row, "Cancel").clicked()
+        tryVerify(() => called("game.install.cancel").length === 1)
+        const p = JSON.parse(called("game.install.cancel")[0][1])
+        compare(p.store, "epic")
+        compare(p.id, "g1")
+        win.close()
+    }
+
+    function test_failedRowDismisses() {
+        const win = createTemporaryObject(app, testCase)
+        progress("epic", "g1", "failed", 40)
+        const row = findChild(win.contentItem, "install-epic/g1")
+        verify(row)
+        compare(row.tone, "failed")
+        findButton(row, "Dismiss").clicked()
+        tryVerify(() => !findChild(win.contentItem, "install-epic/g1"))
+        compare(called("game.install.cancel").length, 0)
+        win.close()
+    }
+
+    function test_runningSessionStopAndOpen() {
+        nativeBridge.runningSeed = [{store: "epic", id: "g1", state: "playing", pid: 4242}]
+        const win = createTemporaryObject(app, testCase)
+        const row = findChild(win.contentItem, "run-epic/g1")
+        verify(row)
+        tryVerify(() => findText(row, "Sushi Racer Ultra"))
+        verify(findTextWith(row, "PID 4242"))
+        verify(findTextWith(row, "Running"))
+        row.clicked()
+        compare(win.routeKey, "game")
+        compare(win.subpage, "epic/g1")
+        win.navigate("downloads")
+        const again = findChild(win.contentItem, "run-epic/g1")
+        findButton(again, "Stop").clicked()
+        tryVerify(() => called("game.stop").length === 1)
+        nativeBridge.daemonEvent("game.state", JSON.stringify({store: "epic", id: "g1", state: "stopped"}))
+        tryVerify(() => !findChild(win.contentItem, "run-epic/g1"))
+        win.close()
+    }
+
+    function test_launchingStateAndStopFailure() {
+        const win = createTemporaryObject(app, testCase)
+        nativeBridge.daemonEvent("game.state", JSON.stringify({store: "epic", id: "g1", state: "launching"}))
+        const row = findChild(win.contentItem, "run-epic/g1")
+        verify(row)
+        tryVerify(() => findTextWith(row, "Starting"))
+        nativeBridge.failStop = true
+        findButton(row, "Stop").clicked()
+        tryVerify(() => findText(win.contentItem, "Action failed"))
+        verify(findText(win.contentItem, "no such session"))
+        win.close()
+    }
+}
