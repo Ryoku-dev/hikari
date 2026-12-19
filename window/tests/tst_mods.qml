@@ -37,7 +37,7 @@ TestCase {
             {id: "skyrim_se", name: "Skyrim Special Edition", configured: true, path: "/games/Skyrim",
              profiles: ["default", "vanilla-plus"], nexus_domain: "skyrimspecialedition", deploy_active: false},
             {id: "cyberpunk_2077", name: "Cyberpunk 2077", configured: true, path: "/games/Cyberpunk",
-             profiles: ["default"], nexus_domain: "cyberpunk2077", deploy_active: true, deployed_profile: "default"},
+             profiles: ["default", "modded"], nexus_domain: "cyberpunk2077", deploy_active: true, deployed_profile: "default"},
             {id: "baldurs_gate_3", name: "Baldur's Gate 3", configured: false, profiles: [],
              nexus_domain: "baldursgate3", store: "steam", deploy_active: false}
         ]
@@ -604,6 +604,24 @@ TestCase {
         tryVerify(() => {
             const p = lastParams("mods.installed")
             return p && p.profile === "vanilla-plus"
+        }, 5000)
+        win.close()
+    }
+
+    function test_profilePickerFollowsGameSwitch() {
+        const win = openMods()
+        waitGames(win)
+        const picker = findChild(win.contentItem, "profilePicker")
+        tryVerify(() => picker.visible, 5000)
+        // a real selection writes currentIndex inside the picker
+        picker.currentIndex = 1
+        picker.activated(1)
+        tryVerify(() => lastParams("mods.installed").profile === "vanilla-plus", 5000)
+        findButton(win.contentItem, "Cyberpunk 2077").clicked()
+        // the picker must show game B's real profile, not game A's index
+        tryVerify(() => {
+            const p = findChild(win.contentItem, "profilePicker")
+            return p && p.currentIndex === 0 && p.value === "default"
         }, 5000)
         win.close()
     }

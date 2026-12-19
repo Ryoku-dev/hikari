@@ -29,6 +29,14 @@ ColumnLayout {
     readonly property var problems: (health ?? []).filter(f => f.severity !== "info")
     readonly property var target: ({game: game ? game.id : "", profile: profile})
 
+    // The picker writes currentIndex itself on selection, breaking the
+    // binding below; follow the real profile again whenever it moves.
+    function syncPicker() {
+        profilePicker.currentIndex = game ? game.profiles.indexOf(tab.currentProfile) : -1
+    }
+    onCurrentProfileChanged: syncPicker()
+    onGameChanged: syncPicker()
+
     Layout.fillWidth: true
     Layout.minimumWidth: 0
     spacing: LithicTokens.space.s4
@@ -103,6 +111,7 @@ ColumnLayout {
         spacing: LithicTokens.space.s2
 
         Picker {
+            id: profilePicker
             objectName: "profilePicker"
             visible: !!game && game.profiles.length > 1
             options: game ? game.profiles : []
