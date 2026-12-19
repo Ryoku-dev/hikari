@@ -210,6 +210,20 @@ TestCase {
         win.close()
     }
 
+    function test_reconnectReloadsSessions() {
+        nativeBridge.hold["auth.status"] = true
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => called("auth.status").length === 1)
+        verify(findText(win.contentItem, "Not signed in"))
+        nativeBridge.finish("auth.status", "the daemon is still starting")
+        nativeBridge.hold = {}
+        const before = called("auth.status").length
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        tryVerify(() => called("auth.status").length > before)
+        tryVerify(() => findText(win.contentItem, "tester"))
+        win.close()
+    }
+
     function test_slowLoginWaitsWithoutBlocking() {
         nativeBridge.hold["auth.login.auto"] = true
         const win = createTemporaryObject(app, testCase)
