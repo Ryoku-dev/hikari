@@ -212,3 +212,42 @@ func TestDemoAuth(t *testing.T) {
 		t.Fatal("logout did not clear gog")
 	}
 }
+
+// Demo mode has no network, so cover search offers the seeded demo covers.
+// The add game flow needs this to be exercisable offline.
+func TestDemoArtworkSearch(t *testing.T) {
+	_, client := startDemoDaemon(t)
+	var res struct {
+		Candidates []struct {
+			Name   string `json:"name"`
+			Covers []struct {
+				URL string `json:"url"`
+			} `json:"covers"`
+		} `json:"candidates"`
+	}
+	if err := client.Call("artwork.search", map[string]any{"title": "Sushi Racer"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Candidates) == 0 {
+		t.Fatal("want a demo cover candidate for Sushi Racer")
+	}
+	found := false
+	for _, c := range res.Candidates {
+		if c.Name == "Sushi Racer Ultra" && len(c.Covers) > 0 && c.Covers[0].URL != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want Sushi Racer Ultra with a usable cover, got %+v", res.Candidates)
+	}
+
+	var none struct {
+		Candidates []any `json:"candidates"`
+	}
+	if err := client.Call("artwork.search", map[string]any{"title": "zzz-no-such-title"}, &none); err != nil {
+		t.Fatal(err)
+	}
+	if len(none.Candidates) != 0 {
+		t.Fatalf("want no candidates for an unmatched title, got %d", len(none.Candidates))
+	}
+}

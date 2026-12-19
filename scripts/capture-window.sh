@@ -5,6 +5,9 @@
 #
 #   scripts/capture-window.sh /dev/shm/hikari-shots/foundation about now
 #
+# An entry may be page:state (library:list, library:empty, library:error,
+# add-game:covers) to reach a capture-gated state of that page.
+#
 # Everything runs in a temp home under TMPDIR; nothing touches the real
 # library, config or desktop. The daemon is killed by its exact PID.
 set -euo pipefail
@@ -44,22 +47,29 @@ done
 if ! [ -S "$work/runtime/hikari.sock" ]; then cat "$work/daemon.log"; exit 1; fi
 
 mkdir -p "$out"
-for page in "${pages[@]}"; do
+for entry in "${pages[@]}"; do
+	# an entry may be page:state to reach a capture-gated state (list, covers)
+	page="${entry%%:*}"
+	state=""
+	[ "$entry" != "$page" ] && state="${entry#*:}"
+	name="$page"
+	[ -n "$state" ] && name="$page-$state"
 	for mode in dark light; do
 		for design in lithic material adwaita fluent; do
-			png="$out/$page-$mode-$design.png"
+			png="$out/$name-$mode-$design.png"
 			log="$work/window.log"
 			timeout 30s env -i PATH="$PATH" HOME="$work/home" \
 				XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
 				XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
 				QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
 				LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
+				HIKARI_CAPTURE_STATE="$state" \
 				"$bin" --page "$page" >"$log" 2>&1 || { cat "$log"; exit 1; }
 			if grep -Eq "qrc:/|QQmlApplicationEngine failed|ReferenceError|TypeError" "$log"; then
 				cat "$log"
 				exit 1
 			fi
-			if ! [ -s "$png" ]; then echo "no picture for $page $mode $design"; cat "$log"; exit 1; fi
+			if ! [ -s "$png" ]; then echo "no picture for $name $mode $design"; cat "$log"; exit 1; fi
 			echo "captured $png"
 		done
 	done
