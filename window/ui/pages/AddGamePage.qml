@@ -24,6 +24,8 @@ PageView {
     property bool adding: false
     property bool addedNeedsRefresh: false
     property int searchReq: 0
+    // close in place: return to the page the reader came from, as the web dialog does
+    readonly property string backRoute: hikari.subpage === "store" ? "store" : "library"
 
     function refresh() {}
 
@@ -107,7 +109,7 @@ PageView {
             adding = false
             addedNeedsRefresh = false
             Hikari.notice("Added " + cleanTitle + " to the library.")
-            hikari.navigate("library")
+            hikari.navigate(page.backRoute)
         }, message => {
             adding = false
             addedNeedsRefresh = true
@@ -306,7 +308,7 @@ PageView {
             typeRole: "caption"
             wrapMode: Text.Wrap
         }
-        Plaque { objectName: "addCancel"; kind: "quiet"; text: "Cancel"; onClicked: hikari.navigate("library") }
+        Plaque { objectName: "addCancel"; kind: "quiet"; text: "Cancel"; onClicked: hikari.navigate(page.backRoute) }
         Plaque {
             objectName: "addSubmit"
             kind: "gold"

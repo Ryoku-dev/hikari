@@ -95,6 +95,11 @@ TestCase {
         return found
     }
     function page(root) { return findChild(root.contentItem, "addGame") }
+    function findButton(root, text) {
+        let found = null
+        each(root, item => { if (!found && item.text === text && typeof item.clicked === "function") found = item })
+        return found
+    }
 
     function test_validationRequiresTitleAndPath() {
         const win = createTemporaryObject(app, testCase)
@@ -268,6 +273,27 @@ TestCase {
         win.navigate("add-game")
         findChild(win.contentItem, "addCancel").clicked()
         compare(win.routeKey, "library")
+        win.close()
+    }
+
+    function test_storeOriginReturnsToStore() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        findButton(win.contentItem, "Add game").clicked()
+        compare(win.routeKey, "add-game")
+        compare(win.subpage, "store")
+        findChild(win.contentItem, "addCancel").clicked()
+        compare(win.routeKey, "store")
+        win.close()
+    }
+
+    function test_addFromStoreReturnsToStore() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game/store")
+        findChild(win.contentItem, "addTitle").text = "My Game"
+        findChild(win.contentItem, "addExe").edited("/home/me/games/mygame")
+        findChild(win.contentItem, "addSubmit").clicked()
+        tryCompare(win, "routeKey", "store")
         win.close()
     }
 }

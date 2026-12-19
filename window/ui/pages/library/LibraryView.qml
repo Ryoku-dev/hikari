@@ -163,7 +163,7 @@ Item {
                 kind: "line"
                 glyph: "add"
                 text: "Add game"
-                onClicked: hikari.navigate("add-game")
+                onClicked: hikari.navigate("add-game/" + view.mode)
             }
         }
 
