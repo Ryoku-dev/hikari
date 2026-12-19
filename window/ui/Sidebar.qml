@@ -276,6 +276,12 @@ Rectangle {
             onClicked: hikari.navigate("settings")
             onStepped: direction => sidebar.step(settingsRow, direction)
         }
+        // Settings is a foot row, not a folder leaf, so its outline hangs here.
+        NavOutline {
+            hub: hikari
+            tree: sidebar
+            shown: settingsRow.selected
+        }
         NavRow {
             id: aboutRow
             width: parent.width
