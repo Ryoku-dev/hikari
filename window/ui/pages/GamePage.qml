@@ -13,13 +13,12 @@ PageView {
     }
 
     PageHeader {
-        title: game.gameId || "Title"
         lead: "Launch options, prefix and runtime."
         stateLine: game.store ? "Store: " + game.store : ""
     }
     Empty {
-        glyph: "sports_esports"
         title: "Not built yet"
+        glyph: "sports_esports"
         body: "The native title page is not built yet. It will hold launch, prefix, runtime and mod actions for this game."
     }
 }

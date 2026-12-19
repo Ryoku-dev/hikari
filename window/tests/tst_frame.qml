@@ -1,0 +1,160 @@
+import QtQuick
+import QtTest
+import Lithic
+import "../ui" as Frame
+
+// The frame's routes, sidebar, drawer and bridge plumbing, on a local fake
+// bridge. No test contacts the daemon or changes a real setting.
+TestCase {
+    id: testCase
+    name: "FrameNavigation"
+    when: windowShown
+    property string initialPage: "now"
+    property string initialLink: ""
+
+    QtObject {
+        id: nativeBridge
+        readonly property bool showGloss: true
+        property var calls: []
+        property string copied: ""
+        property int slowId: -1
+        signal response(int id, string data, string problem)
+        signal daemonEvent(string name, string data)
+        signal appearanceChanged()
+        function call(id, method, params) {
+            calls = calls.concat([[method, params]])
+            if (method === "daemon.status") {
+                response(id, JSON.stringify({version: "0.9.4", commit: "", uptime_seconds: 12,
+                                             socket: "/run/hikari.sock", stores: []}), "")
+                return
+            }
+            if (method === "test.boom") { response(id, "", "boom happened"); return }
+            if (method === "test.slow") { slowId = id; return }
+            response(id, "{}", "")
+        }
+        function finishSlow() { response(slowId, "{}", "") }
+        function copy(text) { copied = text }
+        function localPath(url) { return String(url).replace("file://", "") }
+    }
+    Component { id: app; Frame.Main { width: 1100; height: 720 } }
+    Component { id: eventSpy; SignalSpy { target: Frame.Hikari; signalName: "event" } }
+    Component { id: noticeSpy; SignalSpy { target: Frame.Hikari; signalName: "notice" } }
+
+    function init() {
+        Frame.Hikari.bridge = nativeBridge
+        Frame.Hikari.pending.clear()
+        Frame.Hikari.serial = 0
+        Frame.Hikari.generation = 0
+        Frame.Hikari.daemonState = "offline"
+        Frame.Hikari.daemonError = ""
+        Frame.Hikari.status = null
+        Frame.Hikari.version = ""
+        nativeBridge.calls = []
+        nativeBridge.copied = ""
+        nativeBridge.slowId = -1
+    }
+
+    function test_routes() {
+        const win = createTemporaryObject(app, testCase)
+        verify(win)
+        compare(win.routeKey, "now")
+        const stage = findChild(win.contentItem, "stage")
+        verify(stage)
+        // the initial page must load even though it is the default route
+        tryCompare(stage, "status", Loader.Ready)
+        verify(String(stage.source).endsWith("NowPage.qml"))
+        for (const key of ["library", "store", "mods", "downloads", "accounts", "settings", "about"]) {
+            win.navigate(key)
+            compare(win.routeKey, key)
+            verify(String(stage.source).endsWith(key === "downloads" ? "DownloadsPage.qml"
+                : key.charAt(0).toUpperCase() + key.slice(1) + "Page.qml"))
+        }
+        win.navigate("game/epic/Test%20Game")
+        compare(win.routeKey, "game")
+        compare(win.subpage, "epic/Test%20Game")
+        compare(win.pageIndex, 1)
+        verify(String(stage.source).endsWith("GamePage.qml"))
+        win.navigate("add-game")
+        compare(win.routeKey, "add-game")
+        compare(win.pageIndex, 1)
+        win.navigate("mods/somegame")
+        compare(win.routeKey, "mods")
+        compare(win.subpage, "somegame")
+        // a game route without an id, and unknown keys, change nothing
+        win.navigate("game/epic")
+        compare(win.routeKey, "mods")
+        win.navigate("bogus")
+        compare(win.routeKey, "mods")
+        win.close()
+    }
+
+    function test_sidebarSearchOpensPage() {
+        const win = createTemporaryObject(app, testCase)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        verify(sidebar)
+        verify(sidebar.visible)
+        sidebar.search.text = "nexus"
+        sidebar.search.accepted()
+        compare(win.routeKey, "mods")
+        compare(sidebar.search.text, "")
+        win.navigate("library")
+        compare(win.pageIndex, 1)
+        win.close()
+    }
+
+    function test_narrowDrawer() {
+        const win = createTemporaryObject(app, testCase)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        win.width = 680
+        tryCompare(sidebar, "visible", false)
+        win.focusSearch()
+        tryCompare(sidebar, "visible", true)
+        verify(win.drawerOpen)
+        win.focusPage()
+        verify(!win.drawerOpen)
+        win.close()
+    }
+
+    function test_daemonStateAndEvents() {
+        const win = createTemporaryObject(app, testCase)
+        const spy = createTemporaryObject(eventSpy, testCase)
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
+        tryCompare(Frame.Hikari, "daemonState", "live")
+        tryCompare(Frame.Hikari, "version", "0.9.4")
+        nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "epic"}))
+        tryCompare(spy, "count", 2)
+        compare(spy.signalArguments[1][0], "library.changed")
+        compare(spy.signalArguments[1][1].store, "epic")
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "offline", error: "gone"}))
+        tryCompare(Frame.Hikari, "daemonState", "offline")
+        compare(Frame.Hikari.daemonError, "gone")
+        win.close()
+    }
+
+    function test_callErrorNotifies() {
+        const win = createTemporaryObject(app, testCase)
+        const spy = createTemporaryObject(noticeSpy, testCase)
+        Frame.Hikari.call("test.boom", {})
+        tryCompare(spy, "count", 1)
+        compare(spy.signalArguments[0][0], "boom happened")
+        win.close()
+    }
+
+    function test_replyToClosedPageIsDropped() {
+        const win = createTemporaryObject(app, testCase)
+        let delivered = false
+        Frame.Hikari.call("test.slow", {}, () => delivered = true)
+        win.navigate("library")
+        nativeBridge.finishSlow()
+        verify(!delivered, "a reply reached a page that had closed")
+        win.close()
+    }
+
+    function test_copyAndLocalPath() {
+        const win = createTemporaryObject(app, testCase)
+        Frame.Hikari.copy("hikari status")
+        compare(nativeBridge.copied, "hikari status")
+        compare(Frame.Hikari.localPath("file:///tmp/game"), "/tmp/game")
+        win.close()
+    }
+}

@@ -21,6 +21,7 @@ Item {
         width: head.width
         Label {
             width: parent.width
+            visible: !!text
             text: head.title
             typeRole: "sentence"
             font.pixelSize: head.engraved ? 32 : token.pixelSize

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,11 +92,18 @@ func (l *link) pump(ctx context.Context) {
 		l.emit("daemon.state", map[string]any{"state": "live"})
 		c.OnEvent = func(name string, params json.RawMessage) { l.emit(name, params) }
 		// AwaitEvent with a name no daemon sends pumps every event to
-		// OnEvent until the connection breaks or the hour lapses.
+		// OnEvent. The short deadline lets the loop see ctx cancellation
+		// soon after the window closes; a timeout is not a disconnect.
 		for ctx.Err() == nil {
-			if _, err := c.AwaitEvent("", time.Hour); err != nil {
-				break
+			_, err := c.AwaitEvent("", 500*time.Millisecond)
+			if err == nil {
+				continue
 			}
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				continue
+			}
+			break
 		}
 		c.Close()
 		if ctx.Err() == nil {

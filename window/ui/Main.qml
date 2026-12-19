@@ -86,7 +86,7 @@ Window {
         if (key === "game" && !link.slice(slash + 1).includes("/")) return
         sidebar.search.clear()
         const section = slash < 0 ? "" : link.slice(slash + 1)
-        const switching = key !== routeKey || (key === "game" && section !== subpage)
+        const switching = key !== routeKey || !stage.item || (key === "game" && section !== subpage)
         if (switching) {
             stage.source = ""
             Hikari.generation++
