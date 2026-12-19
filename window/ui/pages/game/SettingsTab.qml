@@ -82,8 +82,16 @@ ColumnLayout {
         }
     }
 
+    // The web settings body waits for the per-title settings; rows drawn
+    // over null settings would throw on a click.
+    Slab {
+        visible: !tab.settings
+        Layout.fillWidth: true
+        BodyText { width: parent.width; text: "Loading per-title settings..."; muted: true }
+    }
+
     Panel {
-        visible: tab.options.length > 0
+        visible: !!tab.settings && tab.options.length > 0
         title: "Launch option"
         spacingInside: 0
         SettingRow {
@@ -106,6 +114,7 @@ ColumnLayout {
     }
 
     Panel {
+        visible: !!tab.settings
         title: "Executable and compatibility"
         spacingInside: 0
 
@@ -297,13 +306,15 @@ ColumnLayout {
     }
 
     SwitchPanel {
+        visible: !!tab.settings
         settings: tab.settings
         store: tab.game?.store || ""
         onPatch: (change, description) => tab.patch(change, description)
     }
 
-    SectionTitle { text: "Installed builds" }
+    SectionTitle { visible: !!tab.settings; text: "Installed builds" }
     WinePanel {
+        visible: !!tab.settings
         onEnginesChanged: tab.wineChanged()
     }
 

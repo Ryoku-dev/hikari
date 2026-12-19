@@ -15,6 +15,7 @@ TestCase {
 
     property var fixture: ({})
     property bool holdGame: false
+    property bool holdSettings: false
     property bool failSettings: false
     property bool failDryRun: false
 
@@ -23,6 +24,7 @@ TestCase {
         readonly property bool showGloss: true
         property var calls: []
         property string copied: ""
+        property int heldSettingsId: -1
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
         signal appearanceChanged()
@@ -38,14 +40,8 @@ TestCase {
                 return
             }
             if (method === "game.settings.get") {
-                response(id, JSON.stringify({
-                    wine_version: {bin: "", name: "", type: "", source: ""},
-                    wine_prefix: "", target_exe: "", launcher_args: "", saves_path: "",
-                    show_mangohud: false, use_gamemode: false, enable_fsr: false,
-                    offline_mode: false, disable_umu: false, auto_install_dxvk: false,
-                    auto_install_vkd3d: false, auto_install_dxvk_nvapi: false,
-                    eac_runtime: false, battleye_runtime: false, enable_eos_overlay: false
-                }), "")
+                if (testCase.holdSettings) { heldSettingsId = id; return }
+                respondSettings(id)
                 return
             }
             if (method === "game.settings.set") {
@@ -100,6 +96,22 @@ TestCase {
             }
             response(id, "{}", "")
         }
+        function respondSettings(id) {
+            response(id, JSON.stringify({
+                wine_version: {bin: "", name: "", type: "", source: ""},
+                wine_prefix: "", target_exe: "", launcher_args: "", saves_path: "",
+                show_mangohud: false, use_gamemode: false, enable_fsr: false,
+                offline_mode: false, disable_umu: false, auto_install_dxvk: false,
+                auto_install_vkd3d: false, auto_install_dxvk_nvapi: false,
+                eac_runtime: false, battleye_runtime: false, enable_eos_overlay: false
+            }), "")
+        }
+        function releaseSettings() {
+            if (heldSettingsId < 0) return
+            const id = heldSettingsId
+            heldSettingsId = -1
+            respondSettings(id)
+        }
         function copy(text) { copied = text }
         function localPath(url) { return String(url).replace("file://", "") }
     }
@@ -117,8 +129,10 @@ TestCase {
         nativeBridge.calls = []
         nativeBridge.copied = ""
         holdGame = false
+        holdSettings = false
         failSettings = false
         failDryRun = false
+        nativeBridge.heldSettingsId = -1
         fixture = {
             store: "epic", id: "Test Game", title: "Test Game", developer: "Demo Studio",
             installed: true, install_path: "/opt/games/test", platform: "Windows",
@@ -134,6 +148,10 @@ TestCase {
         let found = null
         each(root, item => { if (!found && item.text === text) found = item })
         return found
+    }
+    function shown(item) {
+        for (let it = item; it; it = it.parent) if (it.visible === false) return false
+        return true
     }
     function findButton(root, text) {
         let found = null
@@ -310,6 +328,32 @@ TestCase {
         hud.toggled()
         tryVerify(() => callsTo("game.settings.set").length === 2)
         tryVerify(() => page.settings.show_mangohud === true)
+        win.close()
+    }
+
+    function test_settingsTabWaitsForSettings() {
+        holdSettings = true
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const loading = findText(win.contentItem, "Loading per-title settings...")
+        verify(loading, "no loading slab while settings are null")
+        verify(shown(loading))
+        const hud = findChild(win.contentItem, "switch_show_mangohud")
+        verify(hud, "no MangoHud switch")
+        // a row click while settings are null must not throw or write
+        let row = hud
+        while (row && typeof row.activated !== "function") row = row.parent
+        verify(row, "no switch row")
+        row.activated()
+        compare(callsTo("game.settings.set").length, 0)
+        nativeBridge.releaseSettings()
+        tryVerify(() => !!page.settings)
+        verify(!shown(loading), "the loading slab must hide once settings arrive")
+        hud.checked = true
+        hud.toggled()
+        tryVerify(() => callsTo("game.settings.set").length === 1)
         win.close()
     }
 
