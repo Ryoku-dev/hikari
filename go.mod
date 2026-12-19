@@ -4,7 +4,6 @@ go 1.27.3
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/coder/websocket v1.8.15
 	github.com/zalando/go-keyring v0.2.8
 	golang.org/x/image v0.47.0
 )
