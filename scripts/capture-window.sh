@@ -5,6 +5,10 @@
 #
 #   scripts/capture-window.sh /dev/shm/hikari-shots/foundation about now
 #
+# A page may carry a state suffix, "now:running": the demo game is launched
+# while the window listens, so the shot shows a live session. Without a
+# suffix the page is captured as it opens.
+#
 # Everything runs in a temp home under TMPDIR; nothing touches the real
 # library, config or desktop. The daemon is killed by its exact PID.
 set -euo pipefail
@@ -44,17 +48,45 @@ done
 if ! [ -S "$work/runtime/hikari.sock" ]; then cat "$work/daemon.log"; exit 1; fi
 
 mkdir -p "$out"
-for page in "${pages[@]}"; do
+want_cli=""
+for entry in "${pages[@]}"; do
+	case "$entry" in *:running) want_cli=1 ;; esac
+done
+if [ -n "$want_cli" ]; then
+	(cd "$here" && go build -mod=vendor -o "$work/hikari" ./cmd/hikari)
+fi
+for entry in "${pages[@]}"; do
+	page="${entry%%:*}"
+	state=""
+	case "$entry" in *:*) state="${entry#*:}" ;; esac
 	for mode in dark light; do
 		for design in lithic material adwaita fluent; do
 			png="$out/$page-$mode-$design.png"
 			log="$work/window.log"
+			# The page learns what is running from game.state events only, so
+			# the launch must land after the window has subscribed.
+			setup_pid=""
+			if [ "$page" = now ] && [ "$state" = running ]; then
+				(
+					sleep 0.7
+					env -i PATH="$PATH" HOME="$work/home" XDG_RUNTIME_DIR="$work/runtime" \
+						XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
+						"$work/hikari" launch epic demo-epic-1 --json
+				) >"$work/setup.log" 2>&1 &
+				setup_pid=$!
+			fi
 			timeout 30s env -i PATH="$PATH" HOME="$work/home" \
 				XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
 				XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
 				QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
 				LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
 				"$bin" --page "$page" >"$log" 2>&1 || { cat "$log"; exit 1; }
+			if [ -n "$setup_pid" ]; then
+				wait "$setup_pid" 2>/dev/null || true
+				env -i PATH="$PATH" HOME="$work/home" XDG_RUNTIME_DIR="$work/runtime" \
+					XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
+					"$work/hikari" stop epic demo-epic-1 --json >/dev/null 2>&1 || true
+			fi
 			if grep -Eq "qrc:/|QQmlApplicationEngine failed|ReferenceError|TypeError" "$log"; then
 				cat "$log"
 				exit 1
