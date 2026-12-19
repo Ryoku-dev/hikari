@@ -245,7 +245,7 @@ Rectangle {
         Label {
             anchors.centerIn: parent
             visible: !results.count
-            text: "No matches"
+            text: "No pages match “" + searchField.text.trim() + "”"
             inkRole: "fg3"
         }
     }
