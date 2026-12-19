@@ -308,6 +308,37 @@ TestCase {
         win.close()
     }
 
+    function test_filterChipHighlightFollowsTheFilter() {
+        // no Favorites or Updates chip yet, so one appearing shifts the indexes
+        nativeBridge.games = sampleGames.map(g => Object.assign({}, g, {favorite: false, update_available: false}))
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const v = view(win)
+        const chips = findChild(win.contentItem, "libraryFilters")
+        verify(chips)
+        const gogChip = findNamed(chips, "GOG")
+        verify(gogChip, "no GOG chip")
+        gogChip.clicked()
+        compare(v.filter, "gog")
+        // the empty state resets the filter from outside the chips
+        findChild(win.contentItem, "librarySearch").text = "nothingmatches"
+        findButton(win.contentItem, "Show all titles").clicked()
+        compare(v.filter, "all")
+        tryCompare(chips, "currentIndex", 0)
+        // a Favorites chip appearing shifts the indexes under an active store filter
+        const again = findNamed(chips, "GOG")
+        again.clicked()
+        const gogAt = v.filterIndex
+        nativeBridge.games = nativeBridge.games.concat([
+            { store: "local", id: "l1", title: "Zeta Game", installed: true, favorite: true }])
+        nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "local", added: ["l1"]}))
+        tryCompare(Lib.LibraryData.games, "length", 5)
+        verify(v.filterIndex > gogAt, "the Favorites chip did not shift the indexes")
+        tryCompare(chips, "currentIndex", v.filterIndex)
+        win.close()
+    }
+
     function test_percentlessInstallTileSweeps() {
         const win = createTemporaryObject(app, testCase)
         win.navigate("store")

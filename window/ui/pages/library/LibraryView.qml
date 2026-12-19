@@ -187,16 +187,19 @@ Item {
         }
 
         Filters {
+            id: scopeFilters
             objectName: "libraryFilters"
             Layout.fillWidth: true
             accessibleName: "Library filters"
             model: view.filterItems
-            currentIndex: view.filterIndex
             onActivated: index => {
                 view.explicitFilter = true
                 view.filter = view.filterItems[index].value
             }
         }
+        // a chip writes currentIndex itself on click, breaking a plain binding;
+        // a Binding re-applies the active filter after that and when chips shift
+        Binding { target: scopeFilters; property: "currentIndex"; value: view.filterIndex }
 
         StackLayout {
             Layout.fillWidth: true
