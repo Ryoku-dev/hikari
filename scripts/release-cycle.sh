@@ -17,7 +17,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-repo=dodo986/hikari
+repo=Ryoku-dev/hikari
 watch=false
 dry=false
 checks=true
@@ -34,7 +34,7 @@ done
 
 die() { echo "release: $*" >&2; exit 1; }
 
-# The remote that is GitHub's dodo986/hikari, whatever it is called here.
+# The remote that is GitHub's Ryoku-dev/hikari, whatever it is called here.
 remote=$(git remote -v | awk -v r="$repo" '$2 ~ r"(\\.git)?$" && $3 == "(push)" {print $1; exit}')
 [ -n "$remote" ] || die "no git remote points at github.com/$repo"
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die "switch to main first"

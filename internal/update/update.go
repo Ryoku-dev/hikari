@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const defaultRepo = "dodo986/hikari"
+const defaultRepo = "Ryoku-dev/hikari"
 
 type Info struct {
 	Current string `json:"current"`

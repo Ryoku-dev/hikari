@@ -27,7 +27,7 @@ func releaseServer(t *testing.T, version string, file []byte, digest string) *ht
 	var base string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/repos/dodo986/hikari/releases"):
+		case strings.HasPrefix(r.URL.Path, "/repos/Ryoku-dev/hikari/releases"):
 			if got := r.URL.Query().Get("per_page"); got != "30" {
 				t.Errorf("asked for %q per page", got)
 			}
