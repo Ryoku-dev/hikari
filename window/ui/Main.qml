@@ -70,11 +70,40 @@ Window {
         sidebar.search.forceActiveFocus()
         sidebar.search.selectAll()
     }
-    function notify(text, actionLabel, action) {
-        toastText.text = text
-        noticeAction.text = actionLabel || ""
-        noticeAction.run = action || null
-        toastTimer.restart()
+    // Notices stack, newest at the foot, each with its own action and timer,
+    // so a newer notice never drops an older one's Undo. A sticky notice (the
+    // update placard) stays until dismissed or acted on. At most three show.
+    ListModel { id: noticeModel }
+    property var noticeRuns: ({})
+    property int noticeSeq: 0
+    function notify(text, actionLabel, action, options) {
+        const opts = options || {}
+        const id = ++noticeSeq
+        if (action) noticeRuns[id] = action
+        noticeModel.append({id: id, text: text, label: actionLabel || "",
+                            noticeTone: opts.tone || "", sticky: !!opts.sticky})
+        while (noticeModel.count > 3) {
+            delete noticeRuns[noticeModel.get(0).id]
+            noticeModel.remove(0)
+        }
+    }
+    function dismissNotice(id) {
+        for (let i = 0; i < noticeModel.count; ++i) {
+            if (noticeModel.get(i).id === id) { noticeModel.remove(i); break }
+        }
+        delete noticeRuns[id]
+    }
+    function undoLatest() {
+        for (let i = noticeModel.count - 1; i >= 0; --i) {
+            const n = noticeModel.get(i)
+            if (n.label === "Undo" && noticeRuns[n.id]) {
+                const run = noticeRuns[n.id]
+                dismissNotice(n.id)
+                run()
+                return true
+            }
+        }
+        return false
     }
     function confirm(title, description, done, requiredText) {
         question.show(title, description, done, requiredText || "")
@@ -258,48 +287,61 @@ Window {
             Field { id: input; visible: !!question.requiredText }
         }
     }
-    // Material draws the notice as its snackbar; the other styles as a slab.
-    Slab {
-        id: notice
-        readonly property bool snackbar: Lithic.style.id === "material"
+    // Material draws each notice as its snackbar; the other styles as a slab.
+    ColumnLayout {
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: pane.horizontalCenter
-        anchors.bottomMargin: snackbar ? 12 : 22
-        width: Math.min(pane.width - 48, 540)
-        fill: snackbar ? Lithic.paint("snackbar") : Lithic.stone4
-        inset: snackbar ? Lithic.style.size.placardInset : Lithic.style.size.slabInset
-        Binding on cut { when: notice.snackbar; value: Lithic.style.corner.snackbar }
-        opacity: toastTimer.running ? 1 : 0
-        scale: toastTimer.running || !snackbar ? 1 : 0.8
-        visible: opacity > 0
-        ChiselNumberBehavior on opacity { enabled: notice.snackbar; duration: Lithic.style.motion.effects }
-        ChiselNumberBehavior on scale { enabled: notice.snackbar; duration: Lithic.style.motion.spatialFast }
-        RowLayout {
-            width: parent.width
-            Label {
-                id: toastText
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                maximumLineCount: 5
-                ink: notice.snackbar ? Lithic.paint("snackbarInk") : Lithic.fg
-            }
-            Plaque {
-                id: noticeAction
-                objectName: "noticeAction"
-                property var run: null
-                visible: !!text
-                Layout.alignment: Qt.AlignVCenter
-                small: true
-                kind: "tonal"
-                onClicked: {
-                    toastTimer.stop()
-                    if (run) run()
+        anchors.bottomMargin: Lithic.style.id === "material" ? 12 : 22
+        spacing: LithicTokens.space.s2
+        Repeater {
+            model: noticeModel
+            delegate: Slab {
+                id: placard
+                required property int id
+                required property string text
+                required property string label
+                required property string noticeTone
+                required property bool sticky
+                readonly property bool snackbar: Lithic.style.id === "material"
+                objectName: "placard" + id
+                Layout.preferredWidth: Math.min(pane.width - 48, 540)
+                tone: noticeTone
+                fill: snackbar ? Lithic.paint("snackbar")
+                    : noticeTone ? Lithic.mineralField(noticeTone) : Lithic.stone4
+                inset: snackbar ? Lithic.style.size.placardInset : Lithic.style.size.slabInset
+                Binding on cut { when: placard.snackbar; value: Lithic.style.corner.snackbar }
+                RowLayout {
+                    width: parent.width
+                    Label {
+                        Layout.fillWidth: true
+                        text: placard.text
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 5
+                        ink: placard.snackbar ? Lithic.paint("snackbarInk") : Lithic.fg
+                    }
+                    Plaque {
+                        objectName: "noticeAction"
+                        visible: placard.label !== ""
+                        text: placard.label
+                        Layout.alignment: Qt.AlignVCenter
+                        small: true
+                        kind: "tonal"
+                        onClicked: {
+                            const run = hikari.noticeRuns[placard.id]
+                            hikari.dismissNotice(placard.id)
+                            if (run) run()
+                        }
+                    }
                 }
+                Timer {
+                    interval: 5500
+                    running: !placard.sticky
+                    onTriggered: hikari.dismissNotice(placard.id)
+                }
+                // takes the tap itself: a passive tap also pressed the row under the notice
+                TapHandler { gesturePolicy: TapHandler.WithinBounds; onTapped: hikari.dismissNotice(placard.id) }
             }
         }
-        Timer { id: toastTimer; interval: 5500 }
-        // takes the tap itself: a passive tap also pressed the row under the notice
-        TapHandler { gesturePolicy: TapHandler.WithinBounds; onTapped: toastTimer.stop() }
     }
 
     // One PNG per run for scripts/capture-window.sh: wait for the page and

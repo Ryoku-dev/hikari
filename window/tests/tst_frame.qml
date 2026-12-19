@@ -171,7 +171,48 @@ TestCase {
         verify(undone, "the notice action did not run")
         // a plain notice carries no action
         win.notify("Just so you know.")
-        tryCompare(action, "visible", false)
+        const plain = findChild(win.contentItem, "noticeAction")
+        verify(plain)
+        tryCompare(plain, "visible", false)
+        win.close()
+    }
+
+    function test_newerNoticeKeepsTheOlderUndo() {
+        const win = createTemporaryObject(app, testCase)
+        let undone = false
+        win.notify("Setting saved.", "Undo", () => { undone = true })
+        win.notify("Daemon error.")
+        verify(findText(win.contentItem, "Setting saved."), "the newer notice replaced the older one")
+        verify(findText(win.contentItem, "Daemon error."))
+        const action = findChild(win.contentItem, "noticeAction")
+        verify(action, "the newer notice dropped the older one's Undo")
+        tryCompare(action, "visible", true)
+        action.clicked()
+        verify(undone, "the notice action did not run")
+        verify(!findText(win.contentItem, "Setting saved."))
+        verify(findText(win.contentItem, "Daemon error."))
+        win.close()
+    }
+
+    function test_stickyNoticeOutlivesTheTimer() {
+        const win = createTemporaryObject(app, testCase)
+        win.notify("Hikari 0.9.5 is available", "Settings", () => {}, {tone: "attention", sticky: true})
+        win.notify("Plain note.")
+        wait(5600)
+        verify(findText(win.contentItem, "Hikari 0.9.5 is available"), "the sticky notice expired")
+        verify(!findText(win.contentItem, "Plain note."), "the timed notice stayed")
+        win.close()
+    }
+
+    function test_noticeStackCapsAtThree() {
+        const win = createTemporaryObject(app, testCase)
+        win.notify("One.")
+        win.notify("Two.")
+        win.notify("Three.")
+        win.notify("Four.")
+        verify(!findText(win.contentItem, "One."), "the oldest notice was not dropped")
+        verify(findText(win.contentItem, "Two."))
+        verify(findText(win.contentItem, "Four."))
         win.close()
     }
 
