@@ -81,6 +81,9 @@ PageView {
         // The frame heading names the title once it loads, never the raw id.
         hikari.detailTitle = game?.title || ""
         if (!game?.installed && tab > 0) tab = 0
+        // A game reload (an update finished) rebuilds the dry-run plan the
+        // open logs tab shows, as the web detail effect does.
+        if (tab === 2) logsLoader.item?.reload()
     }
     // A reload only replaces a field the reader has not edited: a draft
     // still equal to the last saved value follows the new one.

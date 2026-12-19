@@ -459,6 +459,20 @@ TestCase {
         win.close()
     }
 
+    function test_logsPlanRefreshesOnGameReload() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 2
+        tryVerify(() => callsTo("game.launch").some(p => p.dry_run))
+        const before = callsTo("game.launch").filter(p => p.dry_run).length
+        // an update finishing reloads the game; the open plan must follow
+        fixture.version = "2.0"
+        nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "epic", updated: ["Test Game"]}))
+        tryVerify(() => callsTo("game.launch").filter(p => p.dry_run).length > before)
+        win.close()
+    }
+
     function test_crashNoteOpensLogs() {
         const win = createTemporaryObject(app, testCase)
         const page = openGame(win)
