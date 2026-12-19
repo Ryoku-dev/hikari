@@ -45,16 +45,26 @@ if ! [ -S "$work/runtime/hikari.sock" ]; then cat "$work/daemon.log"; exit 1; fi
 
 mkdir -p "$out"
 for page in "${pages[@]}"; do
+	# A detail route may ask for a tab: game/epic/<id>?tab=settings. The
+	# route goes to --page, the tab to the page through LITHIC_GAME_TAB,
+	# and the file name flattens both so every state lands in one folder.
+	route="${page%%\?*}"
+	tab=""
+	scroll=""
+	case "$page" in *"?tab="*) tab="${page##*"?tab="}" ;; esac
+	case "$page" in *"&scroll=end"*) scroll="end"; tab="${tab%%&*}" ;; esac
+	slug="$(printf '%s' "$page" | tr '/?=&' '____')"
 	for mode in dark light; do
 		for design in lithic material adwaita fluent; do
-			png="$out/$page-$mode-$design.png"
+			png="$out/$slug-$mode-$design.png"
 			log="$work/window.log"
 			timeout 30s env -i PATH="$PATH" HOME="$work/home" \
 				XDG_RUNTIME_DIR="$work/runtime" XDG_CONFIG_HOME="$work/config" \
 				XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" \
 				QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
 				LITHIC_MODE="$mode" LITHIC_DESIGN="$design" LITHIC_CAPTURE_PATH="$png" \
-				"$bin" --page "$page" >"$log" 2>&1 || { cat "$log"; exit 1; }
+				LITHIC_GAME_TAB="$tab" LITHIC_GAME_SCROLL="$scroll" \
+				"$bin" --page "$route" >"$log" 2>&1 || { cat "$log"; exit 1; }
 			if grep -Eq "qrc:/|QQmlApplicationEngine failed|ReferenceError|TypeError" "$log"; then
 				cat "$log"
 				exit 1
