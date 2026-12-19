@@ -35,7 +35,8 @@ type link struct {
 	socket   string
 	emit     func(name string, value any)
 	mu       sync.Mutex
-	starting bool
+	starting bool        // a start attempt is in flight
+	child    *os.Process // the daemon we spawned, while it is alive
 }
 
 func newLink() *link { return &link{socket: socketPath(), emit: emitEvent} }
@@ -114,28 +115,41 @@ func (l *link) pump(ctx context.Context) {
 
 func (l *link) ensureDaemon() {
 	l.mu.Lock()
-	if l.starting {
+	if l.starting || l.child != nil {
 		l.mu.Unlock()
 		return
 	}
 	l.starting = true
 	l.mu.Unlock()
 	go func() {
-		defer func() {
-			l.mu.Lock()
-			l.starting = false
-			l.mu.Unlock()
-		}()
-		if err := startDaemon(); err != nil {
-			log.Printf("hikari: cannot start hikarid: %v", err)
+		proc, err := startDaemon()
+		l.mu.Lock()
+		l.starting = false
+		if err == nil {
+			l.child = proc
 		}
+		l.mu.Unlock()
+		if err != nil {
+			log.Printf("hikari: cannot start hikarid: %v", err)
+			return
+		}
+		if proc == nil {
+			return
+		}
+		// Wait reaps the daemon and tells us when it exits; only then may a
+		// later retry start another. The daemon outlives the window, so if the
+		// window exits first the child is reparented and reaped by init.
+		_, _ = proc.Wait()
+		l.mu.Lock()
+		l.child = nil
+		l.mu.Unlock()
 	}()
 }
 
 // startDaemon looks for a daemon in order: inside an AppImage the stable
 // runtime copy wins, then a daemon beside this binary (a build tree), then
 // the user service, then whatever is on PATH.
-func startDaemon() error {
+func startDaemon() (*os.Process, error) {
 	if os.Getenv("APPIMAGE") != "" {
 		if bin, dir, ok := runtimeDaemon(); ok {
 			return spawnRuntime(bin, dir)
@@ -148,11 +162,13 @@ func startDaemon() error {
 		}
 	}
 	if err := exec.Command("systemctl", "--user", "start", "hikarid").Run(); err == nil {
-		return nil
+		// The service manager owns this daemon, not us: there is no child to
+		// wait on, and a repeated start is idempotent.
+		return nil, nil
 	}
 	path, err := exec.LookPath("hikarid")
 	if err != nil {
-		return fmt.Errorf("hikarid is not installed and the user service could not start it")
+		return nil, fmt.Errorf("hikarid is not installed and the user service could not start it")
 	}
 	return spawn(path)
 }
@@ -177,27 +193,29 @@ func runtimeDaemon() (bin, dir string, ok bool) {
 	return bin, dir, true
 }
 
-func spawn(path string) error {
+func spawn(path string) (*os.Process, error) {
 	cmd := exec.Command(path)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
-	return cmd.Process.Release()
+	// No Release: the caller waits on the process to learn when the daemon
+	// exits and to reap it. Releasing here would lose that and leak a zombie.
+	return cmd.Process, nil
 }
 
 // spawnRuntime starts the stable AppImage copy with its payload dir pointed
 // at the copy, not at the window's mount.
-func spawnRuntime(bin, dir string) error {
+func spawnRuntime(bin, dir string) (*os.Process, error) {
 	cmd := exec.Command(bin)
 	cmd.Env = append(os.Environ(), "HIKARI_APPIMAGE_DIR="+dir)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
-	return cmd.Process.Release()
+	return cmd.Process, nil
 }
