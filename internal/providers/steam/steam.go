@@ -15,6 +15,9 @@ import (
 type Provider struct {
 	roots []string
 	home  string
+	// Enabled, when set, reports whether the Steam source is switched on; a
+	// disabled source lists nothing. nil means always on.
+	Enabled func() bool
 }
 
 func New() *Provider { return &Provider{} }
@@ -78,6 +81,9 @@ func fallbackSteamapps(root string) []string {
 }
 
 func (p *Provider) List(ctx context.Context) ([]library.Game, error) {
+	if p.Enabled != nil && !p.Enabled() {
+		return nil, nil
+	}
 	var games []library.Game
 	seen := map[string]bool{}
 	for _, root := range p.steamRoots() {

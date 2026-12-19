@@ -47,6 +47,8 @@ Usage:
   hikari auth login <store> [code]       without code: prints the login URL
   hikari auth logout <store>
   hikari engines                         engine availability and versions
+  hikari scan                            game sources found on this machine
+  hikari scan set <source> on|off        turn a game source on or off
   hikari wines                           installed Wine/Proton builds
   hikari wine releases                   downloadable Proton builds
   hikari wine install <tag> [--follow]   download + verify + extract a build
@@ -895,6 +897,9 @@ func dispatch(cmd string, args []string) error {
 
 	case "mods":
 		return modsCmd(args)
+
+	case "scan":
+		return scanCmd(args)
 
 	case "shutdown":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)

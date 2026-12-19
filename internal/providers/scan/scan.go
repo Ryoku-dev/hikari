@@ -46,6 +46,9 @@ func New(home string, enabled func(source string) bool) *Provider {
 	return &Provider{home: home, enabled: enabled}
 }
 
+// NewDemo is the demo daemon's scan: sample games and sources, no real files.
+func NewDemo() *Provider { return &Provider{demo: true} }
+
 func (p *Provider) Store() string { return "scan" }
 
 func (p *Provider) on(source string) bool {
@@ -54,7 +57,9 @@ func (p *Provider) on(source string) bool {
 
 func (p *Provider) List(ctx context.Context) ([]library.Game, error) {
 	if p.demo {
-		return demoGames(), nil
+		// The demo library is the fake stores' own games; the demo scan only
+		// contributes the Settings source list, so it adds no titles here.
+		return nil, nil
 	}
 	var games []library.Game
 	if p.on(SourceLegendary) {

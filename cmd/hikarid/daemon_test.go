@@ -53,6 +53,9 @@ func startDaemonServer(t *testing.T) (*daemon, *api.Client, *api.Server) {
 	cfgRoot := t.TempDir()
 	dataRoot := t.TempDir()
 	runtime := t.TempDir()
+	// Isolate HOME too: the steam and scan providers read launcher trees under
+	// it, and a test must never touch the real ones.
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", cfgRoot)
 	t.Setenv("XDG_DATA_HOME", dataRoot)
 	t.Setenv("XDG_RUNTIME_DIR", runtime)

@@ -19,6 +19,9 @@ import (
 
 type Importer struct {
 	roots []string
+	// Enabled, when set, reports whether the Heroic source is switched on; a
+	// disabled source lists nothing. nil means always on.
+	Enabled func() bool
 
 	mu    sync.Mutex
 	cache map[string]library.Game
@@ -66,6 +69,9 @@ var runnerToStore = map[string]string{
 }
 
 func (i *Importer) List(ctx context.Context) ([]library.Game, error) {
+	if i.Enabled != nil && !i.Enabled() {
+		return nil, nil
+	}
 	games := map[string]library.Game{}
 	// convert() drops DLCs, but installed.json still lists them. Remember
 	// their keys so the install merge does not resurrect them as phantom

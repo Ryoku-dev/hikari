@@ -16,6 +16,17 @@ type Settings struct {
 	Defaults DefaultsSettings `toml:"defaults"`
 	Launch   LaunchSettings   `toml:"launch"`
 	Mods     ModsSettings     `toml:"mods"`
+	Scan     ScanSettings     `toml:"scan"`
+}
+
+// ScanSettings switches the read-only game sources on or off. Heroic keeps its
+// own import_heroic toggle; the rest live here. All default to on.
+type ScanSettings struct {
+	Steam     bool `toml:"steam"`
+	Legendary bool `toml:"legendary"`
+	TwinTail  bool `toml:"twintail"`
+	Lutris    bool `toml:"lutris"`
+	Bottles   bool `toml:"bottles"`
 }
 
 type ModsSettings struct {
@@ -51,6 +62,7 @@ func defaultSettings() Settings {
 	return Settings{
 		Library: LibrarySettings{ImportHeroic: true},
 		Launch:  LaunchSettings{Comet: true},
+		Scan:    ScanSettings{Steam: true, Legendary: true, TwinTail: true, Lutris: true, Bottles: true},
 	}
 }
 

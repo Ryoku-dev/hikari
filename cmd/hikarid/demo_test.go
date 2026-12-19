@@ -14,6 +14,7 @@ import (
 func startDemoDaemon(t *testing.T) (*daemon, *api.Client) {
 	t.Helper()
 	cfgRoot := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", cfgRoot)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())

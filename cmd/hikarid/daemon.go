@@ -29,6 +29,7 @@ import (
 	"hikari/internal/providers/gog"
 	"hikari/internal/providers/heroic"
 	"hikari/internal/providers/local"
+	"hikari/internal/providers/scan"
 	"hikari/internal/providers/steam"
 	"hikari/internal/runtimes"
 	"hikari/internal/secrets"
@@ -74,6 +75,11 @@ type daemon struct {
 	runtimes *runtimes.Installer
 
 	watchInterval time.Duration
+
+	// scanMu guards the source toggles in settings, which the Settings row can
+	// change while requests are reading them.
+	scanMu sync.Mutex
+	scan   *scan.Provider
 
 	jobsMu sync.Mutex
 	jobs   map[string]*installJob
@@ -135,34 +141,6 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 	eng := engine.NewManager(settings.Engines, runner)
 
 	localGames := local.New(filepath.Join(paths.DataDir, "local_games.json"))
-	var providers []library.Provider
-	var demoProviders map[string]*demo.Provider
-	if demoMode {
-		demoProviders = map[string]*demo.Provider{}
-		demoProviders = demo.New(log)
-		for _, store := range []string{
-			library.StoreEpic, library.StoreGOG, library.StoreAmazon, library.StoreSteam,
-		} {
-			providers = append(providers, demoProviders[store])
-		}
-		log.Info("demo mode: fake providers, no engines", "games", 12)
-	} else {
-		if settings.Library.ImportHeroic {
-			providers = append(providers, heroic.New(paths.HeroicConfig))
-			log.Info("heroic import enabled", "root", paths.HeroicConfig)
-		}
-		gogProvider := gog.New(eng, runner, paths)
-		gogProvider.RunInPrefix = func(ctx context.Context, settings config.GameSettings, argv []string, installDir string) error {
-			return launch.RunInPrefix(ctx, runner, settings, eng, argv, installDir)
-		}
-		providers = append(providers,
-			epic.New(eng, runner, paths),
-			gogProvider,
-			amazon.New(eng, runner, paths),
-			steam.New(),
-		)
-	}
-	providers = append(providers, localGames)
 
 	optiMgr := opti.Manager(opti.NewLocalManager(
 		filepath.Join(paths.DataDir, "optiscaler", "versions"), nil))
@@ -183,13 +161,12 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 
 	store := secrets.New(filepath.Join(paths.DataDir, "secrets.json"))
 
-	return &daemon{
+	d := &daemon{
 		log:      log,
 		paths:    paths,
 		settings: settings,
 		secrets:  store,
 		state:    state,
-		library:  library.NewService(providers...),
 		eng:      eng,
 		run:      runner,
 		games:    launch.NewManager(log, runner),
@@ -200,7 +177,6 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		started:  time.Now(),
 
 		fetchPending: map[string]bool{},
-		demo:         demoProviders,
 		opti:         optiMgr,
 		mods:         modsService,
 		local:        localGames,
@@ -209,7 +185,51 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		jobs:         map[string]*installJob{},
 
 		secretsLoaded: make(chan struct{}),
-	}, nil
+	}
+
+	// The scan comes first so a store's own provider (heroic, epic) wins the
+	// dedupe for a game both report; scanned local games have unique keys.
+	var providers []library.Provider
+	if demoMode {
+		d.demo = demo.New(log)
+		for _, store := range []string{
+			library.StoreEpic, library.StoreGOG, library.StoreAmazon, library.StoreSteam,
+		} {
+			providers = append(providers, d.demo[store])
+		}
+		d.scan = scan.NewDemo()
+		providers = append(providers, d.scan)
+		log.Info("demo mode: fake providers, no engines", "games", 12)
+	} else {
+		d.scan = scan.New(paths.Home, d.sourceEnabled)
+		providers = append(providers, d.scan)
+
+		heroicImport := heroic.New(paths.HeroicConfig, heroicFlatpakRoot(paths.Home))
+		heroicImport.Enabled = func() bool { return d.sourceEnabled(scan.SourceHeroic) }
+		providers = append(providers, heroicImport)
+
+		gogProvider := gog.New(eng, runner, paths)
+		gogProvider.RunInPrefix = func(ctx context.Context, settings config.GameSettings, argv []string, installDir string) error {
+			return launch.RunInPrefix(ctx, runner, settings, eng, argv, installDir)
+		}
+		steamProvider := steam.New()
+		steamProvider.Enabled = func() bool { return d.sourceEnabled(scan.SourceSteam) }
+		providers = append(providers,
+			epic.New(eng, runner, paths),
+			gogProvider,
+			amazon.New(eng, runner, paths),
+			steamProvider,
+		)
+	}
+	providers = append(providers, localGames)
+	d.library = library.NewService(providers...)
+	return d, nil
+}
+
+// heroicFlatpakRoot is the Heroic Games Launcher Flatpak config root, read
+// alongside the native one so games from either install are imported.
+func heroicFlatpakRoot(home string) string {
+	return filepath.Join(home, ".var", "app", "com.heroicgameslauncher.hgl", "config", "heroic")
 }
 
 // loadSecrets reads the keyring off the startup path. A locked Secret Service
@@ -239,6 +259,7 @@ func (d *daemon) register(srv *api.Server, ctx context.Context) {
 	d.registerLogs(srv)
 	d.registerUpdate(srv)
 	d.registerLocal(srv)
+	d.registerScan(srv)
 	d.registerArtwork(srv)
 	d.registerSecrets(srv)
 	d.registerOpti(srv)
@@ -420,6 +441,13 @@ func (d *daemon) settingsFor(g library.Game) config.GameSettings {
 	if g.Source == library.SourceHeroicImport {
 		if hp, ok := d.library.Provider(library.StoreHeroic).(library.SettingsSource); ok {
 			if s, found := hp.DefaultSettings(g); found {
+				imported = &s
+			}
+		}
+	}
+	if g.Source == library.SourceScanImport {
+		if sp, ok := d.library.Provider("scan").(library.SettingsSource); ok {
+			if s, found := sp.DefaultSettings(g); found {
 				imported = &s
 			}
 		}
