@@ -79,13 +79,52 @@ func fallbackSteamapps(root string) []string {
 
 func (p *Provider) List(ctx context.Context) ([]library.Game, error) {
 	var games []library.Game
+	seen := map[string]bool{}
 	for _, root := range p.steamRoots() {
 		for _, lib := range libraryFolders(root) {
-			games = append(games, gamesInLibrary(lib)...)
+			for _, g := range gamesInLibrary(lib) {
+				// The native roots are often symlinks onto one another and two
+				// libraryfolders.vdf can name the same drive, so one app can be
+				// read twice. The copies are the same manifest; keep the first.
+				if seen[g.ID] {
+					continue
+				}
+				seen[g.ID] = true
+				games = append(games, g)
+			}
 		}
 	}
 	sort.Slice(games, func(i, j int) bool { return games[i].ID < games[j].ID })
 	return games, nil
+}
+
+// steamToolAppIDs are the redistributables Steam installs alongside games:
+// Steamworks Common Redistributables, the Steam Linux Runtimes, SteamVR and
+// the Proton anti-cheat runtimes. They are not games and must not be listed.
+var steamToolAppIDs = map[string]bool{
+	"228980":  true, // Steamworks Common Redistributables
+	"1070560": true, // Steam Linux Runtime 1.0
+	"1391110": true, // Steam Linux Runtime 2.0 (soldier)
+	"1628350": true, // Steam Linux Runtime 3.0 (sniper)
+	"250820":  true, // SteamVR
+	"1161040": true, // Proton BattlEye Runtime
+	"1826330": true, // Proton EasyAntiCheat Runtime
+}
+
+// isSteamTool reports whether a manifest is a Proton build, a Steam runtime or
+// a redistributable rather than a game. Proton versions each get a fresh appid,
+// so the name prefix catches the ones the appid set does not know yet.
+func isSteamTool(appID, name string) bool {
+	if steamToolAppIDs[appID] {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{"proton", "steam linux runtime", "steamworks common redistributables", "steamvr"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func gamesInLibrary(lib string) []library.Game {
@@ -123,6 +162,9 @@ func parseManifest(path, lib string) (library.Game, bool) {
 	id := vdfString(appState, "appid")
 	name := vdfString(appState, "name")
 	if id == "" || name == "" {
+		return library.Game{}, false
+	}
+	if isSteamTool(id, name) {
 		return library.Game{}, false
 	}
 	installdir := vdfString(appState, "installdir")

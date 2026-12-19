@@ -229,3 +229,104 @@ func TestRootWithoutLibraryFoldersStillListsGames(t *testing.T) {
 		t.Fatalf("games = %+v, want the one installed manifest", games)
 	}
 }
+
+// Proton builds, the Steam Linux Runtimes and the Steamworks redistributables
+// sit in steamapps next to real games but are not games; none may be listed.
+func TestSkipsProtonAndRedistributables(t *testing.T) {
+	lib := t.TempDir()
+	apps := filepath.Join(lib, "steamapps")
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, name, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(apps, "common", dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		acf := `"AppState" { "appid" "` + id + `" "name" "` + name + `" "installdir" "` + dir + `" "StateFlags" "4" }`
+		if err := os.WriteFile(filepath.Join(apps, "appmanifest_"+id+".acf"), []byte(acf), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("546050", "Half-Life 2: Ep One", "HL2")
+	write("1493710", "Proton Experimental", "Proton Experimental")
+	write("2805730", "Proton 9.0", "Proton 9.0")
+	write("1628350", "Steam Linux Runtime 3.0 (sniper)", "sniper")
+	write("228980", "Steamworks Common Redistributables", "Steamworks Shared")
+	write("250820", "SteamVR", "SteamVR")
+	games, err := NewWithRoots(lib).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].ID != "546050" {
+		t.Fatalf("games = %+v, want only the real game", games)
+	}
+}
+
+func TestIsSteamTool(t *testing.T) {
+	for _, tc := range []struct {
+		id, name string
+		want     bool
+	}{
+		{"228980", "Steamworks Common Redistributables", true},
+		{"1493710", "Proton Experimental", true},
+		{"9999999", "Proton 10.0", true},
+		{"1628350", "Steam Linux Runtime 3.0 (sniper)", true},
+		{"546050", "Half-Life 2: Ep One", false},
+		{"1234", "Proxima", false},
+	} {
+		if got := isSteamTool(tc.id, tc.name); got != tc.want {
+			t.Errorf("isSteamTool(%q,%q) = %v, want %v", tc.id, tc.name, got, tc.want)
+		}
+	}
+}
+
+// The same app read through two roots (a symlinked pair, or two libraryfolders
+// naming one drive) must appear once.
+func TestDedupesAcrossRoots(t *testing.T) {
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "drive")
+	apps := filepath.Join(lib, "steamapps")
+	if err := os.MkdirAll(filepath.Join(apps, "common", "Game"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	acf := `"AppState" { "appid" "7" "name" "Game" "installdir" "Game" "StateFlags" "4" }`
+	if err := os.WriteFile(filepath.Join(apps, "appmanifest_7.acf"), []byte(acf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A second root that is really the same drive.
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(lib, alias); err != nil {
+		t.Fatal(err)
+	}
+	games, err := NewWithRoots(lib, alias).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].ID != "7" {
+		t.Fatalf("games = %+v, want the app once", games)
+	}
+}
+
+// A corrupt manifest must be skipped without hiding the good games beside it.
+func TestCorruptManifestIsSkipped(t *testing.T) {
+	lib := t.TempDir()
+	apps := filepath.Join(lib, "steamapps")
+	if err := os.MkdirAll(filepath.Join(apps, "common", "Game"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := `"AppState" { "appid" "7" "name" "Game" "installdir" "Game" "StateFlags" "4" }`
+	if err := os.WriteFile(filepath.Join(apps, "appmanifest_7.acf"), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apps, "appmanifest_9.acf"), []byte(`"AppState" { "appid" "9" "name`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	games, err := NewWithRoots(lib).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 || games[0].ID != "7" {
+		t.Fatalf("games = %+v, want the good game only", games)
+	}
+}
