@@ -16,7 +16,7 @@ func Write(path string, data []byte) error {
 }
 
 // WriteMode is Write with an explicit permission mode, for files that must stay
-// private such as the local websocket token.
+// private such as the secrets fallback file.
 func WriteMode(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

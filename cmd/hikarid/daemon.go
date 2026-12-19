@@ -60,7 +60,7 @@ type daemon struct {
 
 	// baseCtx lives as long as the daemon, not as long as one client
 	// connection. Long running launches are started from it so a window that
-	// closes (which cancels the websocket request context) cannot kill a game.
+	// closes (its unix socket connection drops) cannot kill a game.
 	baseCtx context.Context
 
 	fetchMu      sync.Mutex
