@@ -180,7 +180,15 @@ PageView {
 
     Connections {
         target: hikari
-        function onSubpageChanged() { page.selectedId = decodeURIComponent(hikari.subpage) }
+        function onSubpageChanged() {
+            page.selectedId = decodeURIComponent(hikari.subpage)
+            // Back on the plain mods route, keep the first game open as the
+            // web list does, instead of dropping to the empty pane.
+            if (!page.selectedId && page.games.length > 0) {
+                const first = page.games.find(g => g.configured) ?? page.games[0]
+                page.selectedId = first.id
+            }
+        }
     }
 
     Connections {

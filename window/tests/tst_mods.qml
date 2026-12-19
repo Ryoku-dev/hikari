@@ -675,6 +675,20 @@ TestCase {
         win.close()
     }
 
+    function test_plainModsRouteReselectsFirstGame() {
+        const win = openMods()
+        waitGames(win)
+        win.navigate("mods/cyberpunk_2077")
+        tryCompare(win, "subpage", "cyberpunk_2077")
+        // the sidebar's Mods row goes back to the plain route
+        win.navigate("mods")
+        const page = modsPage(win)
+        tryCompare(page, "selectedId", "skyrim_se")
+        const view = findChild(win.contentItem, "gameView")
+        verify(view.visible, "the empty pane replaced the first game's view")
+        win.close()
+    }
+
     function test_setFolderConfigures() {
         const win = openMods()
         waitGames(win)
