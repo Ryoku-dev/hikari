@@ -426,6 +426,32 @@ TestCase {
         win.close()
     }
 
+    function test_browseSurvivesAccountRefresh() {
+        nativeBridge.signedIn = true
+        nativeBridge.morePages = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => callCount("mods.browse") >= 1, 5000)
+        const search = findChild(browse, "nexusSearch")
+        search.text = "ui"
+        findButton(browse, "Search").clicked()
+        compare(lastParams("mods.browse").query, "ui")
+        findButton(browse, "Load more").clicked()
+        compare(lastParams("mods.browse").page, 1)
+        tryVerify(() => browse.result && browse.result.results.length === 2, 5000)
+        const before = callCount("mods.browse")
+        // a finished job refreshes the account object; the results must stand
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", ok: true}))
+        tryVerify(() => callCount("mods.account") >= 2, 5000)
+        compare(callCount("mods.browse"), before)
+        compare(browse.result.results.length, 2)
+        compare(search.text, "ui")
+        win.close()
+    }
+
     function test_filesDialogPremiumInstall() {
         nativeBridge.signedIn = true
         nativeBridge.premium = true

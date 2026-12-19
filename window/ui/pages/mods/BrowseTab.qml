@@ -10,6 +10,7 @@ ColumnLayout {
 
     property var game: null
     property var account: null
+    readonly property string gameId: game ? game.id : ""
     // capture only: open the first result's files once the list arrives
     property bool autoOpenFirst: false
 
@@ -20,6 +21,7 @@ ColumnLayout {
     property int sortIndex: 2
     property var result: null
     property bool searching: false
+    property bool wasStored: false
     readonly property var sorts: ["created", "updated", "downloads", "endorsements"]
 
     Layout.fillWidth: true
@@ -58,12 +60,19 @@ ColumnLayout {
     }
 
     function maybeSearch() {
-        if (account && account.stored) search(0, true, "", sorts[sortIndex])
+        wasStored = !!(account && account.stored)
+        if (wasStored) search(0, true, "", sorts[sortIndex])
     }
 
     Component.onCompleted: maybeSearch()
-    onAccountChanged: maybeSearch()
-    onGameChanged: {
+    // A refreshed account or game object must not wipe the results: only
+    // the stored flag moving or another game re-runs the initial search,
+    // as the web effects keyed on game.id do.
+    onAccountChanged: {
+        const s = !!(account && account.stored)
+        if (s !== wasStored) maybeSearch()
+    }
+    onGameIdChanged: {
         queryField.text = ""
         sortIndex = 2
         result = null
