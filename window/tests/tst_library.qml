@@ -307,4 +307,18 @@ TestCase {
         compare(win.routeKey, "add-game")
         win.close()
     }
+
+    function test_percentlessInstallTileSweeps() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({ store: "epic", id: "e2", state: "downloading", percent: null }))
+        tryVerify(() => { const t = tile(win.contentItem, "Beta Game"); return t && t.stateText === "Installing" })
+        let bar = null
+        each(tile(win.contentItem, "Beta Game"), item => { if (!bar && item.indeterminate !== undefined) bar = item })
+        verify(bar, "no progress blade on the tile")
+        verify(bar.indeterminate)
+        verify(bar.active, "the tile sweep never runs without active")
+        win.close()
+    }
 }

@@ -109,6 +109,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     value: panel.progress && typeof panel.progress.percent === "number" ? panel.progress.percent / 100 : 0
                     indeterminate: !(panel.progress && typeof panel.progress.percent === "number")
+                    active: true
                 }
                 Label {
                     Layout.fillWidth: true

@@ -271,6 +271,7 @@ PageView {
                             Layout.fillWidth: true
                             visible: !!now.featuredInstall && now.featuredInstall.state !== "failed"
                             value: (now.featuredInstall?.percent || 0) / 100
+                            indeterminate: !!now.featuredInstall && now.featuredInstall.percent == null
                             active: visible
                         }
                         RowLayout {

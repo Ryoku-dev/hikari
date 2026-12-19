@@ -387,4 +387,19 @@ TestCase {
         verify(findText(win.contentItem, "0 running · 1 installing"))
         win.close()
     }
+
+    function test_percentlessInstallSweeps() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
+        // the opening downloading phase reports no percent; the blade must sweep
+        nativeBridge.daemonEvent("install.progress",
+            JSON.stringify({store: "epic", id: "g3", state: "downloading", percent: null}))
+        tryVerify(() => findText(win.contentItem, "Installing"))
+        let bar = null
+        each(win.contentItem, item => { if (!bar && item.indeterminate !== undefined) bar = item })
+        verify(bar, "no progress blade in the Now hero")
+        verify(bar.indeterminate, "a percent-less install draws a frozen bar")
+        verify(bar.active, "the sweep never runs without active")
+        win.close()
+    }
 }
