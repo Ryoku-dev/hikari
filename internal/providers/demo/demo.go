@@ -326,9 +326,20 @@ func sampleGames() []library.Game {
 		mk(steam, "demo-steam-2", "Udon Underground", library.RunnerSteam, "Linux", true, "15 GiB"),
 		mk(steam, "demo-steam-3", "Katsu Kart", library.RunnerSteam, "Linux", false, "22 GiB"),
 	}
+	// Played dates, one favourite and one pending update give the Now page
+	// something to resume and something to flag without a real library.
+	now := time.Now()
 	for i := range games {
 		if games[i].Installed {
 			games[i].InstallPath = "/opt/demo-games/" + games[i].ID
+			played := now.Add(-time.Duration(2+i*9) * time.Hour)
+			games[i].LastPlayed = &played
+		}
+		if games[i].ID == "demo-gog-1" {
+			games[i].Favorite = true
+		}
+		if games[i].ID == "demo-epic-2" {
+			games[i].UpdateAvailable = true
 		}
 		games[i].Executable = games[i].ID + "/Binaries/Win64/Game.exe"
 	}
