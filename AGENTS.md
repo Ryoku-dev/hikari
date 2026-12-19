@@ -48,6 +48,7 @@ the code is laid out, what must not break, and how to build and test it.
 | `internal/secrets/`, `internal/logging/`, `internal/update/`, `internal/archive/`, `internal/atomicfile/`, `internal/watcher/`, `internal/browserlogin/` | supporting services |
 | `frontend/web/` | React UI (Vite, vitest, Playwright) |
 | `frontend/host/` | the Wails window — **separate Go module** (`hikari/host`) |
+| `window/` | the native Qt Quick window — **separate Go module** (`hikari/window`), Lithic vendored; see `window/README.md` for the page conventions |
 | `packaging/` | desktop entries, systemd user unit, PKGBUILD, AppRun |
 | `scripts/` | build/release/install scripts |
 | `ai/` | design docs for the (not yet built) in-app agent; not the daemon |
@@ -71,6 +72,15 @@ frontend/scripts/build-host.sh                 # tsc + vite + link the host
 cd frontend/web && npm ci && npm test          # vitest unit tests
 frontend/scripts/dev-web.sh                     # Vite against a demo daemon
 frontend/scripts/dev-native.sh                  # demo daemon + window
+```
+
+Native QML window (needs Qt6 dev files, `pkg-config Qt6Quick`; its own module,
+so the commands above never build it):
+
+```sh
+scripts/build-window-qml.sh                     # -> window/build/hikari-ui
+make -C window test                             # Go tests + qmltestrunner offscreen
+scripts/capture-window.sh <outdir> about now    # PNGs per mode and style, demo daemon
 ```
 
 Release artifacts (`dist/`):
@@ -156,7 +166,8 @@ does not match the version argument.
 - Go version is pinned by `go.mod` (1.27.x) and CI runs `gofmt`, `go vet`,
   `go test`, `go build`. Run all four before claiming a change is done.
 - `frontend/host` is a separate module: `go build ./...` from the root does not
-  compile it. Use `frontend/scripts/build-host.sh`.
+  compile it. Use `frontend/scripts/build-host.sh`. The same goes for `window/`
+  (the native QML window): use `scripts/build-window-qml.sh`.
 - Tests must not touch the real `$HOME`: point `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and (when relevant)
   `HIKARI_HEROIC_CONFIG` at `t.TempDir()` first, as `cmd/hikarid/serve_test.go`
