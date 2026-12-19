@@ -232,6 +232,59 @@ TestCase {
         win.close()
     }
 
+    function test_searchHotkeysPreferThePageFilter() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const filter = findChild(win.contentItem, "librarySearch")
+        verify(filter, "no library filter field")
+        wait(100)
+        keyClick(Qt.Key_K, Qt.ControlModifier)
+        tryVerify(() => filter.activeFocus, 5000, "Ctrl+K did not focus the page filter")
+        win.navigate("about")
+        wait(100)
+        keyClick(Qt.Key_Slash)
+        const sidebar = findChild(win.contentItem, "sidebar")
+        tryVerify(() => sidebar.search.activeFocus, 5000, "'/' did not fall back to the page search")
+        win.close()
+    }
+
+    function test_slashTypesIntoAFocusedField() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const field = findChild(win.contentItem, "addTitle")
+        verify(field)
+        field.forceActiveFocus()
+        wait(100)
+        keyClick("/")
+        compare(field.text, "/", "the slash shortcut stole a keystroke from the field")
+        win.close()
+    }
+
+    function test_escapeLeavesDetailRoutes() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("game/epic/Test%20Game")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        wait(100)
+        keyClick(Qt.Key_Escape)
+        compare(win.routeKey, "library", "Escape did not leave the title page")
+        win.navigate("add-game/store")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        wait(100)
+        keyClick(Qt.Key_Escape)
+        compare(win.routeKey, "store", "Escape did not return to the add game origin")
+        // not while typing in a field
+        win.navigate("add-game")
+        tryCompare(findChild(win.contentItem, "stage"), "status", Loader.Ready)
+        const field = findChild(win.contentItem, "addTitle")
+        field.forceActiveFocus()
+        wait(100)
+        keyClick(Qt.Key_Escape)
+        compare(win.routeKey, "add-game", "Escape left the page mid-edit")
+        win.close()
+    }
+
     function test_replyToClosedPageIsDropped() {
         const win = createTemporaryObject(app, testCase)
         let delivered = false

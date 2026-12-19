@@ -18,6 +18,8 @@ Item {
         : contentState === 4 ? (hikari.wide ? rowList.listView : narrowFlick) : null
 
     property string query: ""
+    // the frame's Ctrl+K and '/' focus this filter before the sidebar page search
+    readonly property alias pageSearch: searchField
     property string filter: mode === "library" ? "installed" : "all"
     property bool explicitFilter: false
     property string sort: "title"

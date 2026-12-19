@@ -28,6 +28,11 @@ Window {
     onWideChanged: drawerOpen = false
 
     readonly property var pages: Pages.pages
+    // a text input holding the caret keeps its own keys ('/', Escape, undo)
+    readonly property bool typingFocus: {
+        const f = activeFocusItem
+        return !!f && f.cursorPosition !== undefined
+    }
     property string routeKey: "now"
     // The part after the key: "epic/<id>" for game, a game for mods.
     property string subpage: ""
@@ -66,6 +71,9 @@ Window {
     }
     function focusSearch() {
         if (question.visible) return
+        // the page's own filter first, as the web focuses its search input
+        const field = stage.item?.pageSearch
+        if (field) { field.forceActiveFocus(); field.selectAll(); return }
         if (!wide) drawerOpen = true
         sidebar.search.forceActiveFocus()
         sidebar.search.selectAll()
@@ -149,7 +157,16 @@ Window {
 
     Shortcut { sequence: "Ctrl+K"; onActivated: hikari.focusSearch() }
     Shortcut { sequence: "Ctrl+F"; onActivated: hikari.focusSearch() }
+    // '/' mirrors Ctrl+K but never steals the slash from a field being typed in
+    Shortcut { sequence: "/"; enabled: !hikari.typingFocus; onActivated: hikari.focusSearch() }
     Shortcut { sequence: "Escape"; enabled: hikari.drawerOpen; onActivated: hikari.focusPage() }
+    // Escape unwinds a detail route back to its list, as the web hotkey does
+    Shortcut {
+        sequence: "Escape"
+        enabled: !hikari.drawerOpen && !question.visible && !hikari.typingFocus
+            && (hikari.routeKey === "game" || hikari.routeKey === "add-game")
+        onActivated: hikari.navigate(stage.item?.backRoute || "library")
+    }
     Shortcut { sequence: "Ctrl+Q"; onActivated: hikari.close() }
     Shortcut { sequence: "F5"; onActivated: hikari.refresh() }
     // a text field holding the caret claims Ctrl+Z before shortcuts are asked
