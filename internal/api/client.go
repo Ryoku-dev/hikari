@@ -3,9 +3,9 @@ package api
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -145,7 +145,9 @@ func (c *Client) AwaitEvent(method string, timeout time.Duration) (json.RawMessa
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return nil, errors.New("timed out waiting for event " + method)
+			// Same shape as the socket read deadline below, so callers treat
+			// either expiry as a timeout, not a disconnect.
+			return nil, fmt.Errorf("timed out waiting for event %s: %w", method, os.ErrDeadlineExceeded)
 		}
 		_ = c.conn.SetReadDeadline(deadline)
 		line, err := c.r.ReadString('\n')
