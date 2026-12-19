@@ -61,6 +61,7 @@ TestCase {
         nativeBridge.copied = ""
         nativeBridge.slowId = -1
         Lithic.reduceMotion = false
+        Lithic.undo = null
     }
 
     function each(item, visit) {
@@ -213,6 +214,21 @@ TestCase {
         verify(!findText(win.contentItem, "One."), "the oldest notice was not dropped")
         verify(findText(win.contentItem, "Two."))
         verify(findText(win.contentItem, "Four."))
+        win.close()
+    }
+
+    function test_ctrlZUndoesTheLatestNotice() {
+        const win = createTemporaryObject(app, testCase)
+        let undone = 0
+        win.notify("First.", "Undo", () => { undone = 1 })
+        win.notify("Second.", "Undo", () => { undone = 2 })
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(undone, 2, "Ctrl+Z did not undo the latest notice")
+        verify(!findText(win.contentItem, "Second."))
+        verify(findText(win.contentItem, "First."))
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(undone, 1)
+        verify(typeof Lithic.undo === "function", "the dialog's Undo shortcut has no host handler")
         win.close()
     }
 

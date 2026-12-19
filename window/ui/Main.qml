@@ -140,6 +140,8 @@ Window {
     }
     Component.onCompleted: {
         Hikari.bridge = nativeBridge
+        // the vendored dialog's Ctrl+Z calls the host's undo
+        Lithic.undo = hikari.undoLatest
         navigate(initialPage || "now")
         if (pendingLink) navigate("mods")
         Hikari.refreshStatus()
@@ -150,6 +152,8 @@ Window {
     Shortcut { sequence: "Escape"; enabled: hikari.drawerOpen; onActivated: hikari.focusPage() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: hikari.close() }
     Shortcut { sequence: "F5"; onActivated: hikari.refresh() }
+    // a text field holding the caret claims Ctrl+Z before shortcuts are asked
+    Shortcut { sequence: "Ctrl+Z"; enabled: !question.visible; onActivated: hikari.undoLatest() }
 
     Rectangle {
         anchors.fill: parent
