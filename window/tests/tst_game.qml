@@ -357,6 +357,27 @@ TestCase {
         win.close()
     }
 
+    function test_settingsDraftsSurviveTabSwitch() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const exe = findChild(win.contentItem, "exeField")
+        verify(exe)
+        exe.edited("/draft/exe")
+        verify(findChild(win.contentItem, "applyExe").visible)
+        // an unrelated settings reload keeps the unapplied edit
+        page.applySettings({launcher_args: "-console"}, "")
+        tryVerify(() => page.settings.launcher_args === "-console")
+        compare(page.exeDraft, "/draft/exe")
+        page.tab = 0
+        page.tab = 1
+        const again = findChild(win.contentItem, "exeField")
+        compare(again.path, "/draft/exe")
+        verify(findChild(win.contentItem, "applyExe").visible)
+        win.close()
+    }
+
     function test_winePickerAndProtonDownload() {
         const win = createTemporaryObject(app, testCase)
         const page = openGame(win)
