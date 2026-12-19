@@ -13,6 +13,9 @@ ColumnLayout {
     id: panel
     objectName: "installPanel"
 
+    Layout.fillWidth: true
+    Layout.minimumWidth: 0
+
     property var game: null
     property var info: null
     property var progress: null
@@ -122,6 +125,7 @@ ColumnLayout {
                     kind: "gold"
                     glyph: "download"
                     text: "Start install"
+                    objectName: "startInstall"
                     busy: panel.busy
                     enabled: panel.path.trim() !== ""
                     onClicked: panel.start()

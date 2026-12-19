@@ -238,11 +238,11 @@ TestCase {
         tryVerify(() => !!page.game)
         verify(findChild(win.contentItem, "startInstall"), "no install panel for an uninstalled title")
         verify(findText(win.contentItem, "Optional add-ons"))
-        // start the install with the default folder
+        // start the install in the folder the game record carries, as the web does
         findChild(win.contentItem, "startInstall").clicked()
         const installs = callsTo("game.install")
         compare(installs.length, 1)
-        compare(installs[0].path, "~/Games/Hikari")
+        compare(installs[0].path, "/opt/games/test")
         compare(installs[0].platform, "Windows")
         nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "Test Game", state: "downloading", percent: 42, bytes: "500MB"}))
         tryVerify(() => page.installProgress && page.installProgress.percent === 42)

@@ -16,6 +16,8 @@ ColumnLayout {
     property string status: ""
     property var percent: null
     property bool captureDone: false
+    // The game page's Settings tab reloads its Wine picker on this.
+    signal enginesChanged()
     // Only the capture harness sets this, to open the remove confirm.
     readonly property string captureState: Lithic.environment("LITHIC_CAPTURE_PATH")
         ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
@@ -71,6 +73,7 @@ ColumnLayout {
                     status = ""
                     load()
                     Hikari.refreshStatus()
+                    panel.enginesChanged()
                 }, error => {
                     busy = false
                     bad = true
@@ -97,6 +100,7 @@ ColumnLayout {
                 hikari.notify(text)
                 panel.load()
                 Hikari.refreshStatus()
+                panel.enginesChanged()
                 return
             }
             if (data.error) {

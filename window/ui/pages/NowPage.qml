@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import ".."
+import "library"
 import "now"
 import "now/now.js" as Now
 

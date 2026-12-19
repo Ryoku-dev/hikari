@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import Lithic
 import "../.."
+import "../settings"
 
 // The web Settings tab: launch option, executable and compatibility paths,
 // runtime switches and the installed Wine builds. Every change applies at
@@ -301,6 +302,7 @@ ColumnLayout {
         onPatch: (change, description) => tab.patch(change, description)
     }
 
+    SectionTitle { text: "Installed builds" }
     WinePanel {
         onEnginesChanged: tab.wineChanged()
     }

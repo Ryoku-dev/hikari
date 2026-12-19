@@ -3,8 +3,8 @@ import QtTest
 import Lithic
 import "../ui" as Frame
 
-// The game page's side panels on a local fake bridge: Wine builds, the
-// daemon log, the SteamGridDB key and the Nexus key dialog. Each loads in
+// The game page's side panels on a local fake bridge: the Wine builds and
+// the daemon log, shared parts the Settings page owns. Each loads in
 // the frame's own stage so the frame's confirm dialog and notices are real.
 TestCase {
     id: testCase
@@ -13,7 +13,6 @@ TestCase {
     property string initialPage: "about"
     property string initialLink: ""
 
-    property bool secretSet: false
     property bool failTail: false
 
     QtObject {
@@ -51,22 +50,6 @@ TestCase {
                 response(id, JSON.stringify({text: "the report"}), "")
                 return
             }
-            if (method === "settings.secretStatus") {
-                response(id, JSON.stringify({secrets: [
-                    {name: "steamgriddb", set: testCase.secretSet, encrypted: true, backend: "keyring"}
-                ]}), "")
-                return
-            }
-            if (method === "settings.setSecret") {
-                testCase.secretSet = true
-                response(id, JSON.stringify({secret: {name: p.name, set: true}, encryption: true}), "")
-                return
-            }
-            if (method === "settings.deleteSecret") {
-                testCase.secretSet = false
-                response(id, JSON.stringify({deleted: true}), "")
-                return
-            }
             response(id, "{}", "")
         }
         function copy(text) { copied = text }
@@ -85,7 +68,6 @@ TestCase {
         Frame.Hikari.version = ""
         nativeBridge.calls = []
         nativeBridge.copied = ""
-        secretSet = false
         failTail = false
     }
     function each(item, visit) {
@@ -107,9 +89,9 @@ TestCase {
     function callsTo(method) {
         return nativeBridge.calls.filter(c => c[0] === method).map(c => c[1])
     }
-    function loadPanel(win, name) {
+    function loadPanel(win, name, dir) {
         const stage = findChild(win.contentItem, "stage")
-        stage.source = "pages/game/" + name + ".qml"
+        stage.source = "pages/" + (dir || "game") + "/" + name + ".qml"
         tryCompare(stage, "status", Loader.Ready)
         return stage.item
     }
@@ -122,7 +104,7 @@ TestCase {
 
     function test_wineBuildsListAndRemove() {
         const win = createTemporaryObject(app, testCase)
-        const panel = loadPanel(win, "WinePanel")
+        const panel = loadPanel(win, "WinePanel", "settings")
         verify(findText(panel, "Proton 9"))
         verify(findText(panel, "Proton · hikari"))
         verify(findText(panel, "Wine · system"))
@@ -136,7 +118,7 @@ TestCase {
 
     function test_wineReleasesAndProgress() {
         const win = createTemporaryObject(app, testCase)
-        const panel = loadPanel(win, "WinePanel")
+        const panel = loadPanel(win, "WinePanel", "settings")
         findButton(panel, "Download Proton builds").clicked()
         tryVerify(() => callsTo("wine.releases").length === 1)
         verify(findText(panel, "v9.1"))
@@ -155,7 +137,7 @@ TestCase {
 
     function test_daemonLogAndReport() {
         const win = createTemporaryObject(app, testCase)
-        const panel = loadPanel(win, "DiagnosticsPanel")
+        const panel = loadPanel(win, "DiagnosticsPanel", "settings")
         tryVerify(() => panel.lines.length === 2)
         compare(panel.path, "/tmp/hikarid.log")
         findButton(panel, "Refresh").clicked()
@@ -168,59 +150,9 @@ TestCase {
     function test_daemonLogError() {
         failTail = true
         const win = createTemporaryObject(app, testCase)
-        const panel = loadPanel(win, "DiagnosticsPanel")
+        const panel = loadPanel(win, "DiagnosticsPanel", "settings")
         tryVerify(() => panel.error === "log boom")
         verify(findText(panel, "log boom"))
-        win.close()
-    }
-
-    function test_secretStoreAndForget() {
-        const win = createTemporaryObject(app, testCase)
-        const panel = loadPanel(win, "SecretPanel")
-        tryVerify(() => callsTo("settings.secretStatus").length === 1)
-        compare(panel.hasKey, false)
-        let field = null
-        each(win.contentItem, item => { if (!field && item.secret === true) field = item })
-        verify(field, "no secret field")
-        field.text = "sgdb-key-123"
-        field.textEdited()
-        findButton(panel, "Store key").clicked()
-        const sets = callsTo("settings.setSecret")
-        compare(sets.length, 1)
-        compare(sets[0].name, "steamgriddb")
-        compare(sets[0].value, "sgdb-key-123")
-        tryCompare(panel, "hasKey", true)
-        findButton(panel, "Forget").clicked()
-        confirmDialog(win)
-        compare(callsTo("settings.deleteSecret").length, 1)
-        tryCompare(panel, "hasKey", false)
-        win.close()
-    }
-
-    function test_nexusKeyDialog() {
-        const win = createTemporaryObject(app, testCase)
-        const dialog = loadPanel(win, "NexusKeyDialog")
-        dialog.open()
-        tryCompare(dialog, "visible", true)
-        let field = null
-        each(win.contentItem, item => { if (!field && item.secret === true) field = item })
-        verify(field, "no key field")
-        const early = findButton(win.contentItem, "Store key")
-        verify(early)
-        verify(!early.enabled, "a short key must not store")
-        field.text = "abcdefghi"
-        field.textEdited()
-        // the actions rebuild when the key changes, so find the plaque again
-        const store = findButton(win.contentItem, "Store key")
-        verify(store)
-        tryCompare(store, "enabled", true)
-        store.clicked()
-        const sets = callsTo("mods.nexus")
-        compare(sets.length, 1)
-        compare(sets[0].action, "set")
-        compare(sets[0].key, "abcdefghi")
-        tryVerify(() => callsTo("mods.account").length === 1)
-        tryCompare(dialog, "visible", false)
         win.close()
     }
 }

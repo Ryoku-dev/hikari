@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import "../.."
+import "../library"
 import "Format.js" as Format
 
 // The title's hero: cover, name, store line, install progress, the crash
@@ -40,7 +41,7 @@ Slab {
             spacing: LithicTokens.space.s4
             visible: hikari.wide
 
-            CoverArt { game: hero.game }
+            GameArt { game: hero.game }
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -53,7 +54,7 @@ Slab {
             Layout.minimumWidth: 0
             spacing: LithicTokens.space.s2
             visible: !hikari.wide
-            CoverArt {
+            GameArt {
                 game: hero.game
                 Layout.alignment: Qt.AlignHCenter
             }

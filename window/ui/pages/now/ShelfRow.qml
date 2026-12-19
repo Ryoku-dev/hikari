@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Templates as T
 import Lithic
+import "../library"
 import "now.js" as Now
 
 // One quick-launch title on the house row plane. The library Tablet hides
@@ -39,12 +40,11 @@ T.AbstractButton {
     contentItem: Item {
         GameArt {
             id: mark
-            thumb: true
+            variant: "thumb"
             game: row.game
             x: Lithic.style.size.tabletInsetLeft
             anchors.verticalCenter: parent.verticalCenter
             width: row.artSize
-            height: row.artSize
         }
         Column {
             anchors.left: mark.right

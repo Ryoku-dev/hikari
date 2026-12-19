@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import "../.."
+import "../library"
 import "Format.js" as Format
 
 // The web Overview tab: the install panel while the title is not installed,

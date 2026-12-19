@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import "../.."
+import "../settings"
 import "Format.js" as Format
 
 // The web Command & Logs tab: the dry-run command the daemon builds without
