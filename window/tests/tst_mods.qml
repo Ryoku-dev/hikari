@@ -343,6 +343,23 @@ TestCase {
         win.close()
     }
 
+    function test_failedToggleRestoresSwitch() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findToggle(win.contentItem, "Toggle SkyUI"), 5000)
+        const knob = findToggle(win.contentItem, "Toggle SkyUI")
+        compare(knob.checked, true)
+        nativeBridge.failMethod = "mods.toggle"
+        knob.click()
+        tryVerify(() => findText(win.contentItem, "Mods error: the backend said no"), 5000)
+        // the row refetches and the switch shows the true state again
+        tryVerify(() => {
+            const k = findToggle(win.contentItem, "Toggle SkyUI")
+            return k && k.checked === true
+        }, 5000)
+        win.close()
+    }
+
     function test_browseSignInSearchSortAndMore() {
         nativeBridge.morePages = true
         const win = openMods()

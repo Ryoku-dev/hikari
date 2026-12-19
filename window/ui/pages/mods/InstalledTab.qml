@@ -75,7 +75,12 @@ ColumnLayout {
                 + ". Deploy to apply to the game folder.",
                 () => Hikari.call("mods.toggle", Object.assign({}, target, {name: name}),
                     () => tab.reloadRequested(), error => tab.failed(error)))
-        }, error => tab.failed(error))
+        }, error => {
+            // The switch flips itself on click; refetch so the row shows the
+            // real enabled state again.
+            tab.reloadRequested()
+            tab.failed(error)
+        })
     }
 
     function removeMod(name) {
@@ -236,11 +241,22 @@ ColumnLayout {
             RowLayout {
                 spacing: LithicTokens.space.s3
                 Toggle {
-                    checked: modelData.enabled
+                    id: knob
                     enabled: !tab.busy
                     Accessible.name: "Toggle " + modelData.name
                     Layout.alignment: Qt.AlignVCenter
-                    onToggled: tab.toggle(modelData.name)
+                    // Controlled like the web switch: a click never flips the
+                    // row itself, the refetched enabled state does, so a
+                    // failed toggle cannot leave the switch lying.
+                    onToggled: {
+                        knob.checked = modelData.enabled
+                        tab.toggle(modelData.name)
+                    }
+                }
+                Binding {
+                    target: knob
+                    property: "checked"
+                    value: modelData.enabled
                 }
                 Action {
                     text: "Uninstall"
