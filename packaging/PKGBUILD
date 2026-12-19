@@ -4,7 +4,7 @@ pkgver=0.9.4
 pkgrel=1
 pkgdesc="Game launcher: daemon, CLI and the native Qt window (legendary, gogdl, nile, steam, umu)"
 arch=('x86_64')
-url="https://github.com/dodo986"
+url="https://github.com/Ryoku-dev/hikari"
 license=('GPL-3.0-or-later')
 # The bridge links Qt6Core/Gui/Qml/Quick (window/qt.go); the QML parts also
 # use Controls, Layouts, Dialogs, Shapes and Effects, all in qt6-declarative.
