@@ -127,21 +127,18 @@ ColumnLayout {
 
     Repeater {
         model: browse.result ? browse.result.results ?? [] : []
-        delegate: Tablet {
+        delegate: BrowseRow {
             required property var modelData
+            objectName: "browseRow"
             Layout.fillWidth: true
-            title: modelData.name
+            mod: modelData
             facts: [modelData.author || "Unknown author",
                     browse.day(modelData.updated || modelData.created),
                     modelData.version,
                     browse.compact(modelData.downloads) + " downloads",
                     browse.compact(modelData.endorsements) + " endorsements"].filter(Boolean).join(" · ")
-            tone: modelData.adult ? "failed" : "idle"
-            claim: modelData.adult ? "Adult" : ""
-            actionText: "Files"
-            actionKind: "line"
-            onActionTriggered: browse.openMod(modelData)
             onClicked: browse.openMod(modelData)
+            onFiles: browse.openMod(modelData)
         }
     }
 

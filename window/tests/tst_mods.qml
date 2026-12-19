@@ -323,6 +323,7 @@ TestCase {
         tryVerify(() => callCount("mods.toggle") === 1)
         compare(lastParams("mods.toggle").name, "SkyUI")
         compare(lastParams("mods.toggle").game, "skyrim_se")
+        tryVerify(() => findButton(win.contentItem, "Uninstall"), 5000)
         const uninstall = findButton(win.contentItem, "Uninstall")
         verify(uninstall)
         uninstall.clicked()
@@ -580,6 +581,34 @@ TestCase {
             const button = findButton(win.contentItem, "Sign out")
             return !button || !button.visible
         }, 5000)
+        win.close()
+    }
+
+    function test_browseRowPictureOnlyWhenGiven() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        view.tabIndex = 1
+        const browse = findChild(win.contentItem, "browseTab")
+        tryVerify(() => findButton(browse, "SkyUI"), 5000)
+        // without a picture the row carries no leading slot at all
+        let row = findChild(browse, "browseRow")
+        verify(row, "no browse row")
+        const slot = findChild(row, "browsePicture")
+        verify(slot, "no picture slot part")
+        verify(!slot.visible, "an empty leading slot is drawn without a picture")
+        compare(findChild(row, "browseCopy").x, Lithic.style.size.tabletInsetLeft)
+        // a picture the daemon gives is shown, and the copy moves behind it
+        nativeBridge.browseFixture[0].picture_url = Qt.resolvedUrl("../../packaging/hikari.png").toString()
+        browse.search(0, true, "", browse.sorts[browse.sortIndex])
+        tryVerify(() => {
+            const r = findChild(browse, "browseRow")
+            return r && findChild(r, "browsePicture").visible
+        }, 5000)
+        row = findChild(browse, "browseRow")
+        verify(findChild(row, "browseCopy").x > Lithic.style.size.tabletInsetLeft)
+        delete nativeBridge.browseFixture[0].picture_url
         win.close()
     }
 }
