@@ -118,4 +118,13 @@ for _ in $(seq 1 40); do
 	sleep 0.1
 done
 
+# The window runs against the Qt bundled in this image, not the host's. Point
+# it at the bundled libraries, plugins and QML modules (linuxdeploy-plugin-qt).
+# The daemon was started above, so these only reach the window.
+LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+QT_PLUGIN_PATH="$here/usr/plugins"
+QML2_IMPORT_PATH="$here/usr/qml"
+QML_IMPORT_PATH="$here/usr/qml"
+export LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH QML_IMPORT_PATH
+
 exec "$bin/hikari-ui" "$@"
