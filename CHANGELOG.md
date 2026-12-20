@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0
+## 0.10.1
 
 The window is now the native Qt Quick one. The React/WebKitGTK window and its
 Wails host are gone.
