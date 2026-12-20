@@ -290,6 +290,44 @@ func TestFindInstallerPicksTheNewestReleaseWithAnAppImage(t *testing.T) {
 	}
 }
 
+// unstable-dev publishes prereleases that carry an AppImage too; a stable
+// install must skip them and take the newest stable release instead.
+func TestFindInstallerSkipsPrereleases(t *testing.T) {
+	pre := "hikari-v0.9.2-x86_64.AppImage"
+	stable := "hikari-v0.9.1-x86_64.AppImage"
+	prerelease := releaseFactory("v0.9.2", false, pre, pre+".sha256")
+	prerelease["prerelease"] = true
+	server := releaseServer(t, []map[string]any{
+		prerelease,
+		releaseFactory("v0.9.1", false, stable, stable+".sha256"),
+	}, nil)
+	defer server.Close()
+	checker := New("Ryoku-dev/hikari")
+	checker.Base = server.URL
+
+	install, err := checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if install == nil || install.Version != "0.9.1" {
+		t.Fatalf("install = %+v, want the stable 0.9.1", install)
+	}
+
+	// With only a prerelease available there is nothing to install.
+	only := releaseFactory("v0.9.2", false, pre, pre+".sha256")
+	only["prerelease"] = true
+	server2 := releaseServer(t, []map[string]any{only}, nil)
+	defer server2.Close()
+	checker.Base = server2.URL
+	install, err = checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if install != nil {
+		t.Fatalf("a prerelease was offered: %+v", install)
+	}
+}
+
 func TestFindInstallerIsQuietWhenNothingIsNewer(t *testing.T) {
 	name := "hikari-v0.9.0-x86_64.AppImage"
 	server := releaseServer(t, []map[string]any{
