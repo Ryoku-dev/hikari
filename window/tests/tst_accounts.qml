@@ -269,15 +269,16 @@ TestCase {
     }
 
     function test_reconnectReloadsSessions() {
-        nativeBridge.hold["auth.status"] = true
+        // Sessions now come from daemon.status; a first read that fails while
+        // the daemon is starting must be retried when it goes live.
+        nativeBridge.hold["daemon.status"] = true
         const win = createTemporaryObject(app, testCase)
-        tryVerify(() => called("auth.status").length === 1)
-        verify(findText(win.contentItem, "Not signed in"))
-        nativeBridge.finish("auth.status", "the daemon is still starting")
+        tryVerify(() => called("daemon.status").length >= 1)
+        nativeBridge.finish("daemon.status", "the daemon is still starting")
         nativeBridge.hold = {}
-        const before = called("auth.status").length
+        const before = called("daemon.status").length
         nativeBridge.daemonEvent("daemon.state", JSON.stringify({state: "live"}))
-        tryVerify(() => called("auth.status").length > before)
+        tryVerify(() => called("daemon.status").length > before)
         tryVerify(() => findText(win.contentItem, "tester"))
         win.close()
     }
