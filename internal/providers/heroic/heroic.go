@@ -35,6 +35,18 @@ func New(roots ...string) *Importer {
 
 func (i *Importer) Store() string { return library.StoreHeroic }
 
+// Found reports whether any of Heroic's config trees (native or Flatpak) is on
+// this PC. The import has no login to check, so daemon.status uses this to say
+// found or not found.
+func (i *Importer) Found() bool {
+	for _, root := range i.roots {
+		if st, err := os.Stat(root); err == nil && st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 type HeroicGameInfo struct {
 	AppName     string `json:"app_name"`
 	Runner      string `json:"runner"`

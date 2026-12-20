@@ -330,3 +330,16 @@ func TestCorruptManifestIsSkipped(t *testing.T) {
 		t.Fatalf("games = %+v, want the good game only", games)
 	}
 }
+
+func TestFoundReportsSteamOnThisPC(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "absent")
+	if NewWithRoots(root).Found() {
+		t.Error("Found = true with no Steam root, want false")
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !NewWithRoots(root).Found() {
+		t.Error("Found = false with a Steam root present, want true")
+	}
+}

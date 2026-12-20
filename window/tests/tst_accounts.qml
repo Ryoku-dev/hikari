@@ -5,7 +5,10 @@ import "../ui" as Frame
 import "../ui/pages/library" as Lib
 
 // Accounts on a local fake bridge: the session rows, the automatic login
-// falling back to the manual code flow, sign-out and the Nexus session.
+// falling back to the manual code flow, sign-out, the import sources the
+// daemon reports (including one the page has never heard of) and the Nexus
+// session. The source list comes from daemon.status, the same copy About
+// reads, so the two pages cannot disagree.
 TestCase {
     id: testCase
     name: "AccountsPage"
@@ -21,6 +24,7 @@ TestCase {
         property string opened: ""
         property bool epicIn: true
         property bool gogIn: false
+        property bool heroicFound: true
         property bool nexusStored: false
         property var hold: ({})
         property var pending: ({})
@@ -34,11 +38,26 @@ TestCase {
         }
         function answer(id, method, params) {
             const p = JSON.parse(params)
-            if (method === "auth.status") {
-                response(id, JSON.stringify({stores: {
-                    epic: {logged_in: epicIn, user: epicIn ? "tester" : ""},
-                    gog: {logged_in: gogIn, user: gogIn ? "tester" : ""},
-                    amazon: {logged_in: false}}}), "")
+            if (method === "daemon.status") {
+                response(id, JSON.stringify({version: "0.9.4", commit: "", uptime_seconds: 12,
+                    socket: "/run/hikari.sock", stores: [
+                        {store: "epic", login: true, refresh: true,
+                         logged_in: epicIn, user: epicIn ? "tester" : ""},
+                        {store: "gog", login: true, refresh: true,
+                         logged_in: gogIn, user: gogIn ? "tester" : ""},
+                        {store: "amazon", login: true, refresh: true, logged_in: false},
+                        {store: "heroic", found: heroicFound},
+                        {store: "steam", found: false},
+                        {store: "local", found: true},
+                        // A source the page has never heard of: it must still show.
+                        {store: "lutris", found: true, refresh: true}
+                    ]}), "")
+                return
+            }
+            if (method === "library.refresh") {
+                const refreshed = {}
+                refreshed[p.store] = 4
+                response(id, JSON.stringify({refreshed}), "")
                 return
             }
             if (method === "mods.account") {
@@ -96,6 +115,7 @@ TestCase {
         nativeBridge.opened = ""
         nativeBridge.epicIn = true
         nativeBridge.gogIn = false
+        nativeBridge.heroicFound = true
         nativeBridge.nexusStored = false
         nativeBridge.hold = {}
         nativeBridge.pending = {}
@@ -143,8 +163,8 @@ TestCase {
 
     function test_loginFallsBackToManualFlow() {
         const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-gog"))
         const slab = findChild(win.contentItem, "store-gog")
-        verify(slab)
         findButton(slab, "Log in").clicked()
         tryVerify(() => called("auth.login.auto").length === 1)
         const field = findChild(slab, "code-gog")
@@ -190,6 +210,7 @@ TestCase {
 
     function test_emptyCodeIsRefused() {
         const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-gog"))
         const slab = findChild(win.contentItem, "store-gog")
         findButton(slab, "Log in").clicked()
         const field = findChild(slab, "code-gog")
@@ -202,6 +223,7 @@ TestCase {
 
     function test_cancelFlow() {
         const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-gog"))
         const slab = findChild(win.contentItem, "store-gog")
         findButton(slab, "Log in").clicked()
         const field = findChild(slab, "code-gog")
@@ -214,6 +236,7 @@ TestCase {
 
     function test_signOut() {
         const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-epic"))
         const slab = findChild(win.contentItem, "store-epic")
         tryVerify(() => findText(slab, "Connected"))
         findButton(slab, "Log out").clicked()
@@ -238,10 +261,10 @@ TestCase {
 
     function test_authChangedReloads() {
         const win = createTemporaryObject(app, testCase)
-        tryVerify(() => called("auth.status").length >= 1)
-        const before = called("auth.status").length
+        tryVerify(() => called("daemon.status").length >= 1)
+        const before = called("daemon.status").length
         nativeBridge.daemonEvent("auth.changed", JSON.stringify({store: "epic", logged_in: false}))
-        tryVerify(() => called("auth.status").length > before)
+        tryVerify(() => called("daemon.status").length > before)
         win.close()
     }
 
@@ -262,6 +285,7 @@ TestCase {
     function test_slowLoginWaitsWithoutBlocking() {
         nativeBridge.hold["auth.login.auto"] = true
         const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-gog"))
         const slab = findChild(win.contentItem, "store-gog")
         findButton(slab, "Log in").clicked()
         const waiting = findChild(slab, "waiting-gog")
@@ -276,6 +300,93 @@ TestCase {
         const field = findChild(slab, "code-gog")
         tryCompare(field, "visible", true)
         verify(!waiting.active)
+        win.close()
+    }
+
+    // Regression: Heroic showed in About's store list but not in Accounts,
+    // which hardcoded the three sign-in stores. Every import source the
+    // daemon reports must show with an honest found state and what it brings.
+    function test_importSourcesShowFoundState() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "import-heroic"))
+        const heroic = findChild(win.contentItem, "import-heroic")
+        verify(findText(heroic, "Heroic"))
+        verify(findText(heroic, "Imports your Heroic games"))
+        verify(findText(heroic, "Found"))
+        const steam = findChild(win.contentItem, "import-steam")
+        verify(steam)
+        verify(findText(steam, "Not found"))
+        const local = findChild(win.contentItem, "import-local")
+        verify(local)
+        verify(findText(local, "Local games"))
+        verify(findText(local, "Games you added to Hikari yourself"))
+        verify(findText(local, "Found"))
+        win.close()
+    }
+
+    // A source added to the daemon later (here Lutris) must appear without
+    // any per-source code in the page.
+    function test_unknownSourceAppearsWithoutCode() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "import-lutris"))
+        const row = findChild(win.contentItem, "import-lutris")
+        verify(findText(row, "Lutris"))
+        verify(findText(row, "Imports your Lutris games"))
+        verify(findText(row, "Found"))
+        win.close()
+    }
+
+    function test_importRefreshWhereSupported() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "import-lutris"))
+        const lutris = findChild(win.contentItem, "import-lutris")
+        const heroic = findChild(win.contentItem, "import-heroic")
+        // The daemon reports Refresh support per store; heroic has none.
+        verify(!findButton(heroic, "Refresh"))
+        findButton(lutris, "Refresh").clicked()
+        tryVerify(() => called("library.refresh").some(c => JSON.parse(c[1]).store === "lutris"))
+        tryVerify(() => findText(win.contentItem, "Lutris refreshed, 4 games"))
+        win.close()
+    }
+
+    function test_foundStateFollowsDaemon() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "import-heroic"))
+        verify(findText(findChild(win.contentItem, "import-heroic"), "Found"))
+        nativeBridge.heroicFound = false
+        nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "heroic"}))
+        tryVerify(() => findText(findChild(win.contentItem, "import-heroic"), "Not found"))
+        win.close()
+    }
+
+    // A status refresh while a code flow is open must not rebuild the row
+    // and throw away the pasted code.
+    function test_statusRefreshKeepsOpenCodeFlow() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-gog"))
+        const slab = findChild(win.contentItem, "store-gog")
+        findButton(slab, "Log in").clicked()
+        const field = findChild(slab, "code-gog")
+        tryCompare(field, "visible", true)
+        field.text = "abc"
+        Frame.Hikari.refreshStatus()
+        tryVerify(() => called("daemon.status").length >= 2)
+        const after = findChild(win.contentItem, "code-gog")
+        verify(after)
+        verify(after.visible)
+        compare(after.text, "abc")
+        win.close()
+    }
+
+    // About and Accounts read the same daemon.status copy, so every source
+    // listed on one is listed on the other.
+    function test_aboutAndAccountsAgree() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "import-heroic"))
+        win.navigate("about")
+        tryVerify(() => findText(win.contentItem, "heroic"))
+        verify(findText(win.contentItem, "lutris"))
+        verify(findText(win.contentItem, "local"))
         win.close()
     }
 }

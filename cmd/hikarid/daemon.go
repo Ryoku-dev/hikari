@@ -336,6 +336,7 @@ func (d *daemon) handleStatus(c context.Context, params json.RawMessage) (any, e
 	for _, p := range d.library.Providers() {
 		entry := map[string]any{"store": p.Store(), "available": true}
 		if auth, ok := p.(library.Authenticator); ok {
+			entry["login"] = true
 			st, err := auth.AuthStatus(c)
 			if err == nil {
 				entry["logged_in"] = st.LoggedIn
@@ -343,6 +344,15 @@ func (d *daemon) handleStatus(c context.Context, params json.RawMessage) (any, e
 					entry["user"] = st.User
 				}
 			}
+		}
+		if _, ok := p.(library.Refresher); ok {
+			entry["refresh"] = true
+		}
+		// Import sources with no sign-in say whether they exist on this PC,
+		// so the Accounts page can show found or not found without knowing
+		// each source. A source that cannot say leaves the field out.
+		if f, ok := p.(interface{ Found() bool }); ok {
+			entry["found"] = f.Found()
 		}
 		stores = append(stores, entry)
 	}
