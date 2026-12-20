@@ -17,7 +17,7 @@ import (
 func commitsServer(t *testing.T, shas []string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/repos/dodo986/hikari/commits") {
+		if !strings.HasPrefix(r.URL.Path, "/repos/Ryoku-dev/hikari/commits") {
 			http.NotFound(w, r)
 			return
 		}
@@ -38,10 +38,16 @@ func commitsServer(t *testing.T, shas []string) *httptest.Server {
 	}))
 }
 
+func TestNewDefaultsToTheRyokuRepo(t *testing.T) {
+	if got := New("").Repo; got != "Ryoku-dev/hikari" {
+		t.Fatalf("default repo = %q, want Ryoku-dev/hikari", got)
+	}
+}
+
 func TestCheckCountsTheCommitsSinceTheBuild(t *testing.T) {
 	server := commitsServer(t, []string{"cccc2222aaaa", "bbbb1111aaaa", "aaaa0000aaaa"})
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	checker.Base = server.URL
 
 	info, err := checker.Check(context.Background(), "0.8.2", "aaaa0000")
@@ -110,7 +116,7 @@ func TestCheckAcceptsAFullCommitAgainstAShortOne(t *testing.T) {
 func TestSourceFetchesTheCommitArchive(t *testing.T) {
 	body := []byte("pretend tarball")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/dodo986/hikari/tar.gz/cccc2222aaaa" {
+		if r.URL.Path != "/Ryoku-dev/hikari/tar.gz/cccc2222aaaa" {
 			http.NotFound(w, r)
 			return
 		}
@@ -153,7 +159,7 @@ func TestCheckDoesNotReportANegativeCount(t *testing.T) {
 	}
 	server := commitsServer(t, shas)
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	checker.Base = server.URL
 
 	info, err := checker.Check(context.Background(), "0.8.2", "oldbuild")
@@ -191,7 +197,7 @@ func releaseServer(t *testing.T, releases []map[string]any, files map[string][]b
 	var base string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/repos/dodo986/hikari/releases"):
+		case strings.HasPrefix(r.URL.Path, "/repos/Ryoku-dev/hikari/releases"):
 			if got := r.URL.Query().Get("per_page"); got != "30" {
 				t.Errorf("asked for %q per page", got)
 			}
@@ -263,7 +269,7 @@ func TestFindInstallerPicksTheNewestReleaseWithAnAppImage(t *testing.T) {
 	}
 	server := releaseServer(t, releases, nil)
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	checker.Base = server.URL
 
 	install, err := checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
@@ -284,13 +290,51 @@ func TestFindInstallerPicksTheNewestReleaseWithAnAppImage(t *testing.T) {
 	}
 }
 
+// unstable-dev publishes prereleases that carry an AppImage too; a stable
+// install must skip them and take the newest stable release instead.
+func TestFindInstallerSkipsPrereleases(t *testing.T) {
+	pre := "hikari-v0.9.2-x86_64.AppImage"
+	stable := "hikari-v0.9.1-x86_64.AppImage"
+	prerelease := releaseFactory("v0.9.2", false, pre, pre+".sha256")
+	prerelease["prerelease"] = true
+	server := releaseServer(t, []map[string]any{
+		prerelease,
+		releaseFactory("v0.9.1", false, stable, stable+".sha256"),
+	}, nil)
+	defer server.Close()
+	checker := New("Ryoku-dev/hikari")
+	checker.Base = server.URL
+
+	install, err := checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if install == nil || install.Version != "0.9.1" {
+		t.Fatalf("install = %+v, want the stable 0.9.1", install)
+	}
+
+	// With only a prerelease available there is nothing to install.
+	only := releaseFactory("v0.9.2", false, pre, pre+".sha256")
+	only["prerelease"] = true
+	server2 := releaseServer(t, []map[string]any{only}, nil)
+	defer server2.Close()
+	checker.Base = server2.URL
+	install, err = checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if install != nil {
+		t.Fatalf("a prerelease was offered: %+v", install)
+	}
+}
+
 func TestFindInstallerIsQuietWhenNothingIsNewer(t *testing.T) {
 	name := "hikari-v0.9.0-x86_64.AppImage"
 	server := releaseServer(t, []map[string]any{
 		releaseFactory("v0.9.0", false, name, name+".sha256"),
 	}, nil)
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	checker.Base = server.URL
 
 	for _, current := range []string{"0.9.0", "1.0.0"} {
@@ -312,7 +356,7 @@ func TestFindInstallerNeedsTheChecksumBesideTheAppImage(t *testing.T) {
 		releaseFactory("v0.9.1", false, name),
 	}, nil)
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	checker.Base = server.URL
 
 	install, err := checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
@@ -330,7 +374,7 @@ func TestFindInstallerFallsBackToTheOnlyAppImage(t *testing.T) {
 		releaseFactory("v0.9.1", false, name, name+".sha256"),
 	}, nil)
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	checker.Base = server.URL
 
 	install, err := checker.FindInstaller(context.Background(), "0.9.0", "x86_64")
@@ -349,7 +393,7 @@ func TestChecksumReadsTheSidecar(t *testing.T) {
 		"junk.sha256":            []byte("not a digest\n"),
 	})
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 
 	got, err := checker.Checksum(context.Background(), Asset{Name: "hikari.AppImage.sha256", URL: server.URL + "/dl/hikari.AppImage.sha256"})
 	if err != nil {
@@ -369,7 +413,7 @@ func TestDownloadOnlyLeavesAWholeVerifiedFile(t *testing.T) {
 	digest := hex.EncodeToString(sum[:])
 	server := releaseServer(t, nil, map[string][]byte{"hikari.AppImage": body})
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 
 	dir := t.TempDir()
 	dest := filepath.Join(dir, ".hikari.AppImage.update")
@@ -399,7 +443,7 @@ func TestDownloadRefusesAFileThatDoesNotMatch(t *testing.T) {
 		"badexact.AppImage": body,
 	})
 	defer server.Close()
-	checker := New("dodo986/hikari")
+	checker := New("Ryoku-dev/hikari")
 	dir := t.TempDir()
 
 	for _, c := range []struct {

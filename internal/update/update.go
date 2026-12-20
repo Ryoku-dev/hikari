@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const defaultRepo = "dodo986/hikari"
+const defaultRepo = "Ryoku-dev/hikari"
 
 type Info struct {
 	Current string `json:"current"`
@@ -252,11 +252,12 @@ func (c *Checker) Source(ctx context.Context, info Info, dest string, progress f
 // Release is one published GitHub release, trimmed to what an in-place update
 // needs: its version, its notes and the files it carries.
 type Release struct {
-	Tag    string  `json:"tag_name"`
-	Body   string  `json:"body"`
-	URL    string  `json:"html_url"`
-	Draft  bool    `json:"draft"`
-	Assets []Asset `json:"assets"`
+	Tag        string  `json:"tag_name"`
+	Body       string  `json:"body"`
+	URL        string  `json:"html_url"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+	Assets     []Asset `json:"assets"`
 }
 
 // Asset is one file attached to a release.
@@ -348,7 +349,9 @@ func (c *Checker) FindInstaller(ctx context.Context, current, arch string) (*Ins
 		return nil, err
 	}
 	for _, rel := range releases {
-		if rel.Draft {
+		// unstable-dev prereleases carry an AppImage too, but a stable install
+		// only moves to a stable release.
+		if rel.Draft || rel.Prerelease {
 			continue
 		}
 		version := strings.TrimPrefix(strings.TrimSpace(rel.Tag), "v")

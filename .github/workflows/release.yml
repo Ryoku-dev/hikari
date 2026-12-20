@@ -1,13 +1,18 @@
 name: release
 
+# A push to main publishes a stable release, a push to unstable-dev a
+# prerelease. Ryoku's desktop installs the Arch package from these releases;
+# the in-app updater takes the AppImage and tarball. Releases are cut only from
+# tags this workflow creates, never from a tag pushed by hand.
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [main, unstable-dev]
   workflow_dispatch:
 
+# One release run at a time across both branches, so two pushes cannot race to
+# create the same tag.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -15,11 +20,13 @@ permissions:
 
 jobs:
   check:
+    if: github.ref_name == 'main' || github.ref_name == 'unstable-dev'
     runs-on: ubuntu-latest
     outputs:
-      release: ${{ steps.meta.outputs.release }}
+      action: ${{ steps.meta.outputs.action }}
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,37 +38,76 @@ jobs:
         run: |
           set -euo pipefail
           out() { echo "$1" >> "$GITHUB_OUTPUT"; }
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            tag="${GITHUB_REF_NAME}"
-            version="${tag#v}"
-            out "release=true"
-            out "tag=$tag"
-            out "version=$version"
-            exit 0
-          fi
+          branch="$GITHUB_REF_NAME"
+          prerelease=true
+          [ "$branch" != main ] || prerelease=false
+          out "prerelease=$prerelease"
 
-          daemon_ver="$(sed -n \
-          's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+          # The version lives in the daemon; the PKGBUILD must agree with it or
+          # the package asset would not match the release tag.
+          version="$(sed -n \
+            's/^[[:space:]]*version = "\([^"]*\)".*/\1/p' \
             cmd/hikarid/main.go | head -n1)"
-
-          is_semver() {
-            [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
-          }
-
-          version=""
-          if is_semver "$daemon_ver"; then
-            version="$daemon_ver"
-          else
-            echo "skip: no valid release version found (daemon='$daemon_ver')"
-            out "release=false"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "skip: no valid release version found (daemon='$version')"
+            out "action=skip"
             exit 0
           fi
-
+          pkgver="$(sed -n 's/^pkgver=//p' packaging/PKGBUILD)"
+          pkgrel="$(sed -n 's/^pkgrel=//p' packaging/PKGBUILD)"
+          if [ "$pkgver" != "$version" ]; then
+            echo "PKGBUILD pkgver=$pkgver != daemon version $version" >&2
+            exit 1
+          fi
           tag="v$version"
-          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
-            gh release view "$tag" >/dev/null 2>&1; then
-            echo "skip: $tag already exists"
-            out "release=false"
+          out "tag=$tag"
+          out "version=$version"
+
+          # Every release carries the Arch package for Ryoku's installer, the
+          # tarball and AppImage for the in-app updater, and the source archive,
+          # each with its sha256 sidecar.
+          assets=()
+          for a in "hikari-$version-$pkgrel-x86_64.pkg.tar.zst" \
+                   "hikari-$tag-x86_64.tar.gz" \
+                   "hikari-$tag-x86_64.AppImage" \
+                   "hikari-$version.tar.gz"; do
+            assets+=("$a" "$a.sha256")
+          done
+
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            if ! git merge-base --is-ancestor "refs/tags/$tag" HEAD; then
+              echo "skip: $tag is not on $branch"
+              out "action=skip"
+              exit 0
+            fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              is_pre="$(gh release view "$tag" \
+                --json isPrerelease --jq .isPrerelease)"
+              if [ "$is_pre" != "$prerelease" ]; then
+                # main promotes the prerelease it grew from to stable;
+                # unstable-dev never demotes a stable release.
+                if [ "$branch" = main ] && [ "$is_pre" = true ]; then
+                  out "action=republish"
+                  exit 0
+                fi
+                echo "skip: $tag is already published for the other channel"
+                out "action=skip"
+                exit 0
+              fi
+              have="$(gh release view "$tag" \
+                --json assets --jq '.assets[].name')"
+              complete=true
+              for a in "${assets[@]}"; do
+                grep -qxF "$a" <<<"$have" || complete=false
+              done
+              if [ "$complete" = true ]; then
+                echo "skip: $tag is already published"
+                out "action=skip"
+                exit 0
+              fi
+            fi
+            # The tag exists but the release is missing or incomplete: rebuild.
+            out "action=republish"
             exit 0
           fi
 
@@ -73,26 +119,55 @@ jobs:
             if [ "$newest" != "$version" ] ||
               [ "$version" = "$latest_ver" ]; then
               echo "skip: version $version is not newer than $latest_ver"
-              out "release=false"
+              out "action=skip"
               exit 0
             fi
           fi
 
           echo "releasing $tag at ${GITHUB_SHA::7}"
-          out "release=true"
-          out "tag=$tag"
-          out "version=$version"
+          out "action=release"
+      - name: Create the release tag
+        if: steps.meta.outputs.action == 'release'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Hikari $TAG"
+          git push origin "refs/tags/$TAG"
+
+  package:
+    needs: check
+    if: needs.check.outputs.action != 'skip'
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install git for checkout
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.check.outputs.tag }}
+      - name: Build the Arch package
+        run: scripts/build-arch-package.sh "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: dist/hikari-*-x86_64.pkg.tar.zst*
+          if-no-files-found: error
 
   assets:
     needs: check
-    if: needs.check.outputs.release == 'true'
+    if: needs.check.outputs.action != 'skip'
     # The QML window needs Qt 6.5+ (QtQuick.Effects); ubuntu-latest is 26.04
     # with Qt 6.10. Do not pin back to 24.04, whose Qt 6.4 is too old.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: refs/tags/${{ needs.check.outputs.tag }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -114,16 +189,59 @@ jobs:
           APPIMAGETOOL="$RUNNER_TEMP/appimagetool.AppImage" \
             scripts/build-appimage.sh \
             "${{ needs.check.outputs.version }}" x86_64
-      - name: Attach to the release
+      - name: Build the source archive
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="hikari-$VERSION"
+          git cat-file -e "$TAG:vendor/modules.txt"
+          git archive --format=tar --prefix="$name/" "$TAG" |
+            gzip -n > "dist/$name.tar.gz"
+          ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [check, package, assets]
+    if: needs.check.outputs.action != 'skip'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.check.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-package
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
         run: |
+          set -euo pipefail
+          assets=(dist/*.pkg.tar.zst dist/*.tar.gz
+                  dist/*.AppImage dist/*.sha256)
+          target="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          flags=(--latest)
+          [ "$PRERELEASE" != true ] || flags=(--prerelease --latest=false)
+          flags+=(--target "$target")
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              dist/*.tar.gz dist/*.AppImage dist/*.sha256 --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --draft=false "${flags[@]}"
           else
-            gh release create "$TAG" \
-              dist/*.tar.gz dist/*.AppImage dist/*.sha256 \
-              --target "${{ github.sha }}" --title "$TAG" --generate-notes
+            gh release create "$TAG" "${assets[@]}" --verify-tag \
+              --title "Hikari $TAG" --generate-notes "${flags[@]}"
           fi
