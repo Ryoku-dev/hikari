@@ -235,7 +235,7 @@ jobs:
           assets=(dist/*.pkg.tar.zst dist/*.tar.gz
                   dist/*.AppImage dist/*.sha256)
           target="$(git rev-parse "refs/tags/$TAG^{commit}")"
-          flags=(--latest)
+          flags=(--prerelease=false --latest)
           [ "$PRERELEASE" != true ] || flags=(--prerelease --latest=false)
           flags+=(--target "$target")
           if gh release view "$TAG" >/dev/null 2>&1; then

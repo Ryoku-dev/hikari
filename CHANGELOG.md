@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+
+- Fixed publishing a preview as the stable release so the updater can find it.
+
 ## 0.10.1
 
 The window is now the native Qt Quick one. The React/WebKitGTK window and its
