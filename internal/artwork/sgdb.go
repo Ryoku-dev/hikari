@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -33,14 +34,22 @@ type Searcher struct {
 
 	sgdbBase  string
 	steamBase string
+	itemsBase string
 }
 
 func New(apiKey string) *Searcher {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Cover lookups resolve a whole visible page in parallel; keep enough
+	// idle connections to each host that requests reuse TLS sessions.
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 64
+	transport.MaxConnsPerHost = 96
 	return &Searcher{
 		APIKey:    apiKey,
-		client:    &http.Client{Timeout: 15 * time.Second},
+		client:    &http.Client{Timeout: 15 * time.Second, Transport: transport},
 		sgdbBase:  "https://www.steamgriddb.com/api/v2",
 		steamBase: "https://store.steampowered.com/api",
+		itemsBase: "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/",
 	}
 }
 
@@ -169,10 +178,12 @@ func (s *Searcher) searchSteam(ctx context.Context, title string) ([]Candidate, 
 
 // CoverURLs finds candidate cover image URLs for a catalogue title. It uses
 // SteamGridDB when a key is configured and falls back to Steam's store search
-// without one. Only an exact normalized title match is accepted, so "Hades"
-// never picks "Hades II"; Steam's portrait library cover is preferred with
-// the landscape header as a fallback. An empty result with nil error means no
-// exact match was found.
+// without one. Steam is queried by a stripped base title first (long subtitles
+// and edition suffixes make its search return nothing), and the best returned
+// item must match the title exactly, differ only by edition words, or carry a
+// separated subtitle (so "Hades" never picks "Hades II"). Steam's portrait
+// library cover is preferred with the landscape header as a fallback. An
+// empty result with nil error means no match was found.
 func (s *Searcher) CoverURLs(ctx context.Context, title string) ([]string, error) {
 	title = trim(title)
 	if title == "" {
@@ -204,23 +215,116 @@ func (s *Searcher) CoverURLs(ctx context.Context, title string) ([]string, error
 		}
 	}
 	if len(out) == 0 {
-		items, err := s.steamItems(ctx, title)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if normalizeTitle(item.Name) != want {
+		var lastErr error
+		for _, query := range queryTitles(title) {
+			items, err := s.steamItems(ctx, query)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			lastErr = nil
+			item, ok := matchSteamItem(items, title)
+			if !ok {
 				continue
 			}
 			add(fmt.Sprintf("https://cdn.akamai.steamstatic.com/steam/apps/%d/library_600x900.jpg", item.ID))
 			add(fmt.Sprintf("https://cdn.akamai.steamstatic.com/steam/apps/%d/header.jpg", item.ID))
 			break
 		}
+		if len(out) == 0 && lastErr != nil {
+			return nil, lastErr
+		}
 	}
 	if len(out) > 4 {
 		out = out[:4]
 	}
 	return out, nil
+}
+
+// AssetCoverURLs looks up the current CDN artwork for the Steam app named by
+// one of candidates. Older apps use stable /steam/apps/<id>/ paths, but newer
+// ones moved to hashed store_item_assets paths; the store browse service
+// reports those, and it can resolve a title whose legacy URLs all 404.
+func (s *Searcher) AssetCoverURLs(ctx context.Context, candidates []string) ([]string, error) {
+	appID := ""
+	for _, u := range candidates {
+		if m := steamAppIDRE.FindStringSubmatch(u); len(m) == 2 {
+			appID = m[1]
+			break
+		}
+	}
+	if appID == "" {
+		return nil, nil
+	}
+	payload := struct {
+		IDs []struct {
+			AppID string `json:"appid"`
+		} `json:"ids"`
+		Context struct {
+			CountryCode string `json:"country_code"`
+			Language    string `json:"language"`
+		} `json:"context"`
+		DataRequest struct {
+			IncludeAssets bool `json:"include_assets"`
+		} `json:"data_request"`
+	}{}
+	payload.IDs = append(payload.IDs, struct {
+		AppID string `json:"appid"`
+	}{AppID: appID})
+	payload.Context.CountryCode = "US"
+	payload.Context.Language = "english"
+	payload.DataRequest.IncludeAssets = true
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Response struct {
+			StoreItems []struct {
+				Assets struct {
+					Format           string `json:"asset_url_format"`
+					LibraryCapsule   string `json:"library_capsule"`
+					LibraryCapsule2x string `json:"library_capsule_2x"`
+					Header           string `json:"header"`
+					Header2x         string `json:"header_2x"`
+				} `json:"assets"`
+			} `json:"store_items"`
+		} `json:"response"`
+	}
+	if err := s.getJSON(ctx, s.itemsBase+"?input_json="+url.QueryEscape(string(body)), "", &res); err != nil {
+		return nil, err
+	}
+	if len(res.Response.StoreItems) == 0 {
+		return nil, nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	a := res.Response.StoreItems[0].Assets
+	for _, file := range []string{a.LibraryCapsule, a.LibraryCapsule2x, a.Header, a.Header2x} {
+		u := steamAssetURL(a.Format, file)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+var steamAppIDRE = regexp.MustCompile(`/steam/apps/(\d+)/`)
+
+func steamAssetURL(format, file string) string {
+	if format == "" || file == "" {
+		return ""
+	}
+	if strings.HasPrefix(file, "http://") || strings.HasPrefix(file, "https://") {
+		return file
+	}
+	u := strings.Replace(format, "${FILENAME}", file, 1)
+	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+		return u
+	}
+	return "https://shared.akamai.steamstatic.com/store_item_assets/" + strings.TrimPrefix(u, "/")
 }
 
 // normalizeTitle folds case, accents and punctuation for exact title matching.

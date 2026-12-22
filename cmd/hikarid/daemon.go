@@ -93,6 +93,13 @@ type daemon struct {
 	coverPending map[string]bool
 	coverSem     chan struct{}
 	coverURLs    func(context.Context, string) ([]string, error)
+	coverAssets  func(context.Context, []string) ([]string, error)
+
+	// Resolved artwork for local Add Game covers, keyed by folded title and
+	// persisted beside the source cover cache.
+	artCoverMu     sync.Mutex
+	artCovers      map[string]artCoverEntry
+	artCoversReady bool
 
 	modsMu         sync.Mutex
 	modsJob        string
@@ -195,11 +202,12 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		jobs:         map[string]*installJob{},
 		srcs:         sources.NewStore(paths.ConfigDir, paths.DataDir),
 		coverPending: map[string]bool{},
-		coverSem:     make(chan struct{}, 6),
+		coverSem:     make(chan struct{}, 32),
 
 		secretsLoaded: make(chan struct{}),
 	}
 	d.coverURLs = d.artwork.CoverURLs
+	d.coverAssets = d.artwork.AssetCoverURLs
 
 	// The scan comes first so a store's own provider (heroic, epic) wins the
 	// dedupe for a game both report; scanned local games have unique keys.

@@ -79,9 +79,19 @@ type Store struct {
 	catalogIndex map[string]int
 	catalogReady bool
 	catalogGen   uint64
-	covers       map[string]string
+	covers       map[string]coverEntry
 	coversLoaded bool
 }
+
+// coverEntry is one resolved cover URL and when it was checked. A negative
+// entry (empty URL) is retried after coverNegativeTTL so one transient search
+// miss or rate limit never hides a game's cover forever.
+type coverEntry struct {
+	URL     string    `json:"url,omitempty"`
+	Checked time.Time `json:"checked,omitempty"`
+}
+
+const coverNegativeTTL = 24 * time.Hour
 
 func NewStore(configDir, dataDir string) *Store {
 	return &Store{
@@ -138,19 +148,31 @@ func (s *Store) invalidateLocked() {
 }
 
 // loadCoversLocked reads the resolved cover cache once. The caller holds s.mu.
+// Older files stored a bare URL string per id; those still load.
 func (s *Store) loadCoversLocked() {
 	if s.coversLoaded {
 		return
 	}
 	s.coversLoaded = true
-	s.covers = map[string]string{}
+	s.covers = map[string]coverEntry{}
 	data, err := os.ReadFile(s.coversPath)
 	if err != nil {
 		return
 	}
-	var cached map[string]string
-	if json.Unmarshal(data, &cached) == nil && cached != nil {
-		s.covers = cached
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil || raw == nil {
+		return
+	}
+	for id, value := range raw {
+		var url string
+		if json.Unmarshal(value, &url) == nil {
+			s.covers[id] = coverEntry{URL: url}
+			continue
+		}
+		var entry coverEntry
+		if json.Unmarshal(value, &entry) == nil {
+			s.covers[id] = entry
+		}
 	}
 }
 
@@ -161,8 +183,19 @@ func (s *Store) Cover(id string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadCoversLocked()
-	url, ok := s.covers[id]
-	return url, ok
+	entry, ok := s.covers[id]
+	if !ok {
+		return "", false
+	}
+	if entry.URL != "" {
+		return entry.URL, true
+	}
+	// Old files had no timestamp; treat those empty entries as stale so they
+	// get retried after an upgrade.
+	if !entry.Checked.IsZero() && time.Since(entry.Checked) < coverNegativeTTL {
+		return "", true
+	}
+	return "", false
 }
 
 // SetCover records the resolved cover URL for a catalogue game; an empty URL
@@ -175,10 +208,12 @@ func (s *Store) SetCover(id, coverURL string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadCoversLocked()
-	if old, ok := s.covers[id]; ok && old == coverURL {
-		return nil
+	if old, ok := s.covers[id]; ok && old.URL == coverURL {
+		if coverURL != "" || (!old.Checked.IsZero() && time.Since(old.Checked) < coverNegativeTTL) {
+			return nil
+		}
 	}
-	s.covers[id] = coverURL
+	s.covers[id] = coverEntry{URL: coverURL, Checked: time.Now().UTC()}
 	if s.catalogReady {
 		if idx, ok := s.catalogIndex[id]; ok && coverURL != "" {
 			s.catalog[idx].Cover = coverURL
@@ -410,8 +445,8 @@ func (s *Store) Catalog() []Game {
 	if s.catalogGen == gen {
 		s.loadCoversLocked()
 		for i := range cat {
-			if cover, ok := s.covers[cat[i].ID]; ok && cover != "" {
-				cat[i].Cover = cover
+			if entry, ok := s.covers[cat[i].ID]; ok && entry.URL != "" {
+				cat[i].Cover = entry.URL
 			}
 		}
 		s.catalog = cat

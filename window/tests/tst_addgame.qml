@@ -18,7 +18,9 @@ TestCase {
         id: nativeBridge
         readonly property bool showGloss: true
         property var candidates: []
+        property var coverResult: ({ url: "", path: "" })
         property bool failSearch: false
+        property string manualCoverPath: "/tmp/covers/picked.jpg"
         property bool failAdd: false
         property bool failRefresh: false
         property bool failLibrary: false
@@ -38,6 +40,12 @@ TestCase {
             if (method === "artwork.search") {
                 if (failSearch) response(id, "", "the cover service is down")
                 else response(id, JSON.stringify({ candidates: candidates }), "")
+                return
+            }
+            if (method === "artwork.cover") {
+                const p = JSON.parse(params || "{}")
+                if (p.url) response(id, JSON.stringify({ url: p.url, path: manualCoverPath }), "")
+                else response(id, JSON.stringify(coverResult), "")
                 return
             }
             if (method === "game.add_local") {
@@ -84,7 +92,9 @@ TestCase {
         Lib.LibraryData.coverQueued = ({})
         Lib.LibraryData.coverFlushScheduled = false
         nativeBridge.candidates = []
+        nativeBridge.coverResult = ({ url: "", path: "" })
         nativeBridge.failSearch = false
+        nativeBridge.manualCoverPath = "/tmp/covers/picked.jpg"
         nativeBridge.failAdd = false
         nativeBridge.failRefresh = false
         nativeBridge.failLibrary = false
@@ -106,6 +116,62 @@ TestCase {
         let found = null
         each(root, item => { if (!found && item.text === text && typeof item.clicked === "function") found = item })
         return found
+    }
+
+    function test_typingTitleAutoResolvesCachedCover() {
+        nativeBridge.coverResult = ({ url: "https://cdn.invalid/alpha.jpg", path: "/tmp/cache/alpha.jpg" })
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        const p = page(win)
+        const title = findChild(win.contentItem, "addTitle")
+        title.text = "Alpha Game"
+        // The lookup is debounced: typing alone does not call at once.
+        compare(nativeBridge.countOf("artwork.cover"), 0)
+        tryVerify(() => nativeBridge.countOf("artwork.cover") === 1, 2000)
+        compare(nativeBridge.paramsOf("artwork.cover").title, "Alpha Game")
+        tryCompare(p, "coverPath", "/tmp/cache/alpha.jpg")
+        compare(p.cover, "https://cdn.invalid/alpha.jpg")
+        compare(p.coverAuto, true)
+        compare(p.covers.length, 1)
+        compare(p.covers[0].url, "https://cdn.invalid/alpha.jpg")
+        // The preview displays the daemon's cached local file, not the URL.
+        const preview = findChild(win.contentItem, "addCoverPreview")
+        verify(preview)
+        compare(preview.source.toString(), "file:///tmp/cache/alpha.jpg")
+        win.close()
+    }
+
+    function test_manualCoverSurvivesTitleAndSearch() {
+        nativeBridge.candidates = [
+            { name: "Alpha Game", covers: [ { url: "https://art.invalid/a.jpg", width: 600, height: 900 } ] }
+        ]
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        const p = page(win)
+        const field = findChild(win.contentItem, "addCover")
+        field.text = "https://typed.invalid/mine.jpg"
+        compare(p.coverManual, true)
+        const title = findChild(win.contentItem, "addTitle")
+        title.text = "Alpha"
+        // A manually entered URL suppresses the automatic title lookup.
+        wait(600)
+        compare(nativeBridge.countOf("artwork.cover"), 0)
+        compare(p.cover, "https://typed.invalid/mine.jpg")
+        compare(field.text, "https://typed.invalid/mine.jpg")
+        findChild(win.contentItem, "addSearch").clicked()
+        tryCompare(p, "searching", false)
+        compare(p.covers.length, 1)
+        // Results do not overwrite a cover the reader chose by hand.
+        compare(p.cover, "https://typed.invalid/mine.jpg")
+        const choice = findNamed(win.contentItem, "Select cover: Alpha Game · 600×900")
+        verify(choice)
+        choice.clicked()
+        compare(p.cover, "https://art.invalid/a.jpg")
+        tryVerify(() => nativeBridge.countOf("artwork.cover") === 1)
+        compare(nativeBridge.paramsOf("artwork.cover").url, "https://art.invalid/a.jpg")
+        tryCompare(p, "coverPath", "/tmp/covers/picked.jpg")
+        compare(p.coverManual, true)
+        win.close()
     }
 
     function test_validationRequiresTitleAndPath() {

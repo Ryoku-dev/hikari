@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"hikari/internal/api"
+	"hikari/internal/art"
 	"hikari/internal/library"
 	"hikari/internal/providers/local"
 	"hikari/internal/sources"
@@ -359,6 +360,77 @@ func (d *daemon) queueSourceCover(srv *api.Server, id string) {
 	go d.resolveSourceCover(srv, id)
 }
 
+func (d *daemon) lookupCoverURLs(ctx context.Context, title string) ([]string, error) {
+	if d.coverURLs != nil {
+		return d.coverURLs(ctx, title)
+	}
+	return d.artwork.CoverURLs(ctx, title)
+}
+
+func (d *daemon) refreshCoverURLs(ctx context.Context, candidates []string) ([]string, error) {
+	if d.coverAssets != nil {
+		return d.coverAssets(ctx, candidates)
+	}
+	return d.artwork.AssetCoverURLs(ctx, candidates)
+}
+
+// tryCoverURLs downloads the first usable candidate. missingOnly reports
+// that every candidate was definitively gone (404/410); otherwise the failure
+// was transient or the context expired and a later attempt may get past it.
+func (d *daemon) tryCoverURLs(ctx context.Context, urls []string) (path, working string, missingOnly bool) {
+	missingOnly = true
+	tried := map[string]bool{}
+	for _, u := range urls {
+		if u == "" || tried[u] {
+			continue
+		}
+		tried[u] = true
+		p, err := d.art.Fetch(ctx, u)
+		if err == nil {
+			return p, u, false
+		}
+		d.log.Debug("cover fetch failed", "url", u, "err", err)
+		if !errors.Is(err, art.ErrNotFound) || ctx.Err() != nil {
+			missingOnly = false
+		}
+	}
+	return "", "", missingOnly
+}
+
+// tryRefreshedCoverURLs asks Steam's store browse service for the app's
+// current hashed asset URLs and downloads the first that works.
+func (d *daemon) tryRefreshedCoverURLs(ctx context.Context, candidates []string) (path, working string, retry, noCover bool) {
+	refreshed, err := d.refreshCoverURLs(ctx, candidates)
+	if err != nil {
+		d.log.Debug("cover asset lookup failed", "err", err)
+		return "", "", true, false
+	}
+	if len(refreshed) == 0 {
+		return "", "", false, true
+	}
+	p, u, missingOnly := d.tryCoverURLs(ctx, refreshed)
+	if p != "" {
+		return p, u, false, false
+	}
+	if !missingOnly {
+		return "", "", true, false
+	}
+	return "", "", false, true
+}
+
+// fetchCoverWithAssets tries candidate URLs and, if each one is definitively
+// gone, resolves the app's current hashed Steam CDN assets and tries those.
+func (d *daemon) fetchCoverWithAssets(ctx context.Context, urls []string) (path, working string, retry, noCover bool) {
+	p, u, missingOnly := d.tryCoverURLs(ctx, urls)
+	if p != "" {
+		return p, u, false, false
+	}
+	if !missingOnly {
+		return "", "", true, false
+	}
+	return d.tryRefreshedCoverURLs(ctx, urls)
+}
+
 // resolveSourceCover finds and caches a cover for one source game. Lookup
 // results are persisted (including an empty negative result); a candidate
 // image URL is tried until one downloads into the artwork cache, then the
@@ -383,37 +455,61 @@ func (d *daemon) resolveSourceCover(srv *api.Server, id string) {
 	ctx, cancel := context.WithTimeout(d.baseCtx, 25*time.Second)
 	defer cancel()
 	path := ""
+	retry := false
+	working := ""
+	noCover := false
 	coverURL, known := d.srcs.Cover(id)
-	if known {
-		if coverURL != "" {
-			if p, err := d.art.Fetch(ctx, coverURL); err == nil {
-				path = p
+	if known && coverURL != "" {
+		if p, err := d.art.Fetch(ctx, coverURL); err == nil {
+			path = p
+		} else {
+			d.log.Debug("source cover fetch failed", "game", id, "url", coverURL, "err", err)
+			// The cached URL may be stale or dead on the image host. Look
+			// the title up again and try a different candidate before
+			// reporting a retryable failure.
+			urls, lerr := d.lookupCoverURLs(ctx, game.Title)
+			if lerr != nil {
+				d.log.Debug("source cover relookup failed", "game", id, "err", lerr)
+				retry = true
+			} else {
+				candidates := make([]string, 0, len(urls))
+				for _, u := range urls {
+					if u != "" && u != coverURL {
+						candidates = append(candidates, u)
+					}
+				}
+				if len(candidates) > 0 {
+					path, working, retry, noCover = d.fetchCoverWithAssets(ctx, candidates)
+				} else {
+					// Every lookup agrees on the dead URL; ask Steam for the
+					// app's current hashed assets directly.
+					path, working, retry, noCover = d.tryRefreshedCoverURLs(ctx, append([]string{coverURL}, urls...))
+				}
 			}
 		}
-	} else {
-		lookup := d.coverURLs
-		if lookup == nil {
-			lookup = d.artwork.CoverURLs
-		}
-		urls, err := lookup(ctx, game.Title)
+	} else if !known {
+		urls, err := d.lookupCoverURLs(ctx, game.Title)
 		if err != nil {
 			d.log.Debug("source cover lookup failed", "game", id, "err", err)
+			retry = true
 		} else if len(urls) == 0 {
-			_ = d.srcs.SetCover(id, "")
+			noCover = true
 		} else {
-			for _, candidate := range urls {
-				p, err := d.art.Fetch(ctx, candidate)
-				if err != nil {
-					d.log.Debug("source cover fetch failed", "game", id, "url", candidate, "err", err)
-					continue
-				}
-				path = p
-				_ = d.srcs.SetCover(id, candidate)
-				break
-			}
+			path, working, retry, noCover = d.fetchCoverWithAssets(ctx, urls)
 		}
 	}
-	srv.Publish("sources.cover", map[string]any{"id": id, "path": path})
+	if path != "" {
+		if working != "" {
+			_ = d.srcs.SetCover(id, working)
+		}
+	} else if noCover && !retry {
+		_ = d.srcs.SetCover(id, "")
+	}
+	ev := map[string]any{"id": id, "path": path}
+	if retry {
+		ev["retry"] = true
+	}
+	srv.Publish("sources.cover", ev)
 }
 
 func optionTitle(o sources.DownloadOption) string {

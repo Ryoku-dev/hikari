@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,10 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrNotFound marks an image the host says does not exist, as opposed to a
+// network or server failure that may clear on retry.
+var ErrNotFound = errors.New("artwork not found")
 
 type Getter interface {
 	Do(req *http.Request) (resp *http.Response, err error)
@@ -31,9 +36,15 @@ const (
 )
 
 func New(dir string) *Cache {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// A page of covers downloads in parallel; keep enough connections to the
+	// image hosts that requests do not queue behind each other.
+	transport.MaxIdleConns = 128
+	transport.MaxIdleConnsPerHost = 64
+	transport.MaxConnsPerHost = 96
 	return &Cache{
 		dir:           dir,
-		client:        &http.Client{Timeout: 30 * time.Second},
+		client:        &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		maxImageBytes: DefaultMaxImage,
 		maxTotalBytes: DefaultMaxTotal,
 	}
@@ -151,6 +162,9 @@ func (c *Cache) Fetch(ctx context.Context, url string) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return "", fmt.Errorf("%w: status %d", ErrNotFound, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("artwork fetch status %d", resp.StatusCode)
 	}

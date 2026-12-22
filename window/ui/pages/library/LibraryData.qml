@@ -176,7 +176,9 @@ QtObject {
     function applyCover(value) {
         if (!value || !value.id) return
         const k = coverKey(value.id)
-        covers = Object.assign({}, covers, {[k]: value.path || ""})
+        // A transient failure must not become a remembered "no cover"; drop
+        // the pending marker so a later realization can ask again.
+        if (!value.retry) covers = Object.assign({}, covers, {[k]: value.path || ""})
         if (coverPending[k]) {
             const next = Object.assign({}, coverPending)
             delete next[k]

@@ -26,29 +26,29 @@ Item {
     property string viewMode: "grid"
     property string selectedKey: ""
 
-    // External source tabs: the regular store catalogue opens immediately
-    // from LibraryData; each source tab loads its first page only when chosen,
-    // and scrolling near the bottom asks for the next page.
-    readonly property string sourceAll: "__all__"
+    // Store tabs: the regular store catalogue opens immediately from
+    // LibraryData; External Sources merges every configured source into one
+    // tab and loads one numbered page at a time when chosen.
+    readonly property string sourceExternal: "__external__"
     readonly property int sourcePageSize: 60
     property var sourceList: []
-    property string sourceTab: ""
+    property string sourceTab: "" // "" Store, sourceExternal External Sources
     property var sourceGames: []
     property int sourceTotal: 0
-    property int sourceOffset: 0
+    property int sourcePage: 1
     property bool sourceLoading: false
     property bool sourceLoaded: false
-    property bool sourceDone: false
     property string sourceError: ""
     property int sourceRequest: 0
 
-    readonly property bool sourceMode: mode === "store" && sourceTab !== ""
+    readonly property bool sourceMode: mode === "store" && sourceTab === sourceExternal
+    // Compute directly in handlers/callbacks: the sourceMode binding may not
+    // have re-evaluated yet when onSourceTabChanged runs.
+    function sourceActive() { return mode === "store" && sourceTab === sourceExternal }
     readonly property var sourceTabItems: {
         if (mode !== "store" || sourceList.length === 0) return []
-        const items = [{ value: "", label: "Store" }]
-        if (sourceList.length > 1) items.push({ value: sourceAll, label: "All sources" })
-        for (const s of sourceList) items.push({ value: s.url, label: s.name || s.url })
-        return items
+        return [{ value: "", label: "Store" },
+                { value: sourceExternal, label: "External Sources" }]
     }
     readonly property int sourceTabIndex: {
         const i = sourceTabItems.findIndex(t => t.value === sourceTab)
@@ -56,72 +56,109 @@ Item {
     }
     readonly property string sourceTitle: {
         const found = sourceTabItems.find(t => t.value === sourceTab)
-        return found ? found.label : sourceTab
+        return found ? found.label : "External Sources"
+    }
+    readonly property int sourcePageCount: Math.max(1, Math.ceil(sourceTotal / sourcePageSize))
+    readonly property var sourcePageItems: {
+        if (!sourceMode || sourceTotal <= 0) return []
+        const count = sourcePageCount
+        const cur = Math.min(Math.max(1, sourcePage), count)
+        const items = []
+        const push = page => items.push({ label: view.formatPageNumber(page), page: page, current: page === cur, gap: false })
+        const gap = () => {
+            if (items.length === 0 || !items[items.length - 1].gap)
+                items.push({ label: "...", page: 0, current: false, gap: true })
+        }
+        if (count <= 7) {
+            for (let p = 1; p <= count; p++) push(p)
+            return items
+        }
+        if (cur <= 3) {
+            for (let p = 1; p <= 5; p++) push(p)
+            gap()
+            push(count)
+        } else if (cur >= count - 2) {
+            push(1)
+            gap()
+            for (let p = count - 4; p <= count; p++) push(p)
+        } else {
+            push(1)
+            gap()
+            for (let p = cur - 1; p <= cur + 1; p++) push(p)
+            gap()
+            push(count)
+        }
+        return items
+    }
+
+    function formatPageNumber(n) {
+        return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
     }
 
     function loadSources() {
         if (mode !== "store") return
         Hikari.call("sources.list", {}, result => {
             view.sourceList = (result && result.sources) || []
-            if (view.sourceTab !== "" && view.sourceTab !== view.sourceAll &&
-                !view.sourceList.some(s => s.url === view.sourceTab)) {
-                view.sourceTab = ""
-            }
         }, () => {})
     }
 
-    function loadSourcePage(reset) {
-        if (mode !== "store" || sourceTab === "") return
-        if (reset) {
-            sourceRequest += 1
-            sourceGames = []
-            sourceTotal = 0
-            sourceOffset = 0
-            sourceDone = false
-            sourceLoaded = false
-            sourceError = ""
-            sourceLoading = false
-        } else if (!sourceLoaded || sourceLoading || sourceDone || sourceGames.length >= sourceTotal) {
-            return
-        }
-        const req = sourceRequest
-        const offset = reset ? 0 : sourceGames.length
+    function loadSourcePage() {
+        if (!sourceActive()) return
+        sourceGames = []
+        sourceTotal = 0
+        sourcePage = 1
+        sourceLoaded = false
+        sourceError = ""
+        view.fetchSourcePage(0)
+    }
+
+    function fetchSourcePage(fallbackPage) {
+        if (!sourceActive()) return
+        const req = ++sourceRequest
+        const page = view.sourcePage
+        const offset = (page - 1) * sourcePageSize
         const params = { offset: offset, limit: sourcePageSize, query: query.trim() }
-        if (sourceTab !== sourceAll) params.url = sourceTab
         sourceLoading = true
         Hikari.call("sources.catalog", params, result => {
-            if (req !== view.sourceRequest || view.mode !== "store" || view.sourceTab === "") return
+            if (req !== view.sourceRequest || !view.sourceActive()) return
+            if (view.sourcePage !== page) return
             const got = (result && result.games) || []
-            const seen = {}
-            const next = view.sourceGames.slice()
-            for (const g of next) seen[g.store + "/" + g.id] = true
-            for (const g of got) {
-                const k = g.store + "/" + g.id
-                if (seen[k]) continue
-                seen[k] = true
-                next.push(g)
-            }
-            view.sourceGames = next
-            view.sourceTotal = result.total || next.length
-            view.sourceOffset = offset + got.length
-            view.sourceDone = got.length === 0 || next.length >= view.sourceTotal
+            view.sourceGames = got
+            view.sourceTotal = result.total || got.length
             view.sourceLoading = false
             view.sourceLoaded = true
             view.sourceError = ""
+            // Prefetch the whole page's covers in one bounded daemon batch;
+            // tiles still ask for theirs if a page arrives another way.
+            for (const g of got) LibraryData.ensureCover(g)
+            Qt.callLater(view.resetSourceScroll)
         }, message => {
-            if (req !== view.sourceRequest || view.mode !== "store" || view.sourceTab === "") return
+            if (req !== view.sourceRequest || !view.sourceActive()) return
+            if (view.sourcePage !== page) return
+            if (fallbackPage && view.sourceGames.length > 0) view.sourcePage = fallbackPage
             view.sourceLoading = false
             view.sourceLoaded = true
             view.sourceError = message
         })
     }
 
-    function loadMoreSources() {
-        if (mode === "store" && sourceTab !== "") loadSourcePage(false)
+    function goToSourcePage(page) {
+        if (!sourceActive()) return
+        const next = Math.max(1, Math.min(page, view.sourcePageCount))
+        if (next === view.sourcePage) return
+        const previous = view.sourcePage
+        view.sourcePage = next
+        view.fetchSourcePage(previous)
+    }
+
+    function resetSourceScroll() {
+        gameGrid.contentY = 0
+        if (rowList && rowList.listView) rowList.listView.contentY = 0
+        if (narrowFlick) narrowFlick.contentY = 0
     }
 
     function refresh() {
-        if (sourceMode) loadSourcePage(true)
+        if (sourceMode) loadSourcePage()
         else LibraryData.sync()
     }
     Component.onCompleted: {
@@ -132,15 +169,19 @@ Item {
         if (hikari.capturing && Lithic.environment("HIKARI_CAPTURE_STATE") === "list") viewMode = "list"
     }
     onSourceTabChanged: {
-        if (sourceTab !== "") view.loadSourcePage(true)
+        if (view.sourceActive()) view.loadSourcePage()
         else {
             sourceRequest += 1
             sourceLoading = false
             sourceError = ""
+            sourceGames = []
+            sourceTotal = 0
+            sourceLoaded = false
+            sourcePage = 1
             view.syncVisible()
         }
     }
-    onQueryChanged: if (mode === "store" && sourceTab !== "") view.loadSourcePage(true)
+    onQueryChanged: if (view.sourceActive()) view.loadSourcePage()
 
     Connections {
         target: Hikari
@@ -148,7 +189,7 @@ Item {
             if (mode !== "store") return
             if (name === "sources.changed") {
                 view.loadSources()
-                if (view.sourceMode) view.loadSourcePage(true)
+                if (view.sourceMode) view.loadSourcePage()
             } else if (name === "daemon.state" && value.state === "live") {
                 view.loadSources()
             }
@@ -200,7 +241,7 @@ Item {
     property var visibleGames: []
 
     function syncVisible() {
-        const next = (mode === "store" && sourceTab !== "") ? sourceGames : filtered
+        const next = sourceMode ? sourceGames : filtered
         if (visibleGames !== next) visibleGames = next
     }
     onSourceModeChanged: syncVisible()
@@ -260,7 +301,7 @@ Item {
     }
     readonly property string emptyTitle: {
         if (query) return "No matching titles"
-        if (sourceMode) return "No titles in this source"
+        if (sourceMode) return "No titles in external sources"
         if (effectiveFilter === "favorites") return "No favorite titles yet"
         if (effectiveFilter === "updates") return "No updates available"
         if (effectiveFilter !== "all" && effectiveFilter !== "installed") return "No matching titles"
@@ -268,27 +309,13 @@ Item {
     }
     readonly property string emptyBody: {
         if (query) return sourceMode ? "Try another word or clear the search." : "Try another word or clear the current filter."
-        if (sourceMode) return "Refresh the source or pick another tab."
+        if (sourceMode) return "Refresh the sources or try another search."
         if (effectiveFilter !== "all" && (mode !== "library" || effectiveFilter !== "installed"))
             return "Nothing matches the active filter."
         return mode === "library" ? "Install titles from Store, or add a local executable."
             : "Sign in to a store in Accounts or refresh the catalogue."
     }
     readonly property bool emptyShowsAll: query !== "" || (!sourceMode && effectiveFilter !== "all")
-
-    Connections {
-        target: rowList.listView
-        function onContentYChanged() {
-            if (!view.sourceMode || !hikari.wide) return
-            const lv = rowList.listView
-            if (lv.contentHeight <= lv.height || lv.contentY + lv.height >= lv.contentHeight - lv.height * 0.5)
-                view.loadMoreSources()
-        }
-        function onCountChanged() {
-            if (view.sourceMode && hikari.wide && rowList.listView.contentHeight <= rowList.listView.height)
-                view.loadMoreSources()
-        }
-    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -358,9 +385,8 @@ Item {
             }
         }
 
-        // One tab per external source. The bar scrolls sideways so any number
-        // of catalogs fits, and each tab fetches only its own first page when
-        // selected.
+        // Two tabs: the regular Store and the merged External Sources view.
+        // External Sources fetches only its chosen page when selected.
         Flickable {
             id: sourceTabFlick
             objectName: "sourceTabBar"
@@ -418,7 +444,7 @@ Item {
                     body: (view.sourceMode ? view.sourceError : LibraryData.error)
                         + " Check that the daemon is running, then try again."
                     actions: [ { text: "Retry", kind: "line", glyph: "refresh" } ]
-                    onActionTriggered: view.sourceMode ? view.loadSourcePage(true) : LibraryData.load()
+                    onActionTriggered: view.sourceMode ? view.loadSourcePage() : LibraryData.load()
                 }
             }
             Item {
@@ -443,7 +469,7 @@ Item {
                     onActionTriggered: {
                         if (view.sourceMode) {
                             if (view.query !== "") searchField.text = ""
-                            else view.loadSourcePage(true)
+                            else view.loadSourcePage()
                         } else if (view.emptyShowsAll) {
                             searchField.text = ""; view.explicitFilter = true; view.filter = "all"
                         } else hikari.navigate("accounts")
@@ -453,7 +479,6 @@ Item {
             GameGrid {
                 id: gameGrid
                 games: view.visibleGames
-                onLoadMoreRequested: view.loadMoreSources()
             }
             Item {
                 RowLayout {
@@ -529,14 +554,6 @@ Item {
                             visible: !!view.selectedGame
                         }
                     }
-                    onContentYChanged: {
-                        if (!view.sourceMode || !visible) return
-                        const nearEnd = contentHeight <= height || contentY + height >= contentHeight - height * 0.5
-                        if (nearEnd) view.loadMoreSources()
-                    }
-                    onContentHeightChanged: {
-                        if (view.sourceMode && visible && contentHeight <= height) view.loadMoreSources()
-                    }
                     ScrollRail {
                         parent: narrowFlick
                         anchors.right: parent.right
@@ -545,6 +562,75 @@ Item {
                         flickable: narrowFlick
                     }
                 }
+            }
+        }
+
+        RowLayout {
+            id: sourcePager
+            objectName: "sourcePager"
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignHCenter
+            visible: view.sourceMode && view.sourceLoaded && view.sourceTotal > 0
+            spacing: LithicTokens.space.s2
+
+            Plaque {
+                objectName: "sourcePrev"
+                small: true
+                kind: "quiet"
+                text: "<"
+                accessibleName: "Previous page"
+                enabled: view.sourcePage > 1
+                onClicked: view.goToSourcePage(view.sourcePage - 1)
+            }
+            Row {
+                spacing: LithicTokens.space.s2
+                Repeater {
+                    model: view.sourcePageItems
+                    delegate: Item {
+                        id: pageItem
+                        required property var modelData
+                        width: modelData.gap ? 24 : Math.max(34, modelData.label.length * 9 + 20)
+                        height: pageButton.implicitHeight
+                        Plaque {
+                            id: pageButton
+                            objectName: modelData.current ? "sourcePageCurrent" : (modelData.gap ? "sourcePageGap" : "sourcePageButton")
+                            anchors.fill: parent
+                            visible: !modelData.gap
+                            small: true
+                            kind: modelData.current ? "gold" : "quiet"
+                            text: modelData.label
+                            accessibleName: modelData.current
+                                ? "Page " + modelData.label + ", current"
+                                : "Go to page " + modelData.label
+                            onClicked: if (!modelData.current) view.goToSourcePage(modelData.page)
+                        }
+                        Label {
+                            visible: modelData.gap
+                            anchors.centerIn: parent
+                            text: "…"
+                            typeRole: "body"
+                            inkRole: "fg2"
+                        }
+                    }
+                }
+            }
+            Plaque {
+                objectName: "sourceNext"
+                small: true
+                kind: "quiet"
+                text: ">"
+                accessibleName: "Next page"
+                enabled: view.sourcePage < view.sourcePageCount
+                onClicked: view.goToSourcePage(view.sourcePage + 1)
+            }
+            Plaque {
+                objectName: "sourceLast"
+                small: true
+                kind: "quiet"
+                text: ">>"
+                accessibleName: "Last page"
+                enabled: view.sourcePage < view.sourcePageCount
+                onClicked: view.goToSourcePage(view.sourcePageCount)
             }
         }
     }

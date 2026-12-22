@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"hikari/internal/api"
 	"hikari/internal/artwork"
@@ -64,6 +65,27 @@ func (d *daemon) registerArtwork(srv *api.Server) {
 			cands = []artwork.Candidate{}
 		}
 		return map[string]any{"candidates": cands}, nil
+	})
+
+	// artwork.cover resolves one title (or a manually chosen URL) to a cover
+	// image in the durable artwork cache and remembers the choice, so Add Game
+	// shows a local file at once and repeat searches stay offline.
+	srv.Register("artwork.cover", func(c context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			Title string `json:"title"`
+			URL   string `json:"url"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil ||
+			(strings.TrimSpace(p.Title) == "" && strings.TrimSpace(p.URL) == "") {
+			return nil, api.Errorf(api.CodeInvalidParams, "params must be {title?} or {url?}")
+		}
+		ctx, cancel := context.WithTimeout(c, 25*time.Second)
+		defer cancel()
+		res, err := d.resolveArtworkCover(ctx, p.Title, p.URL)
+		if err != nil {
+			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
+		}
+		return res, nil
 	})
 }
 

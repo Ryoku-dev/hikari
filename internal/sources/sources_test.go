@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseManifestShapes(t *testing.T) {
@@ -501,6 +502,60 @@ func TestCoverCachePersistsAndOverlaysCatalog(t *testing.T) {
 	got, ok := fresh.CatalogGame(hades)
 	if !ok || got.Cover != cover {
 		t.Fatalf("fresh CatalogGame cover = %+v %v", got, ok)
+	}
+}
+
+func TestCoverNegativeCacheRetriesAfterTTLAndLegacy(t *testing.T) {
+	dir := t.TempDir()
+	cfg, data := filepath.Join(dir, "config"), filepath.Join(dir, "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// An old cache file stored bare strings and no check timestamp. A bare
+	// empty string must be treated as stale so upgrades retry those titles.
+	legacy := map[string]any{
+		"old-empty": "",
+		"old-cover": "https://cdn.example.test/old.jpg",
+	}
+	raw, _ := json.Marshal(legacy)
+	coversPath := filepath.Join(data, "source-covers.json")
+	if err := os.WriteFile(coversPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(cfg, data)
+	if got, known := store.Cover("old-cover"); !known || got != legacy["old-cover"] {
+		t.Fatalf("legacy cover = %q %v", got, known)
+	}
+	if got, known := store.Cover("old-empty"); known || got != "" {
+		t.Fatalf("legacy empty negative must be retried: %q %v", got, known)
+	}
+	// A fresh negative with a timestamp is trusted until the TTL passes.
+	if err := store.SetCover("fresh-empty", ""); err != nil {
+		t.Fatal(err)
+	}
+	fresh := NewStore(cfg, data)
+	if got, known := fresh.Cover("fresh-empty"); !known || got != "" {
+		t.Fatalf("fresh negative = %q %v", got, known)
+	}
+	// Rewrite it as expired; a new daemon must retry it.
+	expired := map[string]map[string]any{
+		"fresh-empty": {"checked": time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339Nano)},
+	}
+	raw, _ = json.Marshal(expired)
+	if err := os.WriteFile(coversPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	again := NewStore(cfg, data)
+	if got, known := again.Cover("fresh-empty"); known || got != "" {
+		t.Fatalf("expired negative must be retried: %q %v", got, known)
+	}
+	if err := again.SetCover("fresh-empty", ""); err != nil {
+		t.Fatal(err)
+	}
+	// SetCover rewrites a stale negative with a fresh timestamp.
+	reopened := NewStore(cfg, data)
+	if got, known := reopened.Cover("fresh-empty"); !known || got != "" {
+		t.Fatalf("refreshed negative = %q %v", got, known)
 	}
 }
 

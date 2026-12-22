@@ -2,6 +2,7 @@ package artwork
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -203,4 +204,58 @@ func TestSetKeyConcurrentWithSearch(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(stop)
 	wg.Wait()
+}
+
+func TestAssetCoverURLsUsesStoreBrowseAssets(t *testing.T) {
+	var gotAppID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			IDs []struct {
+				AppID string `json:"appid"`
+			} `json:"ids"`
+			DataRequest struct {
+				IncludeAssets bool `json:"include_assets"`
+			} `json:"data_request"`
+		}
+		if err := json.Unmarshal([]byte(r.URL.Query().Get("input_json")), &in); err != nil {
+			t.Errorf("input_json = %v", err)
+			http.Error(w, "bad input", http.StatusBadRequest)
+			return
+		}
+		if len(in.IDs) > 0 {
+			gotAppID = in.IDs[0].AppID
+		}
+		if !in.DataRequest.IncludeAssets {
+			t.Errorf("include_assets missing in %s", r.URL.Query().Get("input_json"))
+		}
+		w.Write([]byte(`{"response":{"store_items":[{"id":2300120,"assets":{
+			"asset_url_format":"steam/apps/2300120/${FILENAME}?t=1790864733",
+			"library_capsule":"65c2/library_600x900.jpg",
+			"header":"fa89/header.jpg"
+		}}]}}`))
+	}))
+	defer srv.Close()
+
+	s := New("")
+	s.itemsBase = srv.URL
+	legacy := "https://cdn.akamai.steamstatic.com/steam/apps/2300120/library_600x900.jpg"
+	urls, err := s.AssetCoverURLs(context.Background(), []string{legacy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAppID != "2300120" {
+		t.Fatalf("requested app id = %q", gotAppID)
+	}
+	want := []string{
+		"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2300120/65c2/library_600x900.jpg?t=1790864733",
+		"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/2300120/fa89/header.jpg?t=1790864733",
+	}
+	if len(urls) != len(want) || urls[0] != want[0] || urls[1] != want[1] {
+		t.Fatalf("asset urls = %q, want %q", urls, want)
+	}
+	// Candidates that carry no Steam app id do not trigger a request.
+	none, err := s.AssetCoverURLs(context.Background(), []string{"https://example.test/cover.jpg"})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("non-steam candidates = %q, %v", none, err)
+	}
 }

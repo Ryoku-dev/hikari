@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -409,6 +411,292 @@ func TestSourcesCatalogPagingAndLazyCovers(t *testing.T) {
 		t.Fatalf("negative cover map = %+v", coverRes.Covers)
 	}
 	_ = betaURL
+}
+
+// A cover download or lookup failure is not stored as a negative result: the
+// event carries retry so the UI drops its pending marker, and a later request
+// asks the daemon again.
+func TestSourceCoverFailureRetries(t *testing.T) {
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cover.jpg" {
+			_, _ = w.Write([]byte("fake-jpeg-bytes"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer imgSrv.Close()
+
+	d, client, _ := startDaemonServer(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "one.json")
+	if err := os.WriteFile(path, []byte(`{"games":[{"id":"one","title":"One Game","download_options":[{"uris":["magnet:?xt=1"]}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := d.srcs.Add("", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srcs.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	id := cat[0].ID
+
+	lookups := 0
+	d.coverURLs = func(_ context.Context, title string) ([]string, error) {
+		lookups++
+		if lookups == 1 {
+			return nil, errors.New("search temporarily unavailable")
+		}
+		return []string{imgSrv.URL + "/cover.jpg"}, nil
+	}
+	if err := client.Subscribe("sources.cover"); err != nil {
+		t.Fatal(err)
+	}
+	var coverRes struct {
+		Covers  map[string]string `json:"covers"`
+		Pending []string          `json:"pending"`
+	}
+	if err := client.Call("sources.covers", map[string]any{"ids": []string{id}}, &coverRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(coverRes.Pending) != 1 {
+		t.Fatalf("first cover request = %+v", coverRes)
+	}
+	params, err := client.AwaitEvent("sources.cover", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev struct {
+		ID    string `json:"id"`
+		Path  string `json:"path"`
+		Retry bool   `json:"retry"`
+	}
+	if err := json.Unmarshal(params, &ev); err != nil || ev.ID != id || ev.Path != "" || !ev.Retry {
+		t.Fatalf("failed sources.cover = %s", params)
+	}
+	if _, known := d.srcs.Cover(id); known {
+		t.Fatal("a lookup failure must not be cached as a negative cover")
+	}
+	// The next request tries again and this time resolves the cover.
+	if err := client.Call("sources.covers", map[string]any{"ids": []string{id}}, &coverRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(coverRes.Pending) != 1 {
+		t.Fatalf("retry cover request = %+v", coverRes)
+	}
+	params, err = client.AwaitEvent("sources.cover", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev = struct {
+		ID    string `json:"id"`
+		Path  string `json:"path"`
+		Retry bool   `json:"retry"`
+	}{}
+	if err := json.Unmarshal(params, &ev); err != nil || ev.Path == "" || ev.Retry {
+		t.Fatalf("retried sources.cover = %s", params)
+	}
+	if lookups != 2 {
+		t.Fatalf("lookups = %d, want 2", lookups)
+	}
+}
+
+// A stale cached cover URL that no longer downloads is re-resolved to another
+// candidate instead of being retried forever.
+func TestSourceCoverStaleURLCandidate(t *testing.T) {
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/good.jpg":
+			_, _ = w.Write([]byte("good-jpeg-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer imgSrv.Close()
+
+	d, client, _ := startDaemonServer(t)
+	path := filepath.Join(t.TempDir(), "one.json")
+	if err := os.WriteFile(path, []byte(`{"games":[{"id":"one","title":"One Game","download_options":[{"uris":["magnet:?xt=1"]}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := d.srcs.Add("", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srcs.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	id := cat[0].ID
+	bad := imgSrv.URL + "/bad.jpg"
+	good := imgSrv.URL + "/good.jpg"
+	if err := d.srcs.SetCover(id, bad); err != nil {
+		t.Fatal(err)
+	}
+	d.coverURLs = func(context.Context, string) ([]string, error) {
+		return []string{bad, good}, nil
+	}
+	if err := client.Subscribe("sources.cover"); err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Pending []string `json:"pending"`
+	}
+	if err := client.Call("sources.covers", map[string]any{"ids": []string{id}}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pending) != 1 {
+		t.Fatalf("covers = %+v", res)
+	}
+	params, err := client.AwaitEvent("sources.cover", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev struct {
+		Path  string `json:"path"`
+		Retry bool   `json:"retry"`
+	}
+	if err := json.Unmarshal(params, &ev); err != nil || ev.Path == "" || ev.Retry {
+		t.Fatalf("sources.cover = %s", params)
+	}
+	if got, _ := d.srcs.Cover(id); got != good {
+		t.Fatalf("stored cover = %q, want %q", got, good)
+	}
+}
+
+// When every legacy Steam cover URL is gone, the resolver asks the store
+// browse service for the app's current hashed assets and caches that.
+func TestSourceCoverFallsBackToHashedSteamAssets(t *testing.T) {
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hashed.jpg" {
+			_, _ = w.Write([]byte("hashed-jpeg-bytes"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer imgSrv.Close()
+
+	d, client, _ := startDaemonServer(t)
+	path := filepath.Join(t.TempDir(), "one.json")
+	if err := os.WriteFile(path, []byte(`{"games":[{"id":"one","title":"Painkiller","download_options":[{"uris":["magnet:?xt=1"]}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := d.srcs.Add("", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srcs.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	id := cat[0].ID
+	legacyPortrait := imgSrv.URL + "/steam/apps/2300120/library_600x900.jpg"
+	legacyHeader := imgSrv.URL + "/steam/apps/2300120/header.jpg"
+	hashed := imgSrv.URL + "/hashed.jpg"
+	d.coverURLs = func(context.Context, string) ([]string, error) {
+		return []string{legacyPortrait, legacyHeader}, nil
+	}
+	var refreshedWith []string
+	d.coverAssets = func(_ context.Context, candidates []string) ([]string, error) {
+		refreshedWith = append([]string{}, candidates...)
+		return []string{hashed}, nil
+	}
+	if err := client.Subscribe("sources.cover"); err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Pending []string `json:"pending"`
+	}
+	if err := client.Call("sources.covers", map[string]any{"ids": []string{id}}, &res); err != nil {
+		t.Fatal(err)
+	}
+	params, err := client.AwaitEvent("sources.cover", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev struct {
+		Path  string `json:"path"`
+		Retry bool   `json:"retry"`
+	}
+	if err := json.Unmarshal(params, &ev); err != nil || ev.Path == "" || ev.Retry {
+		t.Fatalf("sources.cover = %s", params)
+	}
+	if got, _ := d.srcs.Cover(id); got != hashed {
+		t.Fatalf("stored cover = %q, want %q", got, hashed)
+	}
+	if len(refreshedWith) != 2 {
+		t.Fatalf("refresh received %q, want both legacy candidates", refreshedWith)
+	}
+}
+
+// A title whose candidates and refreshed assets all return 404 is recorded as
+// a negative entry instead of being retried on every page view.
+func TestSourceCoverAllMissingStoresNegative(t *testing.T) {
+	imgSrv := httptest.NewServer(http.NotFoundHandler())
+	defer imgSrv.Close()
+
+	d, client, _ := startDaemonServer(t)
+	path := filepath.Join(t.TempDir(), "one.json")
+	if err := os.WriteFile(path, []byte(`{"games":[{"id":"one","title":"No Art","download_options":[{"uris":["magnet:?xt=1"]}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := d.srcs.Add("", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srcs.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	id := d.srcs.Catalog()[0].ID
+	d.coverURLs = func(context.Context, string) ([]string, error) {
+		return []string{imgSrv.URL + "/gone.jpg"}, nil
+	}
+	d.coverAssets = func(context.Context, []string) ([]string, error) {
+		return nil, nil
+	}
+	if err := client.Subscribe("sources.cover"); err != nil {
+		t.Fatal(err)
+	}
+	var res struct {
+		Pending []string `json:"pending"`
+	}
+	if err := client.Call("sources.covers", map[string]any{"ids": []string{id}}, &res); err != nil {
+		t.Fatal(err)
+	}
+	params, err := client.AwaitEvent("sources.cover", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev struct {
+		Path  string `json:"path"`
+		Retry bool   `json:"retry"`
+	}
+	if err := json.Unmarshal(params, &ev); err != nil || ev.Path != "" || ev.Retry {
+		t.Fatalf("sources.cover = %s", params)
+	}
+	if cover, known := d.srcs.Cover(id); !known || cover != "" {
+		t.Fatalf("cover = %q, known %v; want cached negative", cover, known)
+	}
+	var again struct {
+		Covers  map[string]string `json:"covers"`
+		Pending []string          `json:"pending"`
+	}
+	if err := client.Call("sources.covers", map[string]any{"ids": []string{id}}, &again); err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Pending) != 0 || again.Covers[id] != "" {
+		t.Fatalf("cached negative lookup = %+v", again)
+	}
 }
 
 // sources.add against a dead catalog URL still adds the source but reports

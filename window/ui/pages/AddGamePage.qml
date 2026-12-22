@@ -18,11 +18,16 @@ PageView {
     property string platform: "linux"
     property var covers: []
     property string cover: ""
+    // The locally cached preview file resolved by artwork.cover; cover still
+    // carries the URL (or manually entered path) that is submitted.
+    property string coverPath: ""
     property string note: ""
     property bool failed: false
     property bool searching: false
     property bool adding: false
     property bool addedNeedsRefresh: false
+    property bool coverManual: false
+    property bool coverAuto: false
     property int searchReq: 0
     // close in place: return to the page the reader came from, as the web dialog does
     readonly property string backRoute: hikari.subpage === "store" ? "store" : "library"
@@ -50,8 +55,93 @@ PageView {
             searchReq += 1
             searching = false
             covers = []
+            if (!coverManual) {
+                cover = ""
+                coverPath = ""
+                coverAuto = false
+            }
+            if (!addedNeedsRefresh) {
+                note = ""
+                failed = false
+            }
+            if (!coverManual && next.trim().length >= 2) autoCoverTimer.restart()
+            else autoCoverTimer.stop()
         }
         title = next
+    }
+
+    function onCoverEdited(next) {
+        if (next === cover) return
+        autoCoverTimer.stop()
+        searchReq += 1
+        searching = false
+        cover = next
+        coverPath = ""
+        coverAuto = false
+        coverManual = next.trim() !== ""
+        if (!coverManual && title.trim().length >= 2) autoCoverTimer.restart()
+    }
+
+    // Warm the cache for a manually chosen cover and show its local file.
+    function warmCover(url) {
+        const clean = String(url || "").trim()
+        if (clean === "") return
+        Hikari.call("artwork.cover", { url: clean }, result => {
+            if (page.cover !== clean) return
+            const path = result && typeof result.path === "string" ? result.path.trim() : ""
+            if (path !== "") page.coverPath = path
+        }, () => {})
+    }
+
+    // Auto-resolve one cover for the typed title, like the Store's lazy source
+    // covers: the daemon downloads it into the artwork cache and we show the
+    // local path so the preview appears quickly.
+    function autoResolveCover() {
+        const queryTitle = title.trim()
+        if (queryTitle.length < 2 || coverManual) return
+        const req = ++searchReq
+        searching = true
+        Hikari.call("artwork.cover", { title: queryTitle }, result => {
+            if (req !== searchReq || title.trim() !== queryTitle) return
+            searching = false
+            if (page.coverManual) return
+            const url = result && typeof result.url === "string" ? result.url.trim() : ""
+            const path = result && typeof result.path === "string" ? result.path.trim() : ""
+            if (url !== "" || path !== "") {
+                page.cover = url !== "" ? url : path
+                page.coverPath = path
+                page.coverAuto = true
+                page.note = ""
+                page.failed = false
+                if (page.covers.length === 0) {
+                    page.covers = [ { url: page.cover, thumb: path || url, label: "Suggested cover" } ]
+                }
+            } else {
+                page.cover = ""
+                page.coverPath = ""
+                page.coverAuto = false
+                page.note = "No matching covers found."
+                page.failed = false
+            }
+        }, message => {
+            if (req !== searchReq || title.trim() !== queryTitle) return
+            searching = false
+            if (page.coverManual) return
+            page.note = message
+            page.failed = true
+        })
+    }
+
+    function pickCover(url) {
+        const clean = String(url || "").trim()
+        if (clean === "") return
+        page.cover = clean
+        page.coverPath = ""
+        page.coverAuto = false
+        page.coverManual = true
+        page.note = ""
+        page.failed = false
+        page.warmCover(clean)
     }
 
     // Flatten the search's games-with-covers into cover choices, the web
@@ -78,6 +168,7 @@ PageView {
     }
 
     function findCovers() {
+        autoCoverTimer.stop()
         const queryTitle = title.trim()
         if (queryTitle.length < 2) {
             note = "Enter a title first to search covers."
@@ -93,6 +184,12 @@ PageView {
             note = choices.length ? "" : "No matching covers found."
             failed = false
             searching = false
+            if (!page.coverManual && choices.length > 0 && (page.cover === "" || page.coverAuto)) {
+                page.cover = choices[0].url
+                page.coverPath = ""
+                page.coverAuto = true
+                page.warmCover(choices[0].url)
+            }
         }, message => {
             if (req !== searchReq || title.trim() !== queryTitle) return
             note = message
@@ -141,6 +238,13 @@ PageView {
     FileDialog {
         id: pick
         onAccepted: page.executable = Hikari.localPath(pick.selectedFile)
+    }
+
+    Timer {
+        id: autoCoverTimer
+        interval: 450
+        repeat: false
+        onTriggered: page.autoResolveCover()
     }
 
     PageHeader {
@@ -194,8 +298,8 @@ PageView {
                             objectName: "addCover"
                             Layout.fillWidth: true
                             label: "Cover artwork URL"
-                            placeholderText: "Enter a title and search covers"
-                            onTextChanged: page.cover = text
+                            placeholderText: "Type a title to find a cover, or paste a URL"
+                            onTextChanged: page.onCoverEdited(text)
                         }
                         // typing breaks a plain text binding; a Binding re-applies
                         // the picked cover so the field shows what will be stored
@@ -227,7 +331,7 @@ PageView {
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.role: Accessible.Button
                                 Accessible.name: modelData.label ? "Select cover: " + modelData.label : "Select cover " + (index + 1)
-                                onClicked: page.cover = modelData.url
+                                onClicked: page.pickCover(modelData.url)
                                 background: CutRect {
                                     part: "tile"
                                     fill: Lithic.stone3
@@ -272,7 +376,7 @@ PageView {
                         Label {
                             anchors.centerIn: parent
                             width: parent.width - 24
-                            visible: page.cover === ""
+                            visible: previewImage.status !== Image.Ready
                             text: page.title.trim() || "Untitled"
                             typeRole: "title"
                             inkRole: "fg3"
@@ -280,9 +384,11 @@ PageView {
                             wrapMode: Text.Wrap
                         }
                         Image {
+                            id: previewImage
+                            objectName: "addCoverPreview"
                             anchors.fill: parent
-                            visible: page.cover !== "" && status === Image.Ready
-                            source: page.artSource(page.cover)
+                            visible: (page.cover !== "" || page.coverPath !== "") && status === Image.Ready
+                            source: page.artSource(page.coverPath || page.cover)
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: Math.ceil(180 * Screen.devicePixelRatio)
