@@ -115,6 +115,7 @@ PageView {
     function reloadGame() {
         Hikari.call("library.get", {store: store, id: gameId}, result => {
             game = result
+            if (result && result.store === "sources") LibraryData.ensureCover(result)
             // the install panel needs sizes and add-ons before the title is
             // installed, so the estimate loads either way
             loadInstallInfo()
@@ -317,7 +318,10 @@ PageView {
             }
             if (name === "library.changed") {
                 const moved = (data.updated ?? []).concat(data.removed ?? [])
-                if ((!data.store || data.store === page.store) && moved.includes(page.gameId)) reloadGame()
+                // Source catalogs report the whole "sources" store as changed
+                // (no ids), so a source title refreshes its release list.
+                if (data.store === "sources" && page.store === "sources") reloadGame()
+                else if ((!data.store || data.store === page.store) && moved.includes(page.gameId)) reloadGame()
             }
         }
     }

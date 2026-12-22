@@ -33,7 +33,8 @@ Item {
     Glyph {
         anchors.centerIn: parent
         visible: root.path === ""
-        name: root.store.toLowerCase() === "steam" ? "sports_esports" : "folder_special"
+        name: root.store.toLowerCase() === "steam" ? "sports_esports"
+            : root.store.toLowerCase() === "sources" ? "cloud_download" : "folder_special"
         size: root.size
         ink: root.ink
     }

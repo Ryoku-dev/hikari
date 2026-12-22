@@ -31,5 +31,6 @@ function middle(text, max) {
 function storeGlyph(store) {
     if (store === "steam") return "sports_esports"
     if (store === "local") return "folder_special"
+    if (store === "sources") return "cloud_download"
     return "storefront"
 }

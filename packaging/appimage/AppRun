@@ -50,8 +50,24 @@ copy_new() {
 refresh_runtime() {
 	want="$("$bin/hikarid" --version 2>/dev/null)" || return 1
 	[ -n "$want" ] || return 1
-	if [ -x "$runtime/usr/bin/hikarid" ] &&
-		[ "$(cat "$runtime/version" 2>/dev/null)" = "$want" ]; then
+	# Same version is not enough: a rebuilt AppImage of the same version must
+	# replace an older runtime copy, so compare the payload files too.
+	[ -x "$runtime/usr/bin/hikarid" ] || want_copy=1
+	[ -z "${want_copy:-}" ] && [ "$(cat "$runtime/version" 2>/dev/null)" = "$want" ] || want_copy=1
+	if [ -z "${want_copy:-}" ]; then
+		for f in "$bin"/*; do
+			# The window is large and always runs from the image; skip it.
+			case "${f##*/}" in hikari-ui) continue ;; esac
+			cmp -s "$f" "$runtime/usr/bin/${f##*/}" || { want_copy=1; break; }
+		done
+	fi
+	if [ -z "${want_copy:-}" ]; then
+		for f in "$here/usr/share/hikari"/*; do
+			[ -f "$f" ] || continue
+			cmp -s "$f" "$runtime/usr/share/hikari/${f##*/}" || { want_copy=1; break; }
+		done
+	fi
+	if [ -z "${want_copy:-}" ]; then
 		return 0
 	fi
 	mkdir -p "$runtime/usr/bin" "$runtime/usr/share/hikari" || return 1

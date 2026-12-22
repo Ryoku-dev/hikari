@@ -13,12 +13,13 @@ import (
 var ErrInstallCanceled = errors.New("install canceled")
 
 const (
-	StoreEpic   = "epic"
-	StoreGOG    = "gog"
-	StoreAmazon = "amazon"
-	StoreSteam  = "steam"
-	StoreHeroic = "heroic"
-	StoreLocal  = "local"
+	StoreEpic    = "epic"
+	StoreGOG     = "gog"
+	StoreAmazon  = "amazon"
+	StoreSteam   = "steam"
+	StoreHeroic  = "heroic"
+	StoreLocal   = "local"
+	StoreSources = "sources"
 )
 
 const (
@@ -35,6 +36,7 @@ const (
 	SourceHeroicImport = "heroic-import"
 	SourceScanImport   = "scan-import"
 	SourceDemo         = "demo"
+	SourceSources      = "sources"
 )
 
 type Artwork struct {
@@ -74,6 +76,13 @@ func (g Game) Key() string { return g.Store + "/" + g.ID }
 type Provider interface {
 	Store() string
 	List(ctx context.Context) ([]Game, error)
+}
+
+// GameGetter is an optional Provider fast path for reading one title. A
+// provider with a large catalogue (external sources) implements it so opening
+// a game page never has to list and decode every game first.
+type GameGetter interface {
+	Get(ctx context.Context, id string) (Game, error)
 }
 
 type SettingsSource interface {
@@ -145,6 +154,11 @@ func (s *Service) List(ctx context.Context, store string, installedOnly bool) ([
 }
 
 func (s *Service) Get(ctx context.Context, store, id string) (Game, error) {
+	if p := s.Provider(store); p != nil {
+		if fast, ok := p.(GameGetter); ok {
+			return fast.Get(ctx, id)
+		}
+	}
 	games, err := s.aggregate(ctx, store)
 	if err != nil && len(games) == 0 {
 		return Game{}, err
@@ -162,6 +176,14 @@ func (s *Service) aggregate(ctx context.Context, store string) ([]Game, error) {
 	byKey := map[string]Game{}
 	var order []string
 	for _, p := range s.providers {
+		// External source catalogues can hold tens of thousands of games and
+		// are loaded lazily, one source tab at a time. A wildcard library read
+		// (the window's startup and Library/Now/Downloads pages) must never
+		// pull them in; sources have their own paginated RPC and an explicit
+		// store="sources" request still works.
+		if store == "" && p.Store() == StoreSources {
+			continue
+		}
 		list, err := p.List(ctx)
 		if err != nil {
 			if firstErr == nil {

@@ -21,8 +21,14 @@ ColumnLayout {
 
     spacing: Lithic.style.size.slabTitleGap
 
+    SourceOptionsPanel {
+        visible: tab.game?.store === "sources" && !tab.game?.installed
+        game: tab.game
+        options: (tab.installInfo || {}).download_options || []
+    }
+
     InstallPanel {
-        visible: !tab.game?.installed
+        visible: tab.game?.store !== "sources" && !tab.game?.installed
         game: tab.game
         info: tab.installInfo
         progress: tab.progress

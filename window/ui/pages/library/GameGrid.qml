@@ -10,6 +10,19 @@ GridView {
 
     property var games: []
 
+    // Emitted when a lazy source page should be fetched: near the bottom, or
+    // when the loaded page does not fill the viewport yet.
+    signal loadMoreRequested()
+
+    function maybeLoadMore() {
+        if (!games || games.length === 0) return
+        if (contentHeight <= height || contentY + height >= contentHeight - height * 0.5)
+            loadMoreRequested()
+    }
+    onContentYChanged: maybeLoadMore()
+    onCountChanged: Qt.callLater(maybeLoadMore)
+    onHeightChanged: Qt.callLater(maybeLoadMore)
+
     readonly property real gap: LithicTokens.space.s4
     readonly property real minTile: 176
     readonly property int columns: Math.max(1, Math.floor((width + gap) / (minTile + gap)))

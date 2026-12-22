@@ -15,6 +15,7 @@ TestCase {
     property string initialLink: ""
 
     property var fixture: ({})
+    property var sourceOptions: []
     property bool holdGame: false
     property bool holdSettings: false
     property bool failSettings: false
@@ -67,6 +68,10 @@ TestCase {
                 return
             }
             if (method === "game.install_info") {
+                if (fixture.store === "sources") {
+                    response(id, JSON.stringify({title: fixture.title, download_options: sourceOptions}), "")
+                    return
+                }
                 response(id, JSON.stringify({title: fixture.title, version: "1.0",
                     download_size: 500000000, disk_size: 1200000000,
                     dlcs: [{id: "dlc1", title: "Soundtrack"}]}), "")
@@ -136,6 +141,11 @@ TestCase {
         Lib.LibraryData.loading = false
         Lib.LibraryData.refreshing = false
         Lib.LibraryData.error = ""
+        Lib.LibraryData.covers = ({})
+        Lib.LibraryData.coverPending = ({})
+        Lib.LibraryData.coverQueue = []
+        Lib.LibraryData.coverQueued = ({})
+        Lib.LibraryData.coverFlushScheduled = false
         nativeBridge.calls = []
         nativeBridge.copied = ""
         holdGame = false
@@ -143,6 +153,7 @@ TestCase {
         failSettings = false
         failDryRun = false
         nativeBridge.heldSettingsId = -1
+        sourceOptions = []
         fixture = {
             store: "epic", id: "Test Game", title: "Test Game", developer: "Demo Studio",
             installed: true, install_path: "/opt/games/test", platform: "Windows",
@@ -157,6 +168,11 @@ TestCase {
     function findText(root, text) {
         let found = null
         each(root, item => { if (!found && item.text === text) found = item })
+        return found
+    }
+    function findTextWith(root, part) {
+        let found = null
+        each(root, item => { if (!found && typeof item.text === "string" && item.text.indexOf(part) >= 0) found = item })
         return found
     }
     function shown(item) {
@@ -581,6 +597,123 @@ TestCase {
         verify(tabsPart, "no game tabs")
         tabsPart.activated(1)
         compare(page.tab, 0)
+        win.close()
+    }
+
+    // A Store game from external catalogs shows every source's releases
+    // together, filterable by source and search, and downloads the picked one
+    // through THAT source's URL.
+    function test_sourceGameMergedOptionsAndDownload() {
+        fixture = {
+            store: "sources", id: "shared-quest", title: "Shared Quest",
+            platform: "Windows", runner: "none", installed: false,
+            source: "sources", can_run_offline: true, favorite: false
+        }
+        sourceOptions = [
+            {source_game_id: "shared-quest", title: "Shared Quest (v2.0) [BetaRip]", size: "6 GB",
+             source: "BetaRip", source_url: "https://beta.test/catalog.json",
+             upload_date: "2026-02-01T00:00:00Z", option: 0, uris: ["magnet:?xt=beta"]},
+            {source_game_id: "shared-quest", title: "Shared Quest Free Download (v1.0)", size: "5 GB",
+             source: "AlphaRip", source_url: "https://alpha.test/catalog.json",
+             upload_date: "2026-01-01T00:00:00Z", option: 0, uris: ["magnet:?xt=alpha"]}
+        ]
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win, "sources", "shared-quest")
+        tryVerify(() => !!page.game)
+        const panel = findChild(win.contentItem, "sourceOptionsPanel")
+        verify(panel, "no source options panel for a sources game")
+        tryCompare(panel, "visible", true)
+        const installPanel = findChild(win.contentItem, "installPanel")
+        verify(!installPanel || !shown(installPanel), "the engine install panel must not show for a source game")
+        compare(findChild(win.contentItem, "heroPrimary").text, "Download")
+
+        tryVerify(() => panel.visibleOptions.length === 2)
+        verify(findChild(win.contentItem, "sourceOption-0"))
+        verify(findChild(win.contentItem, "sourceOption-1"))
+        verify(findText(win.contentItem, "Shared Quest (v2.0) [BetaRip]"))
+        verify(findText(win.contentItem, "6 GB"))
+        verify(findText(win.contentItem, "BetaRip"))
+        verify(findText(win.contentItem, "AlphaRip"))
+        verify(findText(win.contentItem, "1 Feb 2026"))
+        compare(panel.visibleOptions[0].source, "BetaRip")
+
+        // source plaque filters to that source only
+        findChild(win.contentItem, "sourceFilter-1").clicked()
+        tryVerify(() => panel.visibleOptions.length === 1)
+        compare(panel.visibleOptions[0].source, "AlphaRip")
+        verify(!findChild(win.contentItem, "sourceOption-0"))
+        findChild(win.contentItem, "sourceFilter-1").clicked()
+        tryVerify(() => panel.visibleOptions.length === 2)
+
+        // free text searches the repack title and source
+        const search = findChild(win.contentItem, "sourceOptionsSearch")
+        verify(search)
+        search.text = "beta"
+        tryVerify(() => panel.visibleOptions.length === 1)
+        compare(panel.visibleOptions[0].source, "BetaRip")
+        search.text = ""
+        tryVerify(() => panel.visibleOptions.length === 2)
+
+        // downloading carries the option's source URL and game id
+        findChild(win.contentItem, "sourceOptionDownload-0").clicked()
+        tryVerify(() => callsTo("sources.download").length === 1)
+        const params = callsTo("sources.download")[0]
+        compare(params.id, "shared-quest")
+        compare(params.option, 0)
+        compare(params.url, "https://beta.test/catalog.json")
+
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
+            source: "BetaRip", source_url: "https://beta.test/catalog.json", option: 0,
+            state: "running", phase: "download", percent: 33.3,
+            bytes_done: 1048576, bytes_total: 3145728
+        }))
+        tryVerify(() => !!panel.downloads["https://beta.test/catalog.json|shared-quest|0"])
+        const progressLabel = findChild(win.contentItem, "sourceOptionProgress-0")
+        verify(progressLabel)
+        tryVerify(() => progressLabel.text.indexOf("33.3%") >= 0)
+        verify(progressLabel.text.indexOf("1.0 MiB / 3.0 MiB") >= 0)
+        // unrelated source progress is ignored
+        panel.downloads = Object.assign({}, panel.downloads)
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "other-game", game_id: "other-game", source_url: "https://other.test/catalog.json",
+            option: 0, state: "running", percent: 10
+        }))
+        verify(!panel.downloads["https://other.test/catalog.json|other-game|0"])
+
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
+            source_url: "https://beta.test/catalog.json", option: 0,
+            state: "running", phase: "extract", message: "pack.7z"
+        }))
+        tryVerify(() => progressLabel.text.indexOf("Extracting pack.7z") >= 0)
+
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
+            source_url: "https://beta.test/catalog.json", option: 0,
+            state: "done", percent: 100
+        }))
+        tryVerify(() => findText(win.contentItem, "Shared Quest downloaded into your library"))
+        tryVerify(() => progressLabel.text.indexOf("Downloaded") >= 0)
+
+        // the error path shows in the panel slab and can be dismissed
+        findChild(win.contentItem, "sourceOptionDownload-1").clicked()
+        tryVerify(() => callsTo("sources.download").length === 2)
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
+            source: "AlphaRip", source_url: "https://alpha.test/catalog.json", option: 0,
+            state: "error", message: "hoster returned 404"
+        }))
+        tryVerify(() => findTextWith(win.contentItem, "hoster returned 404"))
+        const err = findChild(win.contentItem, "sourceOptionsError")
+        tryVerify(() => err && err.text.indexOf("hoster returned 404") >= 0)
+        findChild(win.contentItem, "sourceOptionsErrorDismiss").clicked()
+        tryCompare(err, "text", "")
+
+        // catalog changes refresh the game's merged option list
+        const before = callsTo("game.install_info").length
+        nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "sources"}))
+        tryVerify(() => callsTo("game.install_info").length > before)
         win.close()
     }
 }

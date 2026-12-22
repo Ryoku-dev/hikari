@@ -138,7 +138,7 @@ Slab {
             Plaque {
                 kind: "gold"
                 glyph: hero.running ? "stop" : (hero.progress && hero.progress.state !== "failed" ? "close" : (hero.game?.installed ? "play_arrow" : "download"))
-                text: hero.running ? "Stop" : (hero.progress && hero.progress.state !== "failed" ? "Cancel install" : (hero.game?.installed ? "Play" : "Prepare install"))
+                text: hero.running ? "Stop" : (hero.progress && hero.progress.state !== "failed" ? "Cancel install" : (hero.game?.installed ? "Play" : (hero.game?.store === "sources" ? "Download" : "Prepare install")))
                 busy: hero.running ? !!hero.busy.stop : !!hero.busy.play
                 objectName: "heroPrimary"
                 onClicked: {

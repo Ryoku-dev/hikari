@@ -14,6 +14,12 @@ Tablet {
 
     signal selectRequested()
 
+    function requestCover() {
+        if (row.game && row.game.store === "sources") LibraryData.ensureCover(row.game)
+    }
+    Component.onCompleted: requestCover()
+    onGameChanged: requestCover()
+
     title: (game || {}).title || ""
     claim: LibraryData.stateText(game || {}, install, run)
     facts: [((game || {}).store || "").toUpperCase(), (game || {}).install_size,

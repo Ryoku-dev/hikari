@@ -18,8 +18,21 @@ QtObject {
     property bool loaded: false
     property bool refreshing: false
     property string error: ""
+    // Lazy source cover paths by source game id ("" records no cover found).
+    // Tiles ask for their visible games through ensureCover; the daemon
+    // batches the lookups and answers through sources.cover events.
+    property var covers: ({})
+    property var coverPending: ({})
+    property var coverQueue: []
+    property var coverQueued: ({})
+    property bool coverFlushScheduled: false
 
     function key(store, id) { return store + "/" + id }
+    function coverKey(id) { return "sources/" + id }
+    function coverFor(game) {
+        if (!game || game.store !== "sources" || !game.id) return ""
+        return covers[coverKey(game.id)] || ""
+    }
 
     function installFor(game) { return installs[key(game.store, game.id)] || null }
     function runningFor(game) { return running[key(game.store, game.id)] || null }
@@ -118,12 +131,71 @@ QtObject {
         running = next
     }
 
+    // A tile asks for its source cover only when it is realized. Requests are
+    // coalesced into one sources.covers call; already-known results are free.
+    function ensureCover(game) {
+        if (!game || game.store !== "sources" || !game.id) return
+        if (game.artwork_local && game.artwork_local.cover) return
+        const k = coverKey(game.id)
+        if (covers[k] !== undefined || coverPending[k] || coverQueued[k]) return
+        coverQueued = Object.assign({}, coverQueued, {[k]: true})
+        coverQueue = coverQueue.concat([game.id])
+        if (!coverFlushScheduled) {
+            coverFlushScheduled = true
+            coverFlushTimer.restart()
+        }
+    }
+
+    function flushCovers() {
+        coverFlushScheduled = false
+        const ids = coverQueue
+        coverQueue = []
+        coverQueued = {}
+        if (ids.length === 0) return
+        const pending = Object.assign({}, coverPending)
+        for (const id of ids) pending[coverKey(id)] = true
+        coverPending = pending
+        Hikari.call("sources.covers", {ids: ids}, result => {
+            const next = Object.assign({}, covers)
+            const still = Object.assign({}, coverPending)
+            const got = (result && result.covers) || {}
+            for (const id of Object.keys(got)) {
+                const k = coverKey(id)
+                next[k] = got[id] || ""
+                delete still[k]
+            }
+            covers = next
+            coverPending = still
+        }, () => {
+            const still = Object.assign({}, coverPending)
+            for (const id of ids) delete still[coverKey(id)]
+            coverPending = still
+        })
+    }
+
+    function applyCover(value) {
+        if (!value || !value.id) return
+        const k = coverKey(value.id)
+        covers = Object.assign({}, covers, {[k]: value.path || ""})
+        if (coverPending[k]) {
+            const next = Object.assign({}, coverPending)
+            delete next[k]
+            coverPending = next
+        }
+    }
+
+    property Timer coverFlushTimer: Timer {
+        interval: 25
+        onTriggered: data.flushCovers()
+    }
+
     property Connections links: Connections {
         target: Hikari
         function onEvent(name, value) {
             if (name === "library.changed") data.load()
             else if (name === "install.progress") data.applyProgress(value)
             else if (name === "game.state") data.applyState(value)
+            else if (name === "sources.cover") data.applyCover(value)
             else if (name === "daemon.state" && value.state === "live") data.load()
         }
     }

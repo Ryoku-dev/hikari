@@ -127,22 +127,32 @@ func (s *Searcher) searchSGDB(ctx context.Context, title, key string) ([]Candida
 	return out, nil
 }
 
-type steamSearch struct {
-	Items []struct {
-		ID        int    `json:"id"`
-		Name      string `json:"name"`
-		TinyImage string `json:"tiny_image"`
-	} `json:"items"`
+type steamItem struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	TinyImage string `json:"tiny_image"`
 }
 
-func (s *Searcher) searchSteam(ctx context.Context, title string) ([]Candidate, error) {
+type steamSearch struct {
+	Items []steamItem `json:"items"`
+}
+
+func (s *Searcher) steamItems(ctx context.Context, title string) ([]steamItem, error) {
 	q := fmt.Sprintf("%s/storesearch/?term=%s&cc=us&l=en", s.steamBase, url.QueryEscape(title))
 	var res steamSearch
 	if err := s.getJSON(ctx, q, "", &res); err != nil {
 		return nil, err
 	}
+	return res.Items, nil
+}
+
+func (s *Searcher) searchSteam(ctx context.Context, title string) ([]Candidate, error) {
+	items, err := s.steamItems(ctx, title)
+	if err != nil {
+		return nil, err
+	}
 	var out []Candidate
-	for i, item := range res.Items {
+	for i, item := range items {
 		if i >= 4 {
 			break
 		}
@@ -155,6 +165,86 @@ func (s *Searcher) searchSteam(ctx context.Context, title string) ([]Candidate, 
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// CoverURLs finds candidate cover image URLs for a catalogue title. It uses
+// SteamGridDB when a key is configured and falls back to Steam's store search
+// without one. Only an exact normalized title match is accepted, so "Hades"
+// never picks "Hades II"; Steam's portrait library cover is preferred with
+// the landscape header as a fallback. An empty result with nil error means no
+// exact match was found.
+func (s *Searcher) CoverURLs(ctx context.Context, title string) ([]string, error) {
+	title = trim(title)
+	if title == "" {
+		return nil, fmt.Errorf("a title is required")
+	}
+	want := normalizeTitle(title)
+	var out []string
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	if key := s.key(); key != "" {
+		if cands, err := s.searchSGDB(ctx, title, key); err == nil {
+			for _, c := range cands {
+				if normalizeTitle(c.Name) != want {
+					continue
+				}
+				for _, cover := range c.Covers {
+					add(cover.URL)
+				}
+				if len(out) > 0 {
+					break
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		items, err := s.steamItems(ctx, title)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if normalizeTitle(item.Name) != want {
+				continue
+			}
+			add(fmt.Sprintf("https://cdn.akamai.steamstatic.com/steam/apps/%d/library_600x900.jpg", item.ID))
+			add(fmt.Sprintf("https://cdn.akamai.steamstatic.com/steam/apps/%d/header.jpg", item.ID))
+			break
+		}
+	}
+	if len(out) > 4 {
+		out = out[:4]
+	}
+	return out, nil
+}
+
+// normalizeTitle folds case, accents and punctuation for exact title matching.
+func normalizeTitle(s string) string {
+	s = foldText(strings.ToLower(strings.TrimSpace(s)))
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func foldText(s string) string {
+	return strings.NewReplacer(
+		"é", "e", "è", "e", "ê", "e", "ë", "e",
+		"á", "a", "à", "a", "â", "a", "ä", "a",
+		"í", "i", "ì", "i", "î", "i", "ï", "i",
+		"ó", "o", "ò", "o", "ô", "o", "ö", "o",
+		"ú", "u", "ù", "u", "û", "u", "ü", "u",
+		"ñ", "n", "ç", "c",
+	).Replace(s)
 }
 
 func (s *Searcher) getJSON(ctx context.Context, rawURL, apiKey string, out any) error {

@@ -9,11 +9,12 @@ var pages = [
     {key:"now", name:"Now", index:"00", gloss:"今", glyph:"bolt", view:"NowPage", terms:"play running session resume"},
     {key:"library", name:"Library", index:"01", gloss:"蔵書", glyph:"sports_esports", view:"LibraryPage", terms:"installed games titles local"},
     {key:"store", name:"Store", index:"02", gloss:"目録", glyph:"storefront", view:"StorePage", terms:"catalogue epic gog amazon steam owned buy"},
-    {key:"mods", name:"Mods", index:"03", gloss:"改変", glyph:"extension", view:"ModsPage", terms:"nexus mod.io amethyst files deploy stage"},
-    {key:"downloads", name:"Activity", index:"04", gloss:"進行", glyph:"download", view:"DownloadsPage", terms:"downloads installs jobs queue running sessions"},
-    {key:"accounts", name:"Accounts", index:"05", gloss:"口座", glyph:"person", view:"AccountsPage", terms:"sign in login store sessions keys nexus"},
-    {key:"settings", name:"Settings", index:"06", gloss:"設定", glyph:"settings", view:"SettingsPage", terms:"daemon engines wine proton dxvk artwork logs updates"},
-    {key:"about", name:"About", index:"07", gloss:"奥付", glyph:"info", view:"AboutPage", terms:"version license credits references"}
+    {key:"sources", name:"Sources", index:"03", gloss:"出処", glyph:"cloud_download", view:"SourcesPage", terms:"external download catalogs hydra magnet torrent hoster"},
+    {key:"mods", name:"Mods", index:"04", gloss:"改変", glyph:"extension", view:"ModsPage", terms:"nexus mod.io amethyst files deploy stage"},
+    {key:"downloads", name:"Activity", index:"05", gloss:"進行", glyph:"download", view:"DownloadsPage", terms:"downloads installs jobs queue running sessions"},
+    {key:"accounts", name:"Accounts", index:"06", gloss:"口座", glyph:"person", view:"AccountsPage", terms:"sign in login store sessions keys nexus"},
+    {key:"settings", name:"Settings", index:"07", gloss:"設定", glyph:"settings", view:"SettingsPage", terms:"daemon engines wine proton dxvk artwork logs updates"},
+    {key:"about", name:"About", index:"08", gloss:"奥付", glyph:"info", view:"AboutPage", terms:"version license credits references"}
 ]
 
 // Detail routes: not in the tree, opened from a page. game carries store/id
@@ -24,8 +25,8 @@ var details = {
 }
 
 var folders = [
-    {name:"Play", gloss:"遊ぶ", glyph:"sports_esports", pages:[0, 1, 2]},
-    {name:"Manage", gloss:"管理", glyph:"tune", pages:[3, 4, 5]}
+    {name:"Play", gloss:"遊ぶ", glyph:"sports_esports", pages:[0, 1, 2, 3]},
+    {name:"Manage", gloss:"管理", glyph:"tune", pages:[4, 5, 6]}
 ]
 
 function pad(n) {

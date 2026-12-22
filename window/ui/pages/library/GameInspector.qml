@@ -16,6 +16,12 @@ Slab {
 
     tone: running ? "alive" : install ? "becoming" : (game || {}).update_available ? "attention" : ""
 
+    function requestCover() {
+        if (inspector.game && inspector.game.store === "sources") LibraryData.ensureCover(inspector.game)
+    }
+    Component.onCompleted: requestCover()
+    onGameChanged: requestCover()
+
     function day(value) {
         if (!value) return ""
         const d = new Date(value)

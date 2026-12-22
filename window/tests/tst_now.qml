@@ -97,6 +97,11 @@ TestCase {
         Lib.LibraryData.loading = false
         Lib.LibraryData.refreshing = false
         Lib.LibraryData.error = ""
+        Lib.LibraryData.covers = ({})
+        Lib.LibraryData.coverPending = ({})
+        Lib.LibraryData.coverQueue = []
+        Lib.LibraryData.coverQueued = ({})
+        Lib.LibraryData.coverFlushScheduled = false
         nativeBridge.calls = []
         nativeBridge.games = [
             {store: "epic", id: "g1", title: "Sushi Racer Ultra", installed: true,

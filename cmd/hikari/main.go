@@ -82,6 +82,17 @@ Usage:
   hikari mods health <game> [--network]  what is stopping these mods loading
   hikari mods repair <game>              redeploy when that is the fix
   hikari mods nexus [status|set|clear]   a Nexus API key, if you have one instead
+  hikari sources add <url> [--name N]    add a JSON download catalog
+  hikari sources list                    configured sources
+  hikari sources remove <url>            forget a source
+  hikari sources refresh [url]           re-fetch catalogs
+  hikari sources search [query]          search every source
+  hikari sources catalog [query] [--url U] [--offset N] [--limit N]
+                                         one page of the merged source catalogue
+  hikari sources covers <id>...          resolve/cache covers for source games
+  hikari sources show <id>               a game's download options
+  hikari sources download <id> [--option N | --option-by NAME] [--no-add] [--follow]
+                                         download, extract and add to the library
   hikari shutdown                        stop the daemon
   hikari --version                       the CLI and daemon versions
 
@@ -913,8 +924,518 @@ func dispatch(cmd string, args []string) error {
 		fmt.Println("hikarid stopping")
 		return nil
 
+	case "sources":
+		return sourcesCmd(args)
+
 	default:
 		return fmt.Errorf("unknown command %q (see hikari help)", cmd)
+	}
+}
+
+// sourcesCmd is the external download source group: JSON catalogs the user
+// adds by URL, searched and downloaded like any store.
+func sourcesCmd(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: hikari sources add <url> | list | remove <url> | refresh [url] | search <query> | catalog [query] | covers <id>... | show <id> | download <id>")
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "add":
+		fs := flag.NewFlagSet("sources add", flag.ExitOnError)
+		c := addCommon(fs)
+		name := fs.String("name", "", "display name for the source")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		if len(pos) < 1 {
+			return fmt.Errorf("usage: hikari sources add <url> [--name NAME]")
+		}
+		params := map[string]any{"url": pos[0]}
+		if *name != "" {
+			params["name"] = *name
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.add", params, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Source struct {
+				Name      string `json:"name"`
+				URL       string `json:"url"`
+				GameCount int    `json:"game_count"`
+			} `json:"source"`
+			Fetched bool   `json:"fetched"`
+			Games   int    `json:"games"`
+			Error   string `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		if !res.Fetched {
+			fmt.Printf("added %s (%s) but the catalog failed to fetch: %s\n", res.Source.Name, res.Source.URL, res.Error)
+			return nil
+		}
+		fmt.Printf("added %s (%s): %d games\n", res.Source.Name, res.Source.URL, res.Games)
+		return nil
+
+	case "list":
+		fs := flag.NewFlagSet("sources list", flag.ExitOnError)
+		c := addCommon(fs)
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.list", nil, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Sources []struct {
+				Name      string `json:"name"`
+				URL       string `json:"url"`
+				GameCount int    `json:"game_count"`
+			} `json:"sources"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		if len(res.Sources) == 0 {
+			fmt.Println("no sources yet; add one with: hikari sources add <catalog-url>")
+			return nil
+		}
+		for _, s := range res.Sources {
+			fmt.Printf("%-24s %5d games  %s\n", s.Name, s.GameCount, s.URL)
+		}
+		return nil
+
+	case "remove":
+		fs := flag.NewFlagSet("sources remove", flag.ExitOnError)
+		c := addCommon(fs)
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		if len(pos) < 1 {
+			return fmt.Errorf("usage: hikari sources remove <url>")
+		}
+		var res map[string]any
+		if err := dial(c).Call("sources.remove", map[string]any{"url": pos[0]}, &res); err != nil {
+			return err
+		}
+		if c.json {
+			return c.print(res)
+		}
+		fmt.Println("removed", pos[0])
+		return nil
+
+	case "refresh":
+		fs := flag.NewFlagSet("sources refresh", flag.ExitOnError)
+		c := addCommon(fs)
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		params := map[string]any{}
+		if len(pos) > 0 {
+			params["url"] = pos[0]
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.refresh", params, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Refreshed []struct {
+				URL   string `json:"url"`
+				OK    bool   `json:"ok"`
+				Games int    `json:"games"`
+				Error string `json:"error"`
+			} `json:"refreshed"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		for _, r := range res.Refreshed {
+			if r.OK {
+				fmt.Printf("%s: %d games\n", r.URL, r.Games)
+			} else {
+				fmt.Printf("%s: failed: %s\n", r.URL, r.Error)
+			}
+		}
+		return nil
+
+	case "search":
+		fs := flag.NewFlagSet("sources search", flag.ExitOnError)
+		c := addCommon(fs)
+		url := fs.String("url", "", "restrict to one source")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		query := ""
+		if len(pos) > 0 {
+			query = pos[0]
+		}
+		params := map[string]any{"query": query}
+		if *url != "" {
+			params["url"] = *url
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.search", params, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Games []struct {
+				Source    string `json:"source"`
+				SourceURL string `json:"source_url"`
+				Game      struct {
+					ID          string `json:"id"`
+					Title       string `json:"title"`
+					Description string `json:"description"`
+					Options     []struct {
+						Name       string `json:"name"`
+						Title      string `json:"title"`
+						Size       string `json:"size"`
+						Source     string `json:"source"`
+						UploadDate string `json:"upload_date"`
+					} `json:"download_options"`
+				} `json:"game"`
+			} `json:"games"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		if len(res.Games) == 0 {
+			fmt.Println("no games matched")
+			return nil
+		}
+		for _, h := range res.Games {
+			opts := ""
+			for i, o := range h.Game.Options {
+				if i > 0 {
+					opts += ", "
+				}
+				label := sourceOptionLabel(o.Title, o.Name)
+				if o.Size != "" {
+					label += " (" + o.Size + ")"
+				}
+				opts += fmt.Sprintf("[%d] %s", i, label)
+			}
+			fmt.Printf("%-20s %-16s %s  %s\n", h.Source, h.Game.ID, h.Game.Title, opts)
+		}
+		fmt.Println("\ndownload one with: hikari sources download <id> [--option N]")
+		return nil
+
+	case "catalog":
+		fs := flag.NewFlagSet("sources catalog", flag.ExitOnError)
+		c := addCommon(fs)
+		url := fs.String("url", "", "restrict to one source")
+		offset := fs.Int("offset", 0, "page offset")
+		limit := fs.Int("limit", 60, "page size")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		params := map[string]any{"offset": *offset, "limit": *limit}
+		if len(pos) > 0 {
+			params["query"] = pos[0]
+		}
+		if *url != "" {
+			params["url"] = *url
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.catalog", params, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Games []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			} `json:"games"`
+			Total  int `json:"total"`
+			Offset int `json:"offset"`
+			Limit  int `json:"limit"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		for _, g := range res.Games {
+			fmt.Printf("%-32s %s\n", g.ID, g.Title)
+		}
+		fmt.Printf("\nshowing %d-%d of %d\n", res.Offset+1, res.Offset+len(res.Games), res.Total)
+		return nil
+
+	case "covers":
+		fs := flag.NewFlagSet("sources covers", flag.ExitOnError)
+		c := addCommon(fs)
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		if len(pos) == 0 {
+			return fmt.Errorf("usage: hikari sources covers <id>...")
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.covers", map[string]any{"ids": pos}, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Covers  map[string]string `json:"covers"`
+			Pending []string          `json:"pending"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		for _, id := range pos {
+			if path, ok := res.Covers[id]; ok {
+				if path == "" {
+					fmt.Printf("%s: no cover found\n", id)
+				} else {
+					fmt.Printf("%s: %s\n", id, path)
+				}
+			}
+		}
+		if len(res.Pending) > 0 {
+			fmt.Printf("%d cover lookup(s) queued in the background\n", len(res.Pending))
+		}
+		return nil
+
+	case "show":
+		fs := flag.NewFlagSet("sources show", flag.ExitOnError)
+		c := addCommon(fs)
+		url := fs.String("url", "", "restrict to one source")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		if len(pos) < 1 {
+			return fmt.Errorf("usage: hikari sources show <id> [--url URL]")
+		}
+		params := map[string]any{"id": pos[0]}
+		if *url != "" {
+			params["url"] = *url
+		}
+		var raw json.RawMessage
+		if err := dial(c).Call("sources.game", params, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res struct {
+			Source string `json:"source"`
+			Merged bool   `json:"merged"`
+			Game   struct {
+				ID          string `json:"id"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				Cover       string `json:"cover"`
+				Options     []struct {
+					Name       string   `json:"name"`
+					Title      string   `json:"title"`
+					Size       string   `json:"size"`
+					Source     string   `json:"source"`
+					UploadDate string   `json:"upload_date"`
+					URIs       []string `json:"uris"`
+				} `json:"download_options"`
+			} `json:"game"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		fmt.Printf("%s (%s)\n", res.Game.Title, res.Game.ID)
+		if res.Source != "" {
+			fmt.Printf("source: %s\n", res.Source)
+		} else if res.Merged {
+			fmt.Printf("sources: all sources\n")
+		}
+		if res.Game.Description != "" {
+			fmt.Printf("%s\n", res.Game.Description)
+		}
+		for i, o := range res.Game.Options {
+			meta := make([]string, 0, 3)
+			if o.Size != "" {
+				meta = append(meta, o.Size)
+			}
+			if o.Source != "" {
+				meta = append(meta, o.Source)
+			}
+			if o.UploadDate != "" {
+				date := o.UploadDate
+				if len(date) >= 10 {
+					date = date[:10]
+				}
+				meta = append(meta, date)
+			}
+			fmt.Printf("\n[%d] %s", i, sourceOptionLabel(o.Title, o.Name))
+			if len(meta) > 0 {
+				fmt.Printf(" (%s)", strings.Join(meta, ", "))
+			}
+			fmt.Println()
+			for _, u := range o.URIs {
+				fmt.Printf("    %s\n", u)
+			}
+		}
+		return nil
+
+	case "download":
+		fs := flag.NewFlagSet("sources download", flag.ExitOnError)
+		c := addCommon(fs)
+		option := fs.Int("option", -1, "index of the download option to use")
+		byName := fs.String("option-by", "", "or pick the option by name")
+		url := fs.String("url", "", "restrict to one source")
+		noAdd := fs.Bool("no-add", false, "download only, do not add to the library")
+		follow := fs.Bool("follow", false, "stream download progress")
+		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
+			return err
+		}
+		pos := fs.Args()
+		if len(pos) < 1 {
+			return fmt.Errorf("usage: hikari sources download <id> [--option N | --option-by NAME] [--url URL] [--no-add] [--follow]")
+		}
+		params := map[string]any{"id": pos[0]}
+		if *option >= 0 {
+			params["option"] = *option
+		}
+		if *byName != "" {
+			params["option_by"] = *byName
+		}
+		if *url != "" {
+			params["url"] = *url
+		}
+		if *noAdd {
+			params["add_game"] = false
+		}
+		client := dial(c)
+		if *follow {
+			client.OnEvent = sourcesProgressPrinter()
+			if err := client.Subscribe("sources.progress"); err != nil {
+				return err
+			}
+		}
+		var raw json.RawMessage
+		if err := client.Call("sources.download", params, &raw); err != nil {
+			return err
+		}
+		if c.json {
+			return c.printRaw(raw)
+		}
+		var res map[string]any
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return err
+		}
+		fmt.Println("download started:", res["job"])
+		if dir, ok := res["dir"].(string); ok {
+			fmt.Println("files:", dir)
+		}
+		if *follow {
+			return waitSourcesDone(client)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unknown sources subcommand %q (add, list, remove, refresh, search, catalog, covers, show, download)", sub)
+	}
+}
+
+// sourceOptionLabel names a release: HydraLinks catalogs keep the raw repack
+// title in title, while hand-written catalogs use name.
+func sourceOptionLabel(title, name string) string {
+	if strings.TrimSpace(title) != "" {
+		return title
+	}
+	if strings.TrimSpace(name) != "" {
+		return name
+	}
+	return "Unnamed option"
+}
+
+// sourcesProgressPrinter renders sources.progress events while a download
+// runs; the fields differ from install.progress (phase, bytes, message).
+func sourcesProgressPrinter() func(string, json.RawMessage) {
+	return func(method string, params json.RawMessage) {
+		if method != "sources.progress" {
+			return
+		}
+		var p struct {
+			Title      string   `json:"title"`
+			State      string   `json:"state"`
+			Phase      string   `json:"phase"`
+			Percent    *float64 `json:"percent"`
+			BytesDone  int64    `json:"bytes_done"`
+			BytesTotal int64    `json:"bytes_total"`
+			Message    string   `json:"message"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		pct := "-"
+		if p.Percent != nil {
+			pct = strconv.FormatFloat(*p.Percent, 'f', 1, 64) + "%"
+		}
+		line := fmt.Sprintf("%s: %-9s %7s", p.Title, p.State, pct)
+		if p.BytesTotal > 0 {
+			line += fmt.Sprintf(" %s/%s", humanBytes(p.BytesDone), humanBytes(p.BytesTotal))
+		}
+		if p.Message != "" && p.State != "done" {
+			line += " " + p.Message
+		}
+		fmt.Println(line)
+	}
+}
+
+// humanBytes shortens a byte count for the progress line.
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+func waitSourcesDone(client *api.Client) error {
+	for {
+		params, err := client.AwaitEvent("sources.progress", 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		var p struct {
+			State   string `json:"state"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			continue
+		}
+		switch p.State {
+		case "done":
+			return nil
+		case "error":
+			return fmt.Errorf("download failed: %s", p.Message)
+		case "canceled":
+			return fmt.Errorf("download canceled")
+		}
 	}
 }
 

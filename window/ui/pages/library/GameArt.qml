@@ -19,7 +19,8 @@ Item {
         const g = game || {}
         const local = g.artwork_local || {}
         const remote = g.artwork || {}
-        return local.cover || local.square || remote.cover || remote.square || ""
+        const lazy = g.store === "sources" ? LibraryData.coverFor(g) : ""
+        return lazy || local.cover || local.square || remote.cover || remote.square || ""
     }
     readonly property url source: {
         if (!raw) return ""

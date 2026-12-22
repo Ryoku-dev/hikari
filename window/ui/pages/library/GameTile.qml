@@ -36,6 +36,12 @@ T.AbstractButton {
     Accessible.name: (game || {}).title || ""
     Accessible.description: stateText
 
+    function requestCover() {
+        if (tile.game && tile.game.store === "sources") LibraryData.ensureCover(tile.game)
+    }
+    Component.onCompleted: requestCover()
+    onGameChanged: requestCover()
+
     onClicked: hikari.navigate("game/" + (game || {}).store + "/" + encodeURIComponent((game || {}).id))
 
     background: Item {

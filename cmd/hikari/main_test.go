@@ -121,15 +121,20 @@ type stubCall struct {
 // and, for methods registered with replyAfter, one extra event line per entry
 // once the reply is on the wire.
 type stubDaemon struct {
-	path  string
-	mu    sync.Mutex
-	calls []stubCall
-	after map[string][]string
+	path    string
+	mu      sync.Mutex
+	calls   []stubCall
+	after   map[string][]string
+	results map[string]string
 }
 
 func startStubDaemon(t *testing.T) *stubDaemon {
 	t.Helper()
-	d := &stubDaemon{path: filepath.Join(t.TempDir(), "stub.sock"), after: map[string][]string{}}
+	d := &stubDaemon{
+		path:    filepath.Join(t.TempDir(), "stub.sock"),
+		after:   map[string][]string{},
+		results: map[string]string{},
+	}
 	ln, err := net.Listen("unix", d.path)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +147,14 @@ func startStubDaemon(t *testing.T) *stubDaemon {
 func (d *stubDaemon) replyAfter(method, event string) {
 	d.mu.Lock()
 	d.after[method] = append(d.after[method], event)
+	d.mu.Unlock()
+}
+
+// replyResult makes a method answer with resultJSON verbatim, for tests that
+// read the CLI's formatted output instead of just the forwarded params.
+func (d *stubDaemon) replyResult(method, resultJSON string) {
+	d.mu.Lock()
+	d.results[method] = resultJSON
 	d.mu.Unlock()
 }
 
@@ -172,9 +185,14 @@ func (d *stubDaemon) handle(conn net.Conn) {
 		d.mu.Lock()
 		d.calls = append(d.calls, stubCall{method: req.Method, params: params})
 		events := append([]string(nil), d.after[req.Method]...)
+		result := d.results[req.Method]
 		d.mu.Unlock()
 
-		resp, err := json.Marshal(&api.Response{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
+		var payload any = map[string]any{}
+		if result != "" {
+			payload = json.RawMessage(result)
+		}
+		resp, err := json.Marshal(&api.Response{JSONRPC: "2.0", ID: req.ID, Result: payload})
 		if err != nil {
 			return
 		}

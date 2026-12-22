@@ -33,6 +33,7 @@ import (
 	"hikari/internal/providers/steam"
 	"hikari/internal/runtimes"
 	"hikari/internal/secrets"
+	"hikari/internal/sources"
 	umuresolver "hikari/internal/umu"
 	"hikari/internal/watcher"
 	"hikari/internal/winemgr"
@@ -83,6 +84,15 @@ type daemon struct {
 
 	jobsMu sync.Mutex
 	jobs   map[string]*installJob
+
+	srcs *sources.Store
+
+	// Lazy cover lookups for external sources. The UI asks only for the tiles
+	// it shows; these fields bound and dedupe the network work behind them.
+	coverMu      sync.Mutex
+	coverPending map[string]bool
+	coverSem     chan struct{}
+	coverURLs    func(context.Context, string) ([]string, error)
 
 	modsMu         sync.Mutex
 	modsJob        string
@@ -183,13 +193,20 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		tools:        dxvk.NewInstaller(filepath.Join(paths.DataDir, "tools"), log),
 		runtimes:     runtimes.NewInstaller(filepath.Join(paths.DataDir, "runtimes"), log),
 		jobs:         map[string]*installJob{},
+		srcs:         sources.NewStore(paths.ConfigDir, paths.DataDir),
+		coverPending: map[string]bool{},
+		coverSem:     make(chan struct{}, 6),
 
 		secretsLoaded: make(chan struct{}),
 	}
+	d.coverURLs = d.artwork.CoverURLs
 
 	// The scan comes first so a store's own provider (heroic, epic) wins the
 	// dedupe for a game both report; scanned local games have unique keys.
 	var providers []library.Provider
+	if err := d.srcs.Load(); err != nil {
+		log.Warn("sources.json could not be loaded", "err", err)
+	}
 	if demoMode {
 		d.demo = demo.New(log)
 		for _, store := range []string{
@@ -221,6 +238,7 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 			steamProvider,
 		)
 	}
+	providers = append(providers, &sourcesProvider{srcs: d.srcs})
 	providers = append(providers, localGames)
 	d.library = library.NewService(providers...)
 	return d, nil
@@ -262,6 +280,7 @@ func (d *daemon) register(srv *api.Server, ctx context.Context) {
 	d.registerScan(srv)
 	d.registerArtwork(srv)
 	d.registerSecrets(srv)
+	d.registerSources(srv)
 	d.registerOpti(srv)
 	d.registerMods(srv)
 	srv.Register("engine.versions", func(c context.Context, params json.RawMessage) (any, error) {
@@ -388,6 +407,13 @@ func (d *daemon) handleRefresh(c context.Context, params json.RawMessage) (any, 
 	failed := map[string]string{}
 	for _, prov := range d.library.Providers() {
 		if p.Store != "" && prov.Store() != p.Store {
+			continue
+		}
+		// A wildcard refresh (the Store/Library Refresh button) must not
+		// re-fetch every external source and rebuild its huge catalogue; the
+		// Sources page refreshes those explicitly, and store="sources" still
+		// works the same way.
+		if p.Store == "" && prov.Store() == library.StoreSources {
 			continue
 		}
 		r, ok := prov.(library.Refresher)

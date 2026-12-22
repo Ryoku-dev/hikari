@@ -89,6 +89,69 @@ func TestBadKeyFallsBack(t *testing.T) {
 	}
 }
 
+func TestCoverURLsSteamExactMatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/storesearch/") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"total":2,"items":[
+			{"id":1145350,"name":"Hades II"},
+			{"id":1145360,"name":"Hades"}
+		]}`))
+	}))
+	defer srv.Close()
+
+	s := New("")
+	s.steamBase = srv.URL
+	urls, err := s.CoverURLs(context.Background(), "Hades")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(urls) != 2 {
+		t.Fatalf("urls = %+v, want portrait + header", urls)
+	}
+	if !strings.Contains(urls[0], "/1145360/library_600x900.jpg") ||
+		!strings.Contains(urls[1], "/1145360/header.jpg") {
+		t.Fatalf("urls picked the wrong game: %+v", urls)
+	}
+	// A title with no exact match must not borrow another game's cover.
+	none, err := s.CoverURLs(context.Background(), "Hades III")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("no exact match = %+v, %v", none, err)
+	}
+}
+
+func TestCoverURLsSGDBPreferred(t *testing.T) {
+	sgdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer key123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case strings.Contains(r.URL.Path, "/search/autocomplete/"):
+			w.Write([]byte(`{"success":true,"data":[{"id":7,"name":"Hades II"},{"id":8,"name":"Hades"}]}`))
+		case strings.Contains(r.URL.Path, "/grids/game/8"):
+			w.Write([]byte(`{"success":true,"data":[{"url":"https://cdn.sgdb/hades.png","width":600,"height":900}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer sgdb.Close()
+	steam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("Steam should not be queried when SteamGridDB has an exact cover")
+	}))
+	defer steam.Close()
+
+	s := New("key123")
+	s.sgdbBase = sgdb.URL
+	s.steamBase = steam.URL
+	urls, err := s.CoverURLs(context.Background(), "Hades")
+	if err != nil || len(urls) != 1 || urls[0] != "https://cdn.sgdb/hades.png" {
+		t.Fatalf("SGDB covers = %+v, %v", urls, err)
+	}
+}
+
 func TestEmptyTitle(t *testing.T) {
 	if _, err := New("").Search(context.Background(), "   "); err == nil {
 		t.Fatal("empty title must error")
