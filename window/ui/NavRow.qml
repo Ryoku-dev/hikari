@@ -150,7 +150,7 @@ T.AbstractButton {
         // the row leans in under the pointer
         property real lean: root._engraved && root._lit && !root.selected ? 2 : 0
         Behavior on lean {
-            NumberAnimation { duration: hikari.tone.move; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: hikari.tone.travel; easing.type: hikari.tone.ease; easing.bezierCurve: Lithic.curveMove }
         }
 
         // placed by anchors, so a right-to-left language mirrors the whole line
@@ -164,9 +164,7 @@ T.AbstractButton {
             size: 16
             ink: root._lit ? Lithic.fg : Lithic.fg3
             rotation: root.expanded ? (root.LayoutMirroring.enabled ? -90 : 90) : 0
-            Behavior on rotation {
-                NumberAnimation { duration: hikari.tone.move; easing.type: Easing.OutBack; easing.overshoot: 1.6 }
-            }
+            ChiselNumberBehavior on rotation { mark: true }
         }
 
         // the theme's own container, the accent on the open category: a colour of its own for

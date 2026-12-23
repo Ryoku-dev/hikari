@@ -22,7 +22,7 @@ Item {
     visible: height > 0
     Behavior on height {
         enabled: root.animate
-        NumberAnimation { duration: hikari.tone.unfold; easing.type: Easing.OutCubic }
+        NumberAnimation { duration: hikari.tone.unfold; easing.type: hikari.tone.ease; easing.bezierCurve: Lithic.curveMove }
     }
 
     // the thread the sections hang on, from under the page's mark to the last of them; every
@@ -92,7 +92,7 @@ Item {
                         color: line.here ? hikari.tone.accent : hikari.tone.side
                         border.width: line.here ? 0 : 1
                         border.color: line.hovered ? Lithic.fg2 : hikari.tone.guide
-                        Behavior on width { NumberAnimation { duration: hikari.tone.move; easing.type: Easing.OutBack; easing.overshoot: 2 } }
+                        ChiselNumberBehavior on width { mark: true }
                         Behavior on color { ColorAnimation { duration: hikari.tone.quick } }
                     }
                     Label {
@@ -108,7 +108,7 @@ Item {
                         typeRole: hikari.tone.engraved ? "caption" : "detail"
                         ink: line.here ? (hikari.tone.engraved ? Lithic.fg : Lithic.goldInk) : line.hovered ? Lithic.fg2 : hikari.tone.engraved ? Lithic.fg3 : Lithic.fg2
                         font.weight: !line.here ? Font.Normal : hikari.tone.engraved ? Font.DemiBold : Font.Medium
-                        Behavior on anchors.leftMargin { NumberAnimation { duration: hikari.tone.move; easing.type: Easing.OutCubic } }
+                        Behavior on anchors.leftMargin { NumberAnimation { duration: hikari.tone.travel; easing.type: hikari.tone.ease; easing.bezierCurve: Lithic.curveMove } }
                         Behavior on ink { ColorAnimation { duration: hikari.tone.quick } }
                     }
                 }

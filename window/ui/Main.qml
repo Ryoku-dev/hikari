@@ -198,6 +198,7 @@ Window {
         height: parent.height - 16
         part: "pane"
         fill: hikari.tone.pane
+        lit: hikari.tone.engraved
         strokeWidth: 1
         strokeColor: hikari.tone.paneStroke
 
@@ -233,7 +234,7 @@ Window {
             transformOrigin: Item.Top
         }
         // A page arrives in its style's own way (the desktop's motion pages):
-        // Lithic fades in and settles from below, Material fades through from
+        // Lithic fades in and rises on its big spring, Material fades through from
         // 0.92, Fluent rises on its settle curve, Adwaita changes at once.
         // Only the stage moves; reduced motion skips it.
         ParallelAnimation {
@@ -244,7 +245,7 @@ Window {
                 stop()
                 if (Lithic.reduceMotion || style === "adwaita") return
                 stage.opacity = 0
-                stageShift.y = style === "lithic" ? 14 : style === "fluent" ? 140 : 0
+                stageShift.y = style === "lithic" ? Lithic.style.size.workPaneRise : style === "fluent" ? 140 : 0
                 stage.scale = style === "material" ? 0.92 : 1
                 start()
             }
@@ -254,9 +255,9 @@ Window {
                 easing.type: arrival.style === "material" ? Easing.Linear : Easing.OutCubic
             }
             NumberAnimation {
-                target: stageShift; property: "y"; to: 0; duration: Lithic.duration(300)
-                easing.type: arrival.style === "fluent" ? Easing.BezierSpline : Easing.OutCubic
-                easing.bezierCurve: [0.1, 0.9, 0.2, 1, 1, 1]
+                target: stageShift; property: "y"; to: 0; duration: Lithic.duration(arrival.style === "lithic" ? Lithic.style.motion.spatial : 300)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: arrival.style === "lithic" ? Lithic.curveMove : [0.1, 0.9, 0.2, 1, 1, 1]
             }
             NumberAnimation {
                 target: stage; property: "scale"; to: 1; duration: arrival.span

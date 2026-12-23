@@ -8,6 +8,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
+#include <QSurfaceFormat>
 #include <QStandardPaths>
 #include <QTimer>
 #include <mutex>
@@ -74,6 +75,12 @@ extern "C" int runQt(char *initialPage, char *initialLink) {
     char name[] = "hikari-ui";
     char *argv[] = {name, nullptr};
     qputenv("QML_XHR_ALLOW_FILE_READ", "1"); // Lithic reads local Ryoku preferences.
+    // Without a depth, Qt can take a 16-bit surface, which tints and bands close tones.
+    auto format = QSurfaceFormat::defaultFormat();
+    format.setRedBufferSize(8);
+    format.setGreenBufferSize(8);
+    format.setBlueBufferSize(8);
+    QSurfaceFormat::setDefaultFormat(format);
     QGuiApplication app(argc, argv);
     app.setApplicationDisplayName("Hikari");
     app.setDesktopFileName("hikari");
