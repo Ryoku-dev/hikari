@@ -1,6 +1,6 @@
 # Vendored Lithic
 
-Lithic comes from Ryoku-dev/ryoku at aa7d6831b8b7de238c20bc6859fcbb97377d2e1e.
+Lithic comes from Ryoku-dev/ryoku at a7c0dce17205fa28ba9d0666e648d3114c4fd7c5.
 Run `docs/lithic/library/qml/install.sh "$PWD/window/ui/vendor/qml"` from the
 Hikari checkout using the script in the desktop source tree to refresh it,
 then update the commit above. Never edit files under `qml/Lithic` here: fix
