@@ -612,10 +612,10 @@ TestCase {
         sourceOptions = [
             {source_game_id: "shared-quest", title: "Shared Quest (v2.0) [BetaRip]", size: "6 GB",
              source: "BetaRip", source_url: "https://beta.test/catalog.json",
-             upload_date: "2026-02-01T00:00:00Z", option: 0, uris: ["magnet:?xt=beta"]},
+             upload_date: "2026-02-01T12:00:00Z", option: 0, uris: ["magnet:?xt=beta"]},
             {source_game_id: "shared-quest", title: "Shared Quest Free Download (v1.0)", size: "5 GB",
              source: "AlphaRip", source_url: "https://alpha.test/catalog.json",
-             upload_date: "2026-01-01T00:00:00Z", option: 0, uris: ["magnet:?xt=alpha"]}
+             upload_date: "2026-01-01T12:00:00Z", option: 0, uris: ["magnet:?xt=alpha"]}
         ]
         const win = createTemporaryObject(app, testCase)
         const page = openGame(win, "sources", "shared-quest")
