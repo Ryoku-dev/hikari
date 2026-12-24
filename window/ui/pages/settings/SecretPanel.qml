@@ -3,44 +3,47 @@ import QtQuick.Layouts
 import Lithic
 import "../.."
 
-// The SteamGridDB key, write-only: stored, replaced or forgotten through the
-// daemon's secrets RPCs. Ported from the web SecretPanel.
+// API keys, write-only: set or forget through the daemon's secrets RPCs.
+// nothing ever reads a stored key back to the window.
 Panel {
     id: panel
 
-    property bool hasKey: false
-    property string backend: ""
+    property var secretStatus: ({})
     property string error: ""
 
     function load() {
         Hikari.call("settings.secretStatus", {}, result => {
-            const entry = (result.secrets || []).find(s => s.name === "steamgriddb")
-            hasKey = !!(entry && entry.set)
-            backend = entry ? (entry.backend || "") : ""
+            const map = {}
+            for (const s of (result.secrets || [])) map[s.name] = s
+            secretStatus = map
             error = ""
         }, err => error = err)
     }
     Component.onCompleted: load()
 
-    function save() {
-        const value = keyField.text.trim()
+    function save(name) {
+        const value = name === "steamgriddb" ? sgdbField.text.trim() : hubcapField.text.trim()
         if (!value) return
         error = ""
-        Hikari.call("settings.setSecret", {name: "steamgriddb", value}, () => {
-            keyField.text = ""
+        Hikari.call("settings.setSecret", {name: name, value: value}, () => {
+            if (name === "steamgriddb") sgdbField.text = ""
+            else hubcapField.text = ""
             hikari.notify(Lithic.tr("Key stored in system keyring"))
             load()
         }, err => error = err)
     }
-    function forget() {
-        hikari.confirm(Lithic.tr("Forget SteamGridDB key?"), Lithic.tr("Remove the stored key from the system keyring?"), () => {
+    function forget(name) {
+        hikari.confirm(name === "steamgriddb" ? Lithic.tr("Forget SteamGridDB key?") : Lithic.tr("Forget hubcapDB key?"),
+            Lithic.tr("Remove the stored key from the system keyring?"), () => {
             error = ""
-            Hikari.call("settings.deleteSecret", {name: "steamgriddb"}, () => {
+            Hikari.call("settings.deleteSecret", {name: name}, () => {
                 hikari.notify(Lithic.tr("Key removed from keyring"))
                 load()
             }, err => error = err)
         })
     }
+
+    function status(name) { return secretStatus[name] || {} }
 
     spacingInside: 0
     SettingRow {
@@ -53,32 +56,74 @@ Panel {
             width: parent.width
             spacing: LithicTokens.space.s3
             Claim {
-                tone: panel.hasKey ? "alive" : "idle"
-                text: panel.hasKey ? Lithic.tr("Key set") : Lithic.tr("No key")
+                tone: panel.status("steamgriddb").set ? "alive" : "idle"
+                text: panel.status("steamgriddb").set ? Lithic.tr("Key set") : Lithic.tr("No key")
             }
             Field {
-                id: keyField
+                id: sgdbField
                 objectName: "sgdbKey"
                 Layout.fillWidth: true
                 label: Lithic.tr("API key")
                 secret: true
                 mono: true
-                placeholderText: panel.hasKey ? Lithic.tr("Replace the stored key") : Lithic.tr("Paste your SteamGridDB key")
+                placeholderText: panel.status("steamgriddb").set ? Lithic.tr("Replace the stored key") : Lithic.tr("Paste your SteamGridDB key")
                 errorText: panel.error
-                helpText: panel.hasKey && panel.backend ? Lithic.tr("Stored in %1").arg(Hikari.say(panel.backend)) : ""
+                helpText: panel.status("steamgriddb").set && panel.status("steamgriddb").backend
+                    ? Lithic.tr("Stored in %1").arg(Hikari.say(panel.status("steamgriddb").backend)) : ""
             }
             RowLayout {
                 spacing: LithicTokens.space.s2
                 Action {
                     text: Lithic.tr("Store key")
-                    enabled: keyField.text.trim() !== ""
-                    onClicked: panel.save()
+                    enabled: sgdbField.text.trim() !== ""
+                    onClicked: panel.save("steamgriddb")
                 }
                 Action {
-                    visible: panel.hasKey
+                    visible: !!panel.status("steamgriddb").set
                     text: Lithic.tr("Forget")
                     danger: true
-                    onClicked: panel.forget()
+                    onClicked: panel.forget("steamgriddb")
+                }
+            }
+        }
+    }
+
+    SettingRow {
+        Layout.fillWidth: true
+        stacked: true
+        title: Lithic.tr("hubcapDB key")
+        detail: Lithic.tr("Accesses Steam depot manifests for slsteam-moon without a Discord login. Stored in the system keyring and never read back to this window")
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s3
+            Claim {
+                tone: panel.status("hubcapdb").set ? "alive" : "idle"
+                text: panel.status("hubcapdb").set ? Lithic.tr("Key set") : Lithic.tr("No key")
+            }
+            Field {
+                id: hubcapField
+                objectName: "hubcapKey"
+                Layout.fillWidth: true
+                label: Lithic.tr("API key")
+                secret: true
+                mono: true
+                placeholderText: panel.status("hubcapdb").set ? Lithic.tr("Replace the stored key") : "smm_..."
+                errorText: panel.error
+                helpText: panel.status("hubcapdb").set && panel.status("hubcapdb").backend
+                    ? Lithic.tr("Stored in %1").arg(Hikari.say(panel.status("hubcapdb").backend)) : ""
+            }
+            RowLayout {
+                spacing: LithicTokens.space.s2
+                Action {
+                    text: Lithic.tr("Store key")
+                    enabled: hubcapField.text.trim() !== ""
+                    onClicked: panel.save("hubcapdb")
+                }
+                Action {
+                    visible: !!panel.status("hubcapdb").set
+                    text: Lithic.tr("Forget")
+                    danger: true
+                    onClicked: panel.forget("hubcapdb")
                 }
             }
         }

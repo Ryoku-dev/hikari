@@ -146,6 +146,7 @@ TestCase {
         Lib.LibraryData.coverQueue = []
         Lib.LibraryData.coverQueued = ({})
         Lib.LibraryData.coverFlushScheduled = false
+        Lib.LibraryData.hubcapCovers = ({})
         nativeBridge.calls = []
         nativeBridge.copied = ""
         holdGame = false
@@ -536,6 +537,26 @@ TestCase {
         compare(callsTo("game.update").length, 1)
         findChild(win.contentItem, "heroRepair").clicked()
         compare(callsTo("game.repair").length, 1)
+        win.close()
+    }
+
+    function test_hubcapTitleHidesRepairAndRemovesManifest() {
+        fixture.store = "hubcap"
+        fixture.id = "1091500"
+        fixture.runner = "steam"
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win, "hubcap", "1091500")
+        tryVerify(() => !!page.game)
+        const repair = findChild(win.contentItem, "heroRepair")
+        verify(repair, "no hero repair action")
+        verify(!shown(repair), "hubcap titles have no Verify & repair")
+        findChild(win.contentItem, "heroUninstall").clicked()
+        confirmDialog(win, "uninstall")
+        const removes = callsTo("hubcap.uninstall")
+        compare(removes.length, 1)
+        compare(removes[0].app_id, "1091500")
+        compare(callsTo("game.uninstall").length, 0)
+        tryCompare(win, "routeKey", "store")
         win.close()
     }
 

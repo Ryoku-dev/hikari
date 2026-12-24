@@ -78,7 +78,7 @@ Slab {
         RowLayout {
             spacing: LithicTokens.space.s2
             Glyph { name: Format.storeGlyph(hero.game?.store || ""); size: 15; ink: Lithic.fg2 }
-            Label { text: Hikari.storeName(hero.game?.store); typeRole: "monoSm"; inkRole: "fg2"; stamp: true }
+            Label { text: LibraryData.storeLabel(hero.game?.store); typeRole: "monoSm"; inkRole: "fg2"; stamp: true }
             Label {
                 text: [hero.game?.developer, hero.game?.version, hero.game?.install_size]
                     .filter(Boolean).join(" · ")
@@ -158,7 +158,7 @@ Slab {
                 onClicked: hero.update()
             }
             Plaque {
-                visible: !!hero.game?.installed && hero.game?.store !== "local"
+                visible: !!hero.game?.installed && hero.game?.store !== "local" && hero.game?.store !== "hubcap"
                 kind: "line"
                 glyph: "build"
                 text: Lithic.tr("Verify & repair")

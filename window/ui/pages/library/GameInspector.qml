@@ -13,8 +13,14 @@ Slab {
     property var game: null
     readonly property var install: LibraryData.installFor(game || {})
     readonly property var running: LibraryData.runningFor(game || {})
+    readonly property bool hubcapCatalogue: !!game && game.store === "hubcap" && !game.installed
+    readonly property bool installActive: !!install && install.state !== "failed"
+    readonly property bool installFailed: !!install && install.state === "failed"
 
-    tone: running ? "alive" : install ? "becoming" : (game || {}).update_available ? "attention" : ""
+    tone: running ? "alive"
+        : installFailed ? "failed"
+        : install ? "becoming"
+        : (game || {}).update_available ? "attention" : ""
 
     function requestCover() {
         if (inspector.game && inspector.game.store === "sources") LibraryData.ensureCover(inspector.game)
@@ -37,8 +43,12 @@ Slab {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
             Claim {
-                tone: (inspector.game || {}).installed ? "alive" : "idle"
-                text: (inspector.game || {}).installed ? Lithic.tr("Installed") : Lithic.tr("Not installed")
+                tone: (inspector.game || {}).installed ? "alive"
+                    : inspector.installFailed ? "failed"
+                    : inspector.installActive ? "becoming" : "idle"
+                text: (inspector.game || {}).installed ? Lithic.tr("Installed")
+                    : inspector.installFailed ? Lithic.tr("Install failed")
+                    : inspector.installActive ? Lithic.tr("Installing") : Lithic.tr("Not installed")
             }
         }
         RowLayout {
@@ -63,7 +73,7 @@ Slab {
                     spacing: 6
                     StoreMark { store: (inspector.game || {}).store || ""; size: 14; ink: Lithic.fg2 }
                     Label {
-                        text: Hikari.storeName((inspector.game || {}).store)
+                        text: LibraryData.storeLabel((inspector.game || {}).store || "")
                         typeRole: "monoSm"
                         inkRole: "fg2"
                         stamp: true
@@ -94,18 +104,29 @@ Slab {
             Layout.fillWidth: true
             spacing: LithicTokens.space.s2
             Plaque {
-                visible: !!(inspector.game || {}).installed
-                kind: "gold"
-                glyph: inspector.running ? "stop" : "play_arrow"
-                text: inspector.running ? Lithic.tr("Stop") : Lithic.tr("Play")
+                objectName: "inspectorPrimary"
+                visible: !!(inspector.game || {}).installed || inspector.hubcapCatalogue
+                kind: inspector.hubcapCatalogue && inspector.installActive ? "line" : "gold"
+                glyph: inspector.hubcapCatalogue
+                    ? (inspector.installActive ? "close" : "download")
+                    : (inspector.running ? "stop" : "play_arrow")
+                text: inspector.hubcapCatalogue
+                    ? (inspector.installActive ? Lithic.tr("Cancel") : (inspector.installFailed ? Lithic.tr("Retry") : Lithic.tr("Install")))
+                    : (inspector.running ? Lithic.tr("Stop") : Lithic.tr("Play"))
                 onClicked: {
                     const g = inspector.game
+                    if (inspector.hubcapCatalogue) {
+                        if (inspector.installActive) LibraryData.cancelHubcap(g)
+                        else LibraryData.installHubcap(g)
+                        return
+                    }
                     const method = inspector.running ? "game.stop" : "game.launch"
                     Hikari.call(method, { store: g.store, id: g.id }, null, message =>
                         hikari.notify((inspector.running ? Lithic.tr("Could not stop %1. %2") : Lithic.tr("Could not launch %1. %2")).arg(g.title).arg(message)))
                 }
             }
             Plaque {
+                visible: !inspector.hubcapCatalogue
                 kind: (inspector.game || {}).installed ? "line" : "gold"
                 text: Lithic.tr("Open game page")
                 onClicked: hikari.navigate("game/" + (inspector.game || {}).store + "/" + encodeURIComponent((inspector.game || {}).id))

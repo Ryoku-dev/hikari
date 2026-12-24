@@ -33,7 +33,7 @@ func TestSecretsAreWriteOnlyOverRPC(t *testing.T) {
 	if err := client.Call("settings.secretStatus", map[string]any{}, &before); err != nil {
 		t.Fatal(err)
 	}
-	if len(before.Secrets) != 1 || before.Secrets[0].Set {
+	if len(before.Secrets) != 2 || before.Secrets[0].Set || before.Secrets[1].Set {
 		t.Fatalf("status = %+v", before)
 	}
 	if !before.Encryption {

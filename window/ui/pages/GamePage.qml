@@ -216,6 +216,19 @@ PageView {
     }
     function triggerUninstall() {
         if (!game) return
+        if (store === "hubcap") {
+            hikari.confirm(Lithic.tr("Remove %1?").arg(game.title),
+                Lithic.tr("Remove its slsteam-moon manifest and Hikari library entry? Downloaded Steam files are left on disk."),
+                () => {
+                    Hikari.call("hubcap.uninstall", {app_id: gameId}, () => {
+                        hikari.notify(Lithic.tr("Removed %1").arg(game.title))
+                        leaveAfterConfirm("store")
+                    }, error => {
+                        hikari.notify(Lithic.tr("Could not remove: %1").arg(error))
+                    })
+                }, "uninstall")
+            return
+        }
         hikari.confirm(Lithic.tr("Uninstall %1?").arg(game.title),
             game.install_path ? Lithic.tr("The game files in %1 are deleted from disk.").arg(game.install_path) : Lithic.tr("The game files in the install folder are deleted from disk."),
             () => {

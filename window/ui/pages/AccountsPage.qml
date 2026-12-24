@@ -16,7 +16,8 @@ PageView {
     // Names for the sources we know; an unknown source still shows, named
     // from its id, so new import sources need no change here.
     readonly property var sourceNames: ({epic: "Epic Games", gog: "GOG", amazon: "Amazon Games",
-                                         heroic: "Heroic", steam: "Steam", local: Lithic.tr("Local games")})
+                                         heroic: "Heroic", steam: "Steam", local: Lithic.tr("Local games"),
+                                         hubcap: "Hubcap+ SteaMoon"})
     readonly property var sources: Hikari.status?.stores || []
     readonly property var sourceById: {
         const m = {}
@@ -50,6 +51,7 @@ PageView {
     }
     function importNote(store) {
         return store === "local" ? Lithic.tr("Games you added to Hikari yourself")
+            : store === "hubcap" ? Lithic.tr("Games you installed from hubcapDB into slsteam-moon")
             : Lithic.tr("Imports your %1 games").arg(sourceName(store))
     }
     function refresh() { Hikari.refreshStatus(); loadNexus() }

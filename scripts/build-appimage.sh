@@ -52,6 +52,29 @@ if [ -z "$qmake" ]; then
 	exit 1
 fi
 qtplugins="$("$qmake" -query QT_INSTALL_PLUGINS)"
+# some Qt6 packages ship kimg_jxr.so with missing libjpegxr/libjxrglue deps.
+# linuxdeploy-plugin-qt scans every plugin and dies on it, so hand its scan
+# stub libs and remove the plugin afterwards.
+jxr_stub=""
+jxr_missing=()
+if [ -f "$qtplugins/imageformats/kimg_jxr.so" ]; then
+	while read -r missing _; do
+		if [ "${missing:-}" != "" ]; then
+			jxr_missing+=("$missing")
+		fi
+	done < <(ldd "$qtplugins/imageformats/kimg_jxr.so" 2>/dev/null | awk '/not found/ {print $1, $2}')
+fi
+if [ "${#jxr_missing[@]}" -gt 0 ]; then
+	libm="$(ldconfig -p | awk '/libm\.so\.6/ && !found {print $NF; found=1}')"
+	if [ -n "$libm" ]; then
+		jxr_stub="$work/qt-stub"
+		mkdir -p "$jxr_stub"
+		for missing in "${jxr_missing[@]}"; do
+			ln -sf "$libm" "$jxr_stub/$missing"
+		done
+	fi
+fi
+LD_LIBRARY_PATH="${jxr_stub:+$jxr_stub${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" \
 APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 \
 	QMAKE="$qmake" \
 	QML_SOURCES_PATHS="$here/window/ui" \
@@ -59,6 +82,12 @@ APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 \
 	EXTRA_PLATFORM_PLUGINS="libqwayland.so" \
 	PATH="$(dirname "$ldqt"):$PATH" \
 	"$ld" --appdir "$appdir" --plugin qt
+if [ -n "$jxr_stub" ]; then
+	rm -f "$appdir/usr/plugins/imageformats/kimg_jxr.so"
+	for missing in "${jxr_missing[@]}"; do
+		rm -f "$appdir/usr/lib/$missing" "$appdir/usr/lib64/$missing"
+	done
+fi
 cp -a "$qtplugins/wayland-graphics-integration-client" "$appdir/usr/plugins/"
 cp -a "$qtplugins/iconengines" "$appdir/usr/plugins/"
 

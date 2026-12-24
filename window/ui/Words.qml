@@ -10,6 +10,7 @@ QtObject {
         Lithic.tr("Accounts"),
         Lithic.tr("Activity"),
         Lithic.tr("Add a game"),
+        Lithic.tr("HubcapDB"),
         Lithic.tr("Library"),
         Lithic.tr("Manage"),
         Lithic.tr("Mods"),

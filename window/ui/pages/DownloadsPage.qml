@@ -144,7 +144,7 @@ PageView {
                 first: index === 0
                 activatable: true
                 title: runRow.gameTitle
-                detail: [Hikari.storeName(store).toUpperCase(), runState === "launching" ? Lithic.tr("Starting") : Lithic.tr("Running"),
+                detail: [LibraryData.storeLabel(store), runState === "launching" ? Lithic.tr("Starting") : Lithic.tr("Running"),
                          pid ? Lithic.tr("PID %1").arg(pid) : ""].filter(Boolean).join(" · ")
                 onActivated: hikari.navigate("game/" + store + "/" + encodeURIComponent(gameId))
                 Action {
@@ -178,7 +178,7 @@ PageView {
             required property string eta
             required property real speed
             readonly property bool finished: ["error", "canceled", "failed", "cancelled"].indexOf(jobState) >= 0
-            readonly property string meta: [Hikari.storeName(store).toUpperCase(), Hikari.say(jobState),
+            readonly property string meta: [LibraryData.storeLabel(store), Hikari.say(jobState),
                 percent >= 0 ? percent.toFixed(1) + "%" : "", bytes,
                 eta ? Lithic.tr("ETA %1").arg(eta) : "",
                 speed >= 0 ? speed.toFixed(1) + " MiB/s" : ""].filter(Boolean).join(" · ")

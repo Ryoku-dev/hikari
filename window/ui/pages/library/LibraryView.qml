@@ -26,13 +26,15 @@ Item {
     property string viewMode: "grid"
     property string selectedKey: ""
 
-    // Store tabs: the regular store catalogue opens immediately from
-    // LibraryData; External Sources merges every configured source into one
-    // tab and loads one numbered page at a time when chosen.
+    // store tabs: local catalogue, hubcapDB (key required), merged sources;
+    // remote tabs fetch one numbered page at a time.
     readonly property string sourceExternal: "__external__"
+    readonly property string sourceHubcap: "__hubcap__"
     readonly property int sourcePageSize: 60
+    readonly property int hubcapPageSize: 30
     property var sourceList: []
-    property string sourceTab: "" // "" Store, sourceExternal External Sources
+    property string sourceTab: "" // "" store, sourceHubcap hubcapdb, sourceExternal merged sources
+    property bool hubcapConfigured: false
     property var sourceGames: []
     property int sourceTotal: 0
     property int sourcePage: 1
@@ -42,13 +44,20 @@ Item {
     property int sourceRequest: 0
 
     readonly property bool sourceMode: mode === "store" && sourceTab === sourceExternal
-    // Compute directly in handlers/callbacks: the sourceMode binding may not
-    // have re-evaluated yet when onSourceTabChanged runs.
+    readonly property bool hubcapMode: mode === "store" && sourceTab === sourceHubcap
+    readonly property bool catalogueMode: sourceMode || hubcapMode
+    readonly property int activePageSize: hubcapMode ? hubcapPageSize : sourcePageSize
+    // check in handlers/callbacks: bindings may not have re-evaluated yet when
+    // onSourceTabChanged runs.
     function sourceActive() { return mode === "store" && sourceTab === sourceExternal }
+    function hubcapActive() { return mode === "store" && sourceTab === sourceHubcap }
+    function catalogueActive() { return sourceActive() || hubcapActive() }
     readonly property var sourceTabItems: {
-        if (mode !== "store" || sourceList.length === 0) return []
-        return [{ value: "", label: Lithic.tr("Store") },
-                { value: sourceExternal, label: Lithic.tr("External Sources") }]
+        if (mode !== "store") return []
+        const items = [{ value: "", label: Lithic.tr("Store") }]
+        if (hubcapConfigured) items.push({ value: sourceHubcap, label: "HubcapDB" })
+        if (sourceList.length > 0) items.push({ value: sourceExternal, label: Lithic.tr("External Sources") })
+        return items.length > 1 ? items : []
     }
     readonly property int sourceTabIndex: {
         const i = sourceTabItems.findIndex(t => t.value === sourceTab)
@@ -56,11 +65,11 @@ Item {
     }
     readonly property string sourceTitle: {
         const found = sourceTabItems.find(t => t.value === sourceTab)
-        return found ? found.label : Lithic.tr("External Sources")
+        return found ? found.label : (hubcapMode ? "HubcapDB" : Lithic.tr("External Sources"))
     }
-    readonly property int sourcePageCount: Math.max(1, Math.ceil(sourceTotal / sourcePageSize))
+    readonly property int sourcePageCount: Math.max(1, Math.ceil(sourceTotal / activePageSize))
     readonly property var sourcePageItems: {
-        if (!sourceMode || sourceTotal <= 0) return []
+        if (!catalogueMode || sourceTotal <= 0) return []
         const count = sourcePageCount
         const cur = Math.min(Math.max(1, sourcePage), count)
         const items = []
@@ -102,8 +111,32 @@ Item {
         }, () => {})
     }
 
+    function loadHubcapStatus() {
+        if (mode !== "store") return
+        Hikari.call("hubcap.status", {}, result => {
+            view.hubcapConfigured = !!(result && result.configured)
+        }, () => { view.hubcapConfigured = false })
+    }
+
+    function hubcapGame(g) {
+        const id = String(g.game_id || g.id || "")
+        const title = g.game_name || g.name || ("App " + id)
+        const header = g.header_image || ""
+        const art = header || g.cover || ""
+        const installed = !!g.installed || LibraryData.games.some(x =>
+            x.store === "hubcap" && String(x.id) === id && !!x.installed)
+        return {
+            store: "hubcap", id: id, title: title, installed: installed,
+            header_image: header, manifest_size: g.manifest_size || 0,
+            app_type: g.app_type || "", manifest_available: !!g.manifest_available,
+            manifest_updated: g.manifest_updated || "",
+            artwork: art ? { cover: art, square: art } : {},
+            runner: "steam"
+        }
+    }
+
     function loadSourcePage() {
-        if (!sourceActive()) return
+        if (!catalogueActive()) return
         sourceGames = []
         sourceTotal = 0
         sourcePage = 1
@@ -113,12 +146,38 @@ Item {
     }
 
     function fetchSourcePage(fallbackPage) {
-        if (!sourceActive()) return
+        if (!catalogueActive()) return
         const req = ++sourceRequest
         const page = view.sourcePage
-        const offset = (page - 1) * sourcePageSize
-        const params = { offset: offset, limit: sourcePageSize, query: query.trim() }
+        const isHubcap = view.hubcapActive()
+        const size = isHubcap ? view.hubcapPageSize : view.sourcePageSize
+        const offset = (page - 1) * size
         sourceLoading = true
+        if (isHubcap) {
+            const params = { offset: offset, limit: size, query: query.trim(), sort_by: "popular" }
+            Hikari.call("hubcap.search", params, result => {
+                if (req !== view.sourceRequest || !view.hubcapActive()) return
+                if (view.sourcePage !== page) return
+                const raw = (result && result.games) || []
+                LibraryData.seedHubcapCovers(raw)
+                const got = raw.map(g => view.hubcapGame(g))
+                view.sourceGames = got
+                view.sourceTotal = (result && result.total) || got.length
+                view.sourceLoading = false
+                view.sourceLoaded = true
+                view.sourceError = ""
+                Qt.callLater(view.resetSourceScroll)
+            }, message => {
+                if (req !== view.sourceRequest || !view.hubcapActive()) return
+                if (view.sourcePage !== page) return
+                if (fallbackPage && view.sourceGames.length > 0) view.sourcePage = fallbackPage
+                view.sourceLoading = false
+                view.sourceLoaded = true
+                view.sourceError = message
+            })
+            return
+        }
+        const params = { offset: offset, limit: size, query: query.trim() }
         Hikari.call("sources.catalog", params, result => {
             if (req !== view.sourceRequest || !view.sourceActive()) return
             if (view.sourcePage !== page) return
@@ -142,8 +201,13 @@ Item {
         })
     }
 
+    function reloadCataloguePage() {
+        if (!catalogueActive() || sourcePage < 1) return
+        view.fetchSourcePage(view.sourcePage)
+    }
+
     function goToSourcePage(page) {
-        if (!sourceActive()) return
+        if (!catalogueActive()) return
         const next = Math.max(1, Math.min(page, view.sourcePageCount))
         if (next === view.sourcePage) return
         const previous = view.sourcePage
@@ -158,18 +222,21 @@ Item {
     }
 
     function refresh() {
-        if (sourceMode) loadSourcePage()
+        if (catalogueActive()) loadSourcePage()
         else LibraryData.sync()
     }
     Component.onCompleted: {
         LibraryData.load()
-        if (mode === "store") loadSources()
+        if (mode === "store") {
+            loadSources()
+            loadHubcapStatus()
+        }
         syncVisible()
         // capture-only: let the screenshot harness reach the list layout
         if (hikari.capturing && Lithic.environment("HIKARI_CAPTURE_STATE") === "list") viewMode = "list"
     }
     onSourceTabChanged: {
-        if (view.sourceActive()) view.loadSourcePage()
+        if (view.catalogueActive()) view.loadSourcePage()
         else {
             sourceRequest += 1
             sourceLoading = false
@@ -181,7 +248,10 @@ Item {
             view.syncVisible()
         }
     }
-    onQueryChanged: if (view.sourceActive()) view.loadSourcePage()
+    onHubcapConfiguredChanged: {
+        if (!view.hubcapConfigured && view.sourceTab === view.sourceHubcap) view.sourceTab = ""
+    }
+    onQueryChanged: if (view.catalogueActive()) view.loadSourcePage()
 
     Connections {
         target: Hikari
@@ -189,9 +259,14 @@ Item {
             if (mode !== "store") return
             if (name === "sources.changed") {
                 view.loadSources()
-                if (view.sourceMode) view.loadSourcePage()
+                if (view.sourceActive()) view.loadSourcePage()
+            } else if (name === "library.changed") {
+                if (view.hubcapActive() && (!value || !value.store || value.store === "hubcap"))
+                    view.reloadCataloguePage()
             } else if (name === "daemon.state" && value.state === "live") {
                 view.loadSources()
+                view.loadHubcapStatus()
+                if (view.catalogueActive()) view.loadSourcePage()
             }
         }
     }
@@ -199,7 +274,7 @@ Item {
     readonly property var games: LibraryData.games
     readonly property var counts: {
         const map = { all: games.length, installed: 0, favorites: 0, updates: 0,
-                      epic: 0, gog: 0, amazon: 0, steam: 0, local: 0 }
+                      epic: 0, gog: 0, amazon: 0, steam: 0, hubcap: 0, local: 0 }
         for (const g of games) {
             if (g.installed) map.installed += 1
             if (g.favorite) map.favorites += 1
@@ -222,7 +297,7 @@ Item {
                 case "installed": return g.installed
                 case "favorites": return !!g.favorite
                 case "updates": return !!g.update_available
-                case "epic": case "gog": case "amazon": case "steam": case "local":
+                case "epic": case "gog": case "amazon": case "steam": case "hubcap": case "local":
                     return (g.store || "").toLowerCase() === effectiveFilter
                 default: return true
             }
@@ -241,10 +316,11 @@ Item {
     property var visibleGames: []
 
     function syncVisible() {
-        const next = sourceMode ? sourceGames : filtered
+        const next = catalogueActive() ? sourceGames : filtered
         if (visibleGames !== next) visibleGames = next
     }
     onSourceModeChanged: syncVisible()
+    onHubcapModeChanged: syncVisible()
     onSourceGamesChanged: syncVisible()
     readonly property var filterItems: {
         const base = [ { value: "all", label: Lithic.tr("All"), count: counts.all },
@@ -253,8 +329,9 @@ Item {
             base.push({ value: "favorites", label: Lithic.tr("Favorites"), count: counts.favorites })
         if (counts.updates > 0 || effectiveFilter === "updates")
             base.push({ value: "updates", label: Lithic.tr("Updates"), count: counts.updates })
-        for (const store of ["epic", "gog", "amazon", "steam", "local"])
-            if (counts[store] > 0) base.push({ value: store, label: Hikari.storeName(store).toUpperCase(), count: counts[store] })
+        for (const store of ["epic", "gog", "amazon", "steam", "hubcap", "local"])
+            if (counts[store] > 0)
+                base.push({ value: store, label: LibraryData.storeLabel(store), count: counts[store] })
         return base
     }
     readonly property int filterIndex: {
@@ -276,7 +353,7 @@ Item {
         onTriggered: { view.listSettling = false; rowList.currentIndex = view.selectedIndex }
     }
     onFilteredChanged: {
-        if (!sourceMode) syncVisible()
+        if (!catalogueActive()) syncVisible()
     }
     onVisibleGamesChanged: {
         listSettling = true
@@ -288,7 +365,7 @@ Item {
 
     // 0 error, 1 loading, 2 empty, 3 grid, 4 list
     readonly property int contentState: {
-        if (sourceMode) {
+        if (catalogueMode) {
             if (sourceError !== "" && sourceGames.length === 0) return 0
             if (sourceLoading && sourceGames.length === 0) return 1
             if (sourceGames.length === 0) return 2
@@ -301,6 +378,7 @@ Item {
     }
     readonly property string emptyTitle: {
         if (query) return Lithic.tr("No matching titles")
+        if (hubcapMode) return Lithic.tr("No titles in HubcapDB")
         if (sourceMode) return Lithic.tr("No titles in external sources")
         if (effectiveFilter === "favorites") return Lithic.tr("No favorite titles yet")
         if (effectiveFilter === "updates") return Lithic.tr("No updates available")
@@ -308,14 +386,15 @@ Item {
         return mode === "library" ? Lithic.tr("No installed titles yet") : Lithic.tr("Catalogue empty")
     }
     readonly property string emptyBody: {
-        if (query) return sourceMode ? Lithic.tr("Try another word or clear the search.") : Lithic.tr("Try another word or clear the current filter.")
+        if (query) return (sourceMode || hubcapMode) ? Lithic.tr("Try another word or clear the search.") : Lithic.tr("Try another word or clear the current filter.")
+        if (hubcapMode) return Lithic.tr("Refresh the HubcapDB catalogue or try another search.")
         if (sourceMode) return Lithic.tr("Refresh the sources or try another search.")
         if (effectiveFilter !== "all" && (mode !== "library" || effectiveFilter !== "installed"))
             return Lithic.tr("Nothing matches the active filter.")
         return mode === "library" ? Lithic.tr("Install titles from Store, or add a local executable.")
             : Lithic.tr("Sign in to a store in Accounts or refresh the catalogue.")
     }
-    readonly property bool emptyShowsAll: query !== "" || (!sourceMode && effectiveFilter !== "all")
+    readonly property bool emptyShowsAll: query !== "" || (!catalogueMode && effectiveFilter !== "all")
 
     ColumnLayout {
         anchors.fill: parent
@@ -330,10 +409,11 @@ Item {
             spacing: LithicTokens.space.s3
             PageHeader {
                 Layout.fillWidth: true
-                lead: view.sourceMode ? Lithic.tr("%1 releases, newest first.").arg(view.sourceTitle)
+                lead: view.hubcapMode ? Lithic.tr("HubcapDB titles, most popular first.")
+                    : view.sourceMode ? Lithic.tr("%1 releases, newest first.").arg(view.sourceTitle)
                     : view.mode === "library" ? Lithic.tr("Installed titles, sorted and ready.")
                     : Lithic.tr("Every title your stores report, installed or not.")
-                facts: [ { label: Lithic.tr("Showing"), value: view.sourceMode
+                facts: [ { label: Lithic.tr("Showing"), value: view.catalogueMode
                     ? visibleGames.length + " / " + view.sourceTotal
                     : visibleGames.length + " / " + games.length } ]
             }
@@ -342,7 +422,7 @@ Item {
                 kind: "quiet"
                 glyph: "refresh"
                 text: Lithic.tr("Refresh")
-                busy: view.sourceMode ? view.sourceLoading : LibraryData.refreshing
+                busy: view.catalogueMode ? view.sourceLoading : LibraryData.refreshing
                 onClicked: view.refresh()
             }
             Action {
@@ -362,9 +442,10 @@ Item {
                 objectName: "librarySearch"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 120
-                accessibleName: view.sourceMode ? Lithic.tr("Search source titles") : Lithic.tr("Filter titles or studios")
-                placeholderText: view.sourceMode
-                    ? Lithic.tr("Search %1...").arg(view.sourceTitle)
+                accessibleName: view.hubcapMode ? Lithic.tr("Search HubcapDB titles")
+                    : view.sourceMode ? Lithic.tr("Search source titles") : Lithic.tr("Filter titles or studios")
+                placeholderText: view.hubcapMode ? Lithic.tr("Search HubcapDB by title or App ID...")
+                    : view.sourceMode ? Lithic.tr("Search %1...").arg(view.sourceTitle)
                     : Lithic.tr("Filter titles or studios...")
                 onTextChanged: view.query = text
             }
@@ -387,8 +468,7 @@ Item {
             }
         }
 
-        // Two tabs: the regular Store and the merged External Sources view.
-        // External Sources fetches only its chosen page when selected.
+        // store tabs: Store, HubcapDB (if configured), External Sources
         Flickable {
             id: sourceTabFlick
             objectName: "sourceTabBar"
@@ -421,7 +501,7 @@ Item {
             id: scopeFilters
             objectName: "libraryFilters"
             Layout.fillWidth: true
-            visible: !view.sourceMode
+            visible: !view.catalogueMode
             accessibleName: Lithic.tr("Library filters")
             model: view.filterItems
             onActivated: index => {
@@ -442,18 +522,18 @@ Item {
                 Empty {
                     anchors.centerIn: parent
                     glyph: "cloud_off"
-                    title: view.sourceMode ? Lithic.tr("The source could not be read") : Lithic.tr("The library could not be read")
+                    title: view.catalogueMode ? Lithic.tr("The source could not be read") : Lithic.tr("The library could not be read")
                     body: Lithic.tr("%1 Check that the daemon is running, then try again.")
-                        .arg(view.sourceMode ? view.sourceError : LibraryData.error)
+                        .arg(view.catalogueMode ? view.sourceError : LibraryData.error)
                     actions: [ { text: Lithic.tr("Retry"), kind: "line", glyph: "refresh" } ]
-                    onActionTriggered: view.sourceMode ? view.loadSourcePage() : LibraryData.load()
+                    onActionTriggered: view.catalogueMode ? view.loadSourcePage() : LibraryData.load()
                 }
             }
             Item {
                 Waiting {
                     anchors.centerIn: parent
-                    active: view.sourceMode ? view.sourceLoading : LibraryData.loading
-                    text: view.sourceMode ? Lithic.tr("Reading %1").arg(view.sourceTitle) : Lithic.tr("Reading the library")
+                    active: view.catalogueMode ? view.sourceLoading : LibraryData.loading
+                    text: view.catalogueMode ? Lithic.tr("Reading %1").arg(view.sourceTitle) : Lithic.tr("Reading the library")
                 }
             }
             Item {
@@ -462,14 +542,14 @@ Item {
                     glyph: view.query ? "search" : "sports_esports"
                     title: view.emptyTitle
                     body: view.emptyBody
-                    actions: view.sourceMode
+                    actions: view.catalogueMode
                         ? (view.query !== "" ? [ { text: Lithic.tr("Clear search"), kind: "line" } ]
                                              : [ { text: Lithic.tr("Refresh"), kind: "line", glyph: "refresh" } ])
                         : view.emptyShowsAll
                             ? [ { text: Lithic.tr("Show all titles"), kind: "line" } ]
                             : [ { text: Lithic.tr("Open Accounts"), kind: "gold", glyph: "person" } ]
                     onActionTriggered: {
-                        if (view.sourceMode) {
+                        if (view.catalogueMode) {
                             if (view.query !== "") searchField.text = ""
                             else view.loadSourcePage()
                         } else if (view.emptyShowsAll) {
@@ -572,7 +652,7 @@ Item {
             objectName: "sourcePager"
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignHCenter
-            visible: view.sourceMode && view.sourceLoaded && view.sourceTotal > 0
+            visible: view.catalogueMode && view.sourceLoaded && view.sourceTotal > 0
             spacing: LithicTokens.space.s2
 
             Plaque {

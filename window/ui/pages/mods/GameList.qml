@@ -96,7 +96,7 @@ ColumnLayout {
                 required property var modelData
                 Layout.fillWidth: true
                 title: modelData.name
-                detail: Hikari.storeName(modelData.store).toUpperCase()
+                detail: LibraryData.storeLabel(modelData.store)
                 activatable: true
                 onActivated: list.openGame(modelData)
                 Action {

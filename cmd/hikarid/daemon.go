@@ -18,6 +18,7 @@ import (
 	"hikari/internal/config"
 	"hikari/internal/dxvk"
 	"hikari/internal/engine"
+	"hikari/internal/hubcap"
 	"hikari/internal/launch"
 	"hikari/internal/library"
 	"hikari/internal/logging"
@@ -85,7 +86,20 @@ type daemon struct {
 	jobsMu sync.Mutex
 	jobs   map[string]*installJob
 
-	srcs *sources.Store
+	srcs               *sources.Store
+	hubcapRegistry     *hubcap.Registry
+	hubcapBaseURL      string // override for offline tests; empty uses hubcap.DefaultBaseURL
+	slsteamManifestURL string // override for offline tests; empty uses slsteam.DefaultManifestURL
+	slsteamSetupRunner func(context.Context, string, string, func(string)) error
+
+	// Steam probes and timings for hubcap content installs (tests override).
+	hubcapSteam          hubcapSteamHooks
+	hubcapPollInterval   time.Duration
+	hubcapSteamTimeout   time.Duration
+	hubcapCommandRetry   time.Duration
+	hubcapContentTimeout time.Duration
+	hubcapProvisionWait  time.Duration
+	hubcapStallTimeout   time.Duration
 
 	// Lazy cover lookups for external sources. The UI asks only for the tiles
 	// it shows; these fields bound and dedupe the network work behind them.
@@ -193,16 +207,17 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		wine:     winemgr.New(paths.DataDir),
 		started:  time.Now(),
 
-		fetchPending: map[string]bool{},
-		opti:         optiMgr,
-		mods:         modsService,
-		local:        localGames,
-		tools:        dxvk.NewInstaller(filepath.Join(paths.DataDir, "tools"), log),
-		runtimes:     runtimes.NewInstaller(filepath.Join(paths.DataDir, "runtimes"), log),
-		jobs:         map[string]*installJob{},
-		srcs:         sources.NewStore(paths.ConfigDir, paths.DataDir),
-		coverPending: map[string]bool{},
-		coverSem:     make(chan struct{}, 32),
+		fetchPending:   map[string]bool{},
+		opti:           optiMgr,
+		mods:           modsService,
+		local:          localGames,
+		tools:          dxvk.NewInstaller(filepath.Join(paths.DataDir, "tools"), log),
+		runtimes:       runtimes.NewInstaller(filepath.Join(paths.DataDir, "runtimes"), log),
+		jobs:           map[string]*installJob{},
+		srcs:           sources.NewStore(paths.ConfigDir, paths.DataDir),
+		hubcapRegistry: hubcap.NewRegistry(filepath.Join(paths.DataDir, "hubcap.json")),
+		coverPending:   map[string]bool{},
+		coverSem:       make(chan struct{}, 32),
 
 		secretsLoaded: make(chan struct{}),
 	}
@@ -214,6 +229,9 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 	var providers []library.Provider
 	if err := d.srcs.Load(); err != nil {
 		log.Warn("sources.json could not be loaded", "err", err)
+	}
+	if err := d.hubcapRegistry.Load(); err != nil {
+		log.Warn("hubcap.json could not be loaded", "err", err)
 	}
 	if demoMode {
 		d.demo = demo.New(log)
@@ -247,6 +265,7 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		)
 	}
 	providers = append(providers, &sourcesProvider{srcs: d.srcs})
+	providers = append(providers, hubcap.NewProvider(d.hubcapRegistry))
 	providers = append(providers, localGames)
 	d.library = library.NewService(providers...)
 	return d, nil
@@ -289,6 +308,8 @@ func (d *daemon) register(srv *api.Server, ctx context.Context) {
 	d.registerArtwork(srv)
 	d.registerSecrets(srv)
 	d.registerSources(srv)
+	d.registerSlsteam(srv)
+	d.registerHubcap(srv)
 	d.registerOpti(srv)
 	d.registerMods(srv)
 	srv.Register("engine.versions", func(c context.Context, params json.RawMessage) (any, error) {

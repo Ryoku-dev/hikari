@@ -12,6 +12,8 @@ Tablet {
     property var game: null
     readonly property var install: LibraryData.installFor(game || {})
     readonly property var run: LibraryData.runningFor(game || {})
+    readonly property bool hubcapCatalogue: !!game && game.store === "hubcap" && !game.installed
+    readonly property bool installActive: !!install && install.state !== "failed"
 
     signal selectRequested()
 
@@ -23,18 +25,30 @@ Tablet {
 
     title: (game || {}).title || ""
     claim: LibraryData.stateText(game || {}, install, run)
-    facts: [Hikari.storeName((game || {}).store).toUpperCase(), (game || {}).install_size,
+    facts: [LibraryData.storeLabel((game || {}).store), (game || {}).install_size,
             (game || {}).installed ? Lithic.tr("Installed") : Lithic.tr("Available")].filter(Boolean).join(" · ")
     tone: LibraryData.toneFor(game || {}, install, run)
     progress: install && install.state !== "failed" && typeof install.percent === "number"
         ? install.percent / 100 : 0
-    actionText: Lithic.tr("Open")
+    actionText: hubcapCatalogue ? (installActive ? Lithic.tr("Cancel") : Lithic.tr("Install")) : Lithic.tr("Open")
     actionKind: selected ? "on" : "quiet"
+    actionGlyph: hubcapCatalogue ? (installActive ? "close" : "download") : ""
 
     mark: Component {
         GameArt { game: row.game; variant: "thumb" }
     }
 
+    function activate() {
+        const g = row.game || {}
+        if (row.hubcapCatalogue) {
+            if (row.installActive) LibraryData.cancelHubcap(g)
+            else LibraryData.installHubcap(g)
+            return
+        }
+        hikari.navigate("game/" + g.store + "/" + encodeURIComponent(g.id))
+    }
+
     onClicked: selectRequested()
-    onActionTriggered: hikari.navigate("game/" + (game || {}).store + "/" + encodeURIComponent((game || {}).id))
+    onActionTriggered: activate()
+    onPrimaryAction: activate()
 }

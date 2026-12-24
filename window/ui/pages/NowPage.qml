@@ -72,8 +72,11 @@ PageView {
             const s = g.store.toLowerCase()
             counts[s] = (counts[s] || 0) + 1
         }
-        return ["epic", "gog", "amazon", "steam", "local"]
-            .map(k => ({key: k, label: Hikari.storeName(k).toUpperCase(), value: counts[k] || 0, inkRole: Now.storeInkRole(k)}))
+        const order = ["epic", "gog", "amazon", "steam", "hubcap", "local"]
+        for (const k of Object.keys(counts))
+            if (!order.includes(k)) order.push(k)
+        return order
+            .map(k => ({key: k, label: LibraryData.storeLabel(k), value: counts[k] || 0, inkRole: Now.storeInkRole(k)}))
             .filter(e => e.value > 0)
     }
     readonly property real storeMax: Math.max(1, ...storeBreakdown.map(e => e.value))
@@ -256,7 +259,7 @@ PageView {
                             Layout.fillWidth: true
                             spacing: LithicTokens.space.s2
                             StoreMark { store: now.featured?.store || ""; size: 15; ink: Lithic.fg2 }
-                            Label { text: Hikari.storeName(now.featured?.store); typeRole: "monoSm"; stamp: true; inkRole: "fg2" }
+                            Label { text: LibraryData.storeLabel(now.featured?.store); typeRole: "monoSm"; stamp: true; inkRole: "fg2" }
                             Label {
                                 visible: !!now.featured?.developer
                                 text: "· " + (now.featured?.developer || "")

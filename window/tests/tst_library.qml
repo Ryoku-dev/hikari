@@ -83,6 +83,8 @@ TestCase {
         Lib.LibraryData.coverQueue = []
         Lib.LibraryData.coverQueued = ({})
         Lib.LibraryData.coverFlushScheduled = false
+        Lib.LibraryData.coverFlushTimer.stop()
+        Lib.LibraryData.hubcapCovers = ({})
         nativeBridge.games = sampleGames
         nativeBridge.runningGames = []
         nativeBridge.failLibrary = false
@@ -365,6 +367,23 @@ TestCase {
         tryCompare(Lib.LibraryData.games, "length", 5)
         verify(v.filterIndex > gogAt, "the Favorites chip did not shift the indexes")
         tryCompare(chips, "currentIndex", v.filterIndex)
+        win.close()
+    }
+
+    function test_hubcapStoreLabelAndFilter() {
+        nativeBridge.games = sampleGames.concat([
+            { store: "hubcap", id: "460760", title: "Hubcap Game", installed: true }])
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const v = view(win)
+        compare(Lib.LibraryData.storeLabel("hubcap"), "Hubcap+ SteaMoon")
+        const chips = findChild(win.contentItem, "libraryFilters")
+        const chip = findNamed(chips, "Hubcap+ SteaMoon")
+        verify(chip, "no Hubcap+ SteaMoon chip")
+        chip.clicked()
+        compare(v.filter, "hubcap")
+        compare(v.filtered.map(g => g.title).join(","), "Hubcap Game")
         win.close()
     }
 

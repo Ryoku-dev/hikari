@@ -26,12 +26,24 @@ QtObject {
     property var coverQueue: []
     property var coverQueued: ({})
     property bool coverFlushScheduled: false
+    // hubcapDB header images by app id: seeded from search, patched by hubcap.cover
+    property var hubcapCovers: ({})
 
     function key(store, id) { return store + "/" + id }
+    function storeLabel(store) {
+        const key = String(store || "").toLowerCase()
+        if (!key) return ""
+        if (key === "hubcap") return "Hubcap+ SteaMoon"
+        return Hikari.storeName(key).toUpperCase()
+    }
     function coverKey(id) { return "sources/" + id }
     function coverFor(game) {
         if (!game || game.store !== "sources" || !game.id) return ""
         return covers[coverKey(game.id)] || ""
+    }
+    function hubcapCoverFor(game) {
+        if (!game || game.store !== "hubcap" || !game.id) return ""
+        return hubcapCovers[String(game.id)] || ""
     }
 
     function installFor(game) { return installs[key(game.store, game.id)] || null }
@@ -48,7 +60,8 @@ QtObject {
     }
 
     function stateText(game, install, run) {
-        let text = game.installed ? (game.install_size || Lithic.tr("Installed")) : Lithic.tr("Available")
+        let text = game.installed ? (game.install_size || Lithic.tr("Installed"))
+            : (game.store === "hubcap" ? Lithic.tr("Install") : Lithic.tr("Available"))
         if (run) text = Lithic.tr("Running")
         else if (install && install.state === "failed") text = Lithic.tr("Failed")
         else if (install) text = typeof install.percent === "number" ? Math.round(install.percent) + "%" : Lithic.tr("Installing")
@@ -113,6 +126,84 @@ QtObject {
         if (value.state === "done") delete next[k]
         else next[k] = value
         installs = next
+    }
+
+    // hubcap.progress says running/done/error/canceled; the rest of the window
+    // expects downloading/failed, and done/canceled just disappear.
+    function applyHubcapProgress(value) {
+        if (!value) return
+        const id = String(value.app_id || value.game_id || value.id || "")
+        if (!id) return
+        const k = key("hubcap", id)
+        const next = Object.assign({}, installs)
+        if (value.state === "done" || value.state === "canceled") {
+            delete next[k]
+        } else {
+            const cur = installs[k] || {}
+            const mapped = Object.assign({}, cur, value, {
+                store: "hubcap",
+                id: id,
+                state: value.state === "error" ? "failed" : "downloading"
+            })
+            if (value.percent === null || value.percent === undefined) mapped.percent = null
+            next[k] = mapped
+        }
+        installs = next
+    }
+
+    // start a hubcapDB install from a Store entry; daemon emits hubcap.progress
+    // then library.changed.
+    function installHubcap(game) {
+        if (!game || game.store !== "hubcap" || !game.id || game.installed) return
+        const id = String(game.id)
+        const k = key("hubcap", id)
+        const cur = installs[k]
+        if (cur && cur.state !== "failed") return
+        const title = game.title || ("App " + id)
+        const header = (game.artwork && game.artwork.cover) || game.header_image || ""
+        const next = Object.assign({}, installs)
+        next[k] = {
+            store: "hubcap", id: id, title: title, state: "downloading",
+            phase: "setup", percent: null, message: "Starting install"
+        }
+        installs = next
+        Hikari.call("hubcap.install", {
+            app_id: id, name: title, header_image: header,
+            manifest_size: game.manifest_size || 0
+        }, () => {}, message => {
+            const failed = Object.assign({}, installs)
+            failed[k] = Object.assign({}, failed[k] || {store: "hubcap", id: id, title: title},
+                {state: "failed", message: message})
+            installs = failed
+            Hikari.notice("Could not install " + title + ". " + message)
+        })
+    }
+
+    function cancelHubcap(game) {
+        if (!game || game.store !== "hubcap" || !game.id) return
+        Hikari.call("game.install.cancel", {store: "hubcap", id: String(game.id)}, () => {}, message => {
+            Hikari.notice("Could not cancel " + (game.title || game.id) + ". " + message)
+        })
+    }
+
+    // seed hubcapCovers from a hubcap.search response
+    function seedHubcapCovers(games) {
+        const next = Object.assign({}, hubcapCovers)
+        let changed = false
+        for (const g of (games || [])) {
+            const id = String(g.game_id || g.id || "")
+            const cover = g.cover || ""
+            if (id && cover && next[id] !== cover) {
+                next[id] = cover
+                changed = true
+            }
+        }
+        if (changed) hubcapCovers = next
+    }
+
+    function applyHubcapCover(value) {
+        if (!value || !value.id || !value.cover) return
+        hubcapCovers = Object.assign({}, hubcapCovers, {[String(value.id)]: value.cover})
     }
 
     // Dismiss on a finished row, the web store's clearProgress.
@@ -198,6 +289,8 @@ QtObject {
             else if (name === "install.progress") data.applyProgress(value)
             else if (name === "game.state") data.applyState(value)
             else if (name === "sources.cover") data.applyCover(value)
+            else if (name === "hubcap.progress") data.applyHubcapProgress(value)
+            else if (name === "hubcap.cover") data.applyHubcapCover(value)
             else if (name === "daemon.state" && value.state === "live") data.load()
         }
     }

@@ -9,8 +9,8 @@ import (
 	"hikari/internal/engine"
 	"hikari/internal/launch"
 	"hikari/internal/library"
+	"hikari/internal/slsteam"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -67,15 +67,20 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 		}
 
 		if g.Runner == library.RunnerSteam {
+			// slsteam-moon wrapper when installed: it injects SLSsteam.so so
+			// hubcapDB games launch with their manifests.
+			bin, binErr := slsteam.SteamBinary()
 			if p.DryRun {
+				if binErr != nil {
+					bin = "steam"
+				}
 				return map[string]any{"plan": &launch.Plan{
-					Argv:   []string{"steam", "-applaunch", g.ID},
+					Argv:   []string{bin, "-applaunch", g.ID},
 					Env:    map[string]string{},
 					Engine: "steam", WineType: launch.WineNative,
 				}}, nil
 			}
-			bin, err := exec.LookPath("steam")
-			if err != nil {
+			if binErr != nil {
 				return nil, api.Errorf(api.CodeNotAvailable, "steam not found; install Steam to launch Steam games")
 			}
 			plan := &launch.Plan{

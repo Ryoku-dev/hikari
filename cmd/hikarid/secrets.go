@@ -36,7 +36,7 @@ func (d *daemon) registerSecrets(srv *api.Server) {
 		if p.Name != "" && !secrets.Known(p.Name) {
 			return nil, api.Errorf(api.CodeInvalidParams, "%q is not a secret this daemon stores", p.Name)
 		}
-		names := []string{secrets.SteamGridDB}
+		names := []string{secrets.SteamGridDB, secrets.HubcapDB}
 		if p.Name != "" {
 			names = []string{p.Name}
 		}

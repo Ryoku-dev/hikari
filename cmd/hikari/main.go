@@ -82,6 +82,16 @@ Usage:
   hikari mods health <game> [--network]  what is stopping these mods loading
   hikari mods repair <game>              redeploy when that is the fix
   hikari mods nexus [status|set|clear]   a Nexus API key, if you have one instead
+  hikari hubcap status                   hubcapDB key and install status
+  hikari hubcap search [query] [--sort popular] [--offset N] [--limit N]
+                                         search the hubcapDB catalogue
+  hikari hubcap contents <app_id>        list a game's depot manifests (free)
+  hikari hubcap install <app_id> [--name N] [--content basegame|dlc]
+                                         install its manifest into slsteam-moon
+  hikari hubcap uninstall <app_id>       remove its manifest
+  hikari hubcap sync                     refresh changed manifests from hubcapDB
+  hikari slsteam status                  slsteam-moon runtime status
+  hikari slsteam install                 install/update slsteam-moon from its repo
   hikari sources add <url> [--name N]    add a JSON download catalog
   hikari sources list                    configured sources
   hikari sources remove <url>            forget a source
@@ -923,6 +933,12 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Println("hikarid stopping")
 		return nil
+
+	case "hubcap":
+		return hubcapCmd(args)
+
+	case "slsteam":
+		return slsteamCmd(args)
 
 	case "sources":
 		return sourcesCmd(args)

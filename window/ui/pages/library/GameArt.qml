@@ -20,7 +20,8 @@ Item {
         const g = game || {}
         const local = g.artwork_local || {}
         const remote = g.artwork || {}
-        const lazy = g.store === "sources" ? LibraryData.coverFor(g) : ""
+        const lazy = g.store === "sources" ? LibraryData.coverFor(g)
+            : g.store === "hubcap" ? LibraryData.hubcapCoverFor(g) : ""
         return lazy || local.cover || local.square || remote.cover || remote.square || ""
     }
     readonly property url source: {
@@ -68,7 +69,7 @@ Item {
                     spacing: 5
                     StoreMark { store: (art.game || {}).store || ""; size: 15; ink: Lithic.fg2 }
                     Label {
-                        text: Hikari.storeName((art.game || {}).store)
+                        text: LibraryData.storeLabel((art.game || {}).store || "")
                         typeRole: "monoSm"
                         inkRole: "fg2"
                         stamp: true

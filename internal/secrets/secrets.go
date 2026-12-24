@@ -16,10 +16,12 @@ import (
 // cannot use this as a generic key-value store in the keyring.
 const (
 	SteamGridDB = "steamgriddb"
+	HubcapDB    = "hubcapdb"
 )
 
 var known = map[string]string{
 	SteamGridDB: "HIKARI_SGDB_KEY",
+	HubcapDB:    "HIKARI_HUBCAP_KEY",
 }
 
 // keyringGet, keyringSet and keyringDelete are the Secret Service boundary.

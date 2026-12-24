@@ -19,6 +19,7 @@ const (
 	StoreSteam   = "steam"
 	StoreHeroic  = "heroic"
 	StoreLocal   = "local"
+	StoreHubcap  = "hubcap"
 	StoreSources = "sources"
 )
 
@@ -36,6 +37,7 @@ const (
 	SourceHeroicImport = "heroic-import"
 	SourceScanImport   = "scan-import"
 	SourceDemo         = "demo"
+	SourceHubcap       = "hubcap"
 	SourceSources      = "sources"
 )
 

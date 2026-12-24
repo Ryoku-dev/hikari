@@ -1,5 +1,6 @@
 // QML JavaScript library for the Now page. Not a web module.
 .pragma library
+.import "../library/Stores.js" as Stores
 
 function key(game) {
     return game.store + "/" + game.id
@@ -13,9 +14,12 @@ function day(value) {
     return Qt.locale("en_GB").toString(date, "d MMM yyyy")
 }
 
-// store is the name as shown, translated by the caller.
+// store is the name as shown, translated by the caller when supplied.
 function facts(game, store) {
-    return [store.toUpperCase(), game.install_size || "", day(game.last_played)]
+    const label = store
+        ? (String(store).toLowerCase() === "hubcap" ? Stores.label(store) : store.toUpperCase())
+        : Stores.label(game.store)
+    return [label, game.install_size || "", day(game.last_played)]
         .filter(Boolean).join(" · ")
 }
 

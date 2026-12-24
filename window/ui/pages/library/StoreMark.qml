@@ -34,6 +34,7 @@ Item {
         anchors.centerIn: parent
         visible: root.path === ""
         name: root.store.toLowerCase() === "steam" ? "sports_esports"
+            : root.store.toLowerCase() === "hubcap" ? "inventory_2"
             : root.store.toLowerCase() === "sources" ? "cloud_download" : "folder_special"
         size: root.size
         ink: root.ink

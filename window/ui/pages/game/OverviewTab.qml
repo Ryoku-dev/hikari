@@ -40,7 +40,7 @@ ColumnLayout {
         Facts {
             Layout.fillWidth: true
             facts: [
-                {label: Lithic.tr("Store"), value: Hikari.storeName(tab.game?.store).toUpperCase(), literal: true},
+                {label: Lithic.tr("Store"), value: LibraryData.storeLabel(tab.game?.store), literal: true},
                 {label: Lithic.tr("Platform"), value: tab.game?.platform},
                 {label: Lithic.tr("Runner"), value: tab.game?.runner},
                 {label: Lithic.tr("Version"), value: tab.game?.version || tab.installInfo?.version, literal: true},

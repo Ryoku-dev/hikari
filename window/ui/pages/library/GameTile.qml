@@ -3,8 +3,9 @@ import QtQuick.Templates as T
 import "../.."
 import Lithic
 
-// One game in the grid: cover, title, store and state, the whole tile a button
-// that opens the game page. Modeled on the library's DesignTile: one cut plane,
+// One game in the grid: cover, title, store and state, the whole tile a button.
+// Uninstalled hubcapDB titles install instead of opening a page.
+// Modeled on the library's DesignTile: one cut plane,
 // a stencil-clipped cover, a corner notch for the mineral state. It holds no
 // timer and draws no frame at rest; only a state change moves it.
 T.AbstractButton {
@@ -43,7 +44,14 @@ T.AbstractButton {
     Component.onCompleted: requestCover()
     onGameChanged: requestCover()
 
-    onClicked: hikari.navigate("game/" + (game || {}).store + "/" + encodeURIComponent((game || {}).id))
+    onClicked: {
+        const g = tile.game || {}
+        if (g.store === "hubcap" && !g.installed) {
+            if (!tile.install || tile.install.state === "failed") LibraryData.installHubcap(g)
+            return
+        }
+        hikari.navigate("game/" + g.store + "/" + encodeURIComponent(g.id))
+    }
 
     background: Item {
         FocusRing {
@@ -132,7 +140,7 @@ T.AbstractButton {
                     spacing: 5
                     StoreMark { store: (tile.game || {}).store || ""; size: 13; ink: Lithic.fg3 }
                     Label {
-                        text: Hikari.storeName((tile.game || {}).store)
+                        text: LibraryData.storeLabel((tile.game || {}).store || "")
                         typeRole: "monoSm"
                         inkRole: "fg3"
                         stamp: true
