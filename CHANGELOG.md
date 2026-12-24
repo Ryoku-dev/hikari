@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.4
+
+- The window wears Ryoku's improved Lithic: small clean corners sized to their
+  part, fine lines instead of heavy frames, quieter chosen views and a soft light
+  under the cursor.
+- The cross drawn in a panel's cut corner no longer lies under its close button.
+
 ## 0.10.2
 
 - Fixed publishing a preview as the stable release so the updater can find it.
