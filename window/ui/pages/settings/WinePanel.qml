@@ -40,7 +40,7 @@ ColumnLayout {
 
     function loadReleases() {
         bad = false
-        status = "Loading releases"
+        status = Lithic.tr("Loading releases")
         Hikari.call("wine.releases", {}, result => {
             releases = (result.releases || []).slice(0, 8)
             status = ""
@@ -53,7 +53,7 @@ ColumnLayout {
         if (busy) return
         busy = true
         bad = false
-        status = "Starting download"
+        status = Lithic.tr("Starting download")
         Hikari.call("wine.download", {tag: release.tag}, () => {}, error => {
             busy = false
             bad = true
@@ -62,14 +62,14 @@ ColumnLayout {
     }
     function remove(version) {
         if (busy) return
-        hikari.confirm("Remove Wine build?",
-            "Remove " + version.name + " from Hikari? Games configured to use it will fall back to system Wine.",
+        hikari.confirm(Lithic.tr("Remove Wine build?"),
+            Lithic.tr("Remove %1 from Hikari? Games configured to use it will fall back to system Wine.").arg(version.name),
             () => {
                 busy = true
                 bad = false
                 Hikari.call("wine.remove", {name: version.name}, () => {
                     busy = false
-                    hikari.notify("Removed " + version.name)
+                    hikari.notify(Lithic.tr("Removed %1").arg(version.name))
                     status = ""
                     load()
                     Hikari.refreshStatus()
@@ -95,7 +95,7 @@ ColumnLayout {
             if (data.done) {
                 panel.busy = false
                 panel.percent = null
-                const text = data.error ? data.error : ("Installed " + (data.name || data.tag || "")).trim()
+                const text = data.error ? Hikari.say(data.error) : Lithic.tr("Installed %1").arg(data.name || data.tag || "").trim()
                 panel.status = text
                 hikari.notify(text)
                 panel.load()
@@ -106,12 +106,12 @@ ColumnLayout {
             if (data.error) {
                 panel.busy = false
                 panel.percent = null
-                panel.status = data.error
+                panel.status = Hikari.say(data.error)
                 return
             }
             panel.percent = typeof data.percent === "number" ? data.percent : null
             const pct = typeof data.percent === "number" ? Math.round(data.percent) + "%" : ""
-            panel.status = [data.phase, pct, data.tag].filter(Boolean).join(" · ")
+            panel.status = [Hikari.say(data.phase), pct, data.tag].filter(Boolean).join(" · ")
         }
     }
 
@@ -129,11 +129,11 @@ ColumnLayout {
                 Claim {
                     anchors.verticalCenter: parent.verticalCenter
                     tone: modelData.source === "hikari" ? "alive" : "idle"
-                    text: (modelData.type === "proton" ? "Proton" : "Wine") + " · " + (modelData.source || "system")
+                    text: (modelData.type === "proton" ? "Proton" : "Wine") + " · " + (modelData.source || Lithic.tr("system"))
                 }
                 Action {
                     visible: modelData.source === "hikari"
-                    text: "Remove"
+                    text: Lithic.tr("Remove")
                     danger: true
                     enabled: !panel.busy
                     onClicked: panel.remove(modelData)
@@ -143,7 +143,7 @@ ColumnLayout {
         BodyText {
             visible: !panel.versions.length
             muted: true
-            text: "No compatibility builds detected."
+            text: Lithic.tr("No compatibility builds detected.")
         }
     }
 
@@ -164,7 +164,7 @@ ColumnLayout {
 
     Disclosure {
         Layout.fillWidth: true
-        text: "Download Proton builds" + (panel.releases.length ? " · " + panel.releases.length + " available" : "")
+        text: Lithic.tr("Download Proton builds") + (panel.releases.length ? " · " + Lithic.tr("%1 available").arg(panel.releases.length) : "")
         onToggled: open => { if (open && !panel.releases.length) panel.loadReleases() }
         ColumnLayout {
             width: parent.width
@@ -179,7 +179,7 @@ ColumnLayout {
                     title: modelData.tag
                     detail: [modelData.variant, panel.formatBytes(modelData.size)].filter(Boolean).join(" · ")
                     Action {
-                        text: "Install"
+                        text: Lithic.tr("Install")
                         kind: "line"
                         glyph: "download"
                         busy: panel.busy

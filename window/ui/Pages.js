@@ -37,11 +37,11 @@ function spec(key) {
     return pages.find(p => p.key === key) || details[key] || null
 }
 
-function search(query) {
+function search(query, tr) {
     const matches = []
     const related = []
     for (const page of pages) {
-        if ((page.name + " " + page.key).toLowerCase().includes(query)) matches.push(page)
+        if ((tr(page.name) + " " + page.name + " " + page.key).toLowerCase().includes(query)) matches.push(page)
         else if (page.terms.includes(query)) related.push(page)
     }
     return matches.concat(related)

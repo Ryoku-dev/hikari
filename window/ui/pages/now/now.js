@@ -13,8 +13,9 @@ function day(value) {
     return Qt.locale("en_GB").toString(date, "d MMM yyyy")
 }
 
-function facts(game) {
-    return [game.store.toUpperCase(), game.install_size || "", day(game.last_played)]
+// store is the name as shown, translated by the caller.
+function facts(game, store) {
+    return [store.toUpperCase(), game.install_size || "", day(game.last_played)]
         .filter(Boolean).join(" · ")
 }
 

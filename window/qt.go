@@ -4,7 +4,7 @@ package main
 #cgo pkg-config: Qt6Core Qt6Gui Qt6Qml Qt6Quick
 #cgo CXXFLAGS: -std=c++17
 #include <stdlib.h>
-int runQt(char *page, char *link);
+int runQt(char *page, char *link, char *translations);
 void postReply(int id, char *json, char *error);
 void postEvent(char *name, char *json);
 */
@@ -18,6 +18,7 @@ import (
 	"unsafe"
 
 	"hikari/internal/api"
+	"hikari/window/i18n"
 )
 
 var window struct {
@@ -31,7 +32,11 @@ func runWindow(page, pendingLink string) int {
 	cp, cl := C.CString(page), C.CString(pendingLink)
 	defer C.free(unsafe.Pointer(cp))
 	defer C.free(unsafe.Pointer(cl))
-	status := C.runQt(cp, cl)
+	// an empty catalog marshals to {}, which leaves every string as written
+	table, _ := json.Marshal(i18n.Table())
+	ct := C.CString(string(table))
+	defer C.free(unsafe.Pointer(ct))
+	status := C.runQt(cp, cl, ct)
 	if window.cancel != nil {
 		window.cancel()
 		<-window.done
@@ -52,6 +57,11 @@ func goStartup() {
 		window.link.pump(ctx)
 	}()
 }
+
+// goSay translates what the daemon said, for QML to draw.
+//
+//export goSay
+func goSay(text *C.char) *C.char { return C.CString(say(C.GoString(text))) }
 
 // goCall answers one RPC on its own goroutine and its own socket connection,
 // so a call that waits for a person (a browser login takes minutes) never

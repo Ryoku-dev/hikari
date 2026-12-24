@@ -48,7 +48,7 @@ PageView {
         if (adding) return
         const url = urlField.text.trim()
         if (url === "") {
-            error = "Enter a catalog URL first."
+            error = Lithic.tr("Enter a catalog URL first.")
             return
         }
         adding = true
@@ -58,16 +58,17 @@ PageView {
             nameField.text = ""
             error = ""
             if (result.fetched === false) {
-                hikari.notify("Added source, but its catalog failed: " + (result.error || "unknown error"))
+                hikari.notify(Lithic.tr("Added source, but its catalog failed: %1").arg(Hikari.say(result.error) || Lithic.tr("unknown error")))
             } else {
-                hikari.notify("Added " + ((result.source && result.source.name) || url)
-                    + ": " + (result.games || 0) + " games")
+                hikari.notify(result.games === 1
+                    ? Lithic.tr("Added %1: 1 game").arg((result.source && result.source.name) || url)
+                    : Lithic.tr("Added %1: %2 games").arg((result.source && result.source.name) || url).arg(result.games || 0))
             }
             load()
         }, message => {
             adding = false
             error = message
-            hikari.notify("Could not add source: " + message)
+            hikari.notify(Lithic.tr("Could not add source: %1").arg(message))
         })
     }
 
@@ -77,13 +78,13 @@ PageView {
         Hikari.call("sources.refresh", {url: url}, result => {
             busy = Object.assign({}, busy, {[url]: false})
             const row = (result.refreshed || [])[0]
-            if (row && row.ok === false) hikari.notify("Refresh failed: " + (row.error || "unknown error"))
-            else hikari.notify("Source refreshed" + (row && typeof row.games === "number" ? ", " + row.games + " games" : ""))
+            if (row && row.ok === false) hikari.notify(Lithic.tr("Refresh failed: %1").arg(Hikari.say(row.error) || Lithic.tr("unknown error")))
+            else hikari.notify(!row || typeof row.games !== "number" ? Lithic.tr("Source refreshed") : row.games === 1 ? Lithic.tr("Source refreshed, 1 game") : Lithic.tr("Source refreshed, %1 games").arg(row.games))
             load()
         }, message => {
             busy = Object.assign({}, busy, {[url]: false})
             error = message
-            hikari.notify("Refresh failed: " + message)
+            hikari.notify(Lithic.tr("Refresh failed: %1").arg(message))
         })
     }
 
@@ -92,12 +93,12 @@ PageView {
         busy = Object.assign({}, busy, {[url]: true})
         Hikari.call("sources.remove", {url: url}, () => {
             busy = Object.assign({}, busy, {[url]: false})
-            hikari.notify("Source removed")
+            hikari.notify(Lithic.tr("Source removed"))
             load()
         }, message => {
             busy = Object.assign({}, busy, {[url]: false})
             error = message
-            hikari.notify("Could not remove source: " + message)
+            hikari.notify(Lithic.tr("Could not remove source: %1").arg(message))
         })
     }
 
@@ -135,7 +136,7 @@ PageView {
             error = ""
         }, message => {
             error = message
-            hikari.notify("Download failed to start: " + message)
+            hikari.notify(Lithic.tr("Download failed to start: %1").arg(message))
         })
     }
 
@@ -158,11 +159,11 @@ PageView {
         next[key] = Object.assign({}, downloads[key] || {}, value, {id: id, game_id: id})
         downloads = next
         if (value.state === "done") {
-            Hikari.notice((value.title || id) + " downloaded into your library")
+            Hikari.notice(Lithic.tr("%1 downloaded into your library").arg(value.title || id))
         } else if (value.state === "error") {
-            error = (value.title || id) + ": " + (value.message || "download failed")
+            error = (value.title || id) + ": " + (Hikari.say(value.message) || Lithic.tr("download failed"))
         } else if (value.state === "canceled") {
-            Hikari.notice((value.title || id) + " download canceled")
+            Hikari.notice(Lithic.tr("%1 download canceled").arg(value.title || id))
         }
     }
 
@@ -178,13 +179,13 @@ PageView {
     function progressText(pr) {
         if (!pr) return ""
         const title = pr.title || pr.id || ""
-        if (pr.state === "done") return title + " · downloaded"
-        if (pr.state === "canceled") return title + " · canceled"
-        if (pr.state === "error") return title + " · " + (pr.message || "download failed")
-        if (pr.phase === "extract") return title + " · extracting" + (pr.message ? " " + pr.message : "")
+        if (pr.state === "done") return title + " · " + Lithic.tr("downloaded")
+        if (pr.state === "canceled") return title + " · " + Lithic.tr("canceled")
+        if (pr.state === "error") return title + " · " + (Hikari.say(pr.message) || Lithic.tr("download failed"))
+        if (pr.phase === "extract") return title + " · " + Lithic.tr("extracting") + (pr.message ? " " + Hikari.say(pr.message) : "")
         const pct = typeof pr.percent === "number" ? " · " + pr.percent.toFixed(1) + "%" : ""
         const bytes = pr.bytes_total > 0 ? " · " + fmtBytes(pr.bytes_done) + " / " + fmtBytes(pr.bytes_total) : ""
-        return title + " · downloading" + pct + bytes + (pr.message ? " · " + pr.message : "")
+        return title + " · " + Lithic.tr("downloading") + pct + bytes + (pr.message ? " · " + Hikari.say(pr.message) : "")
     }
 
     Connections {
@@ -201,14 +202,14 @@ PageView {
     }
 
     PageHeader {
-        lead: "External download catalogs, searched and downloaded into your library."
+        lead: Lithic.tr("External download catalogs, searched and downloaded into your library.")
         facts: [
-            {label: "Sources", value: page.sources.length},
-            {label: "Games", value: page.totalGames}
+            {label: Lithic.tr("Sources"), value: page.sources.length},
+            {label: Lithic.tr("Games"), value: page.totalGames}
         ]
     }
 
-    Waiting { objectName: "sourcesLoading"; active: page.loading; text: "Reading sources"; Layout.fillWidth: true }
+    Waiting { objectName: "sourcesLoading"; active: page.loading; text: Lithic.tr("Reading sources"); Layout.fillWidth: true }
 
     Slab {
         visible: !!page.error
@@ -218,17 +219,17 @@ PageView {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Sources error"; typeRole: "row" }
+            Label { text: Lithic.tr("Sources error"); typeRole: "row" }
             BodyText { objectName: "sourcesError"; text: page.error }
             RowLayout {
                 spacing: LithicTokens.space.s2
-                Action { text: "Dismiss"; kind: "quiet"; onClicked: page.error = "" }
-                Action { text: "Retry"; kind: "line"; onClicked: page.load() }
+                Action { text: Lithic.tr("Dismiss"); kind: "quiet"; onClicked: page.error = "" }
+                Action { text: Lithic.tr("Retry"); kind: "line"; onClicked: page.load() }
             }
         }
     }
 
-    SectionTitle { text: "Catalogs"; index: 1; total: 3 }
+    SectionTitle { text: Lithic.tr("Catalogs"); index: 1; total: 3 }
 
     Slab {
         Layout.fillWidth: true
@@ -240,7 +241,7 @@ PageView {
                 id: urlField
                 objectName: "sourceUrl"
                 Layout.fillWidth: true
-                label: "Catalog URL"
+                label: Lithic.tr("Catalog URL")
                 placeholderText: "https://example.test/catalog.json"
                 onAccepted: page.addSource()
             }
@@ -248,8 +249,8 @@ PageView {
                 id: nameField
                 objectName: "sourceName"
                 Layout.fillWidth: true
-                label: "Name (optional)"
-                placeholderText: "My catalog"
+                label: Lithic.tr("Name (optional)")
+                placeholderText: Lithic.tr("My catalog")
                 onAccepted: page.addSource()
             }
             RowLayout {
@@ -257,11 +258,11 @@ PageView {
                 spacing: LithicTokens.space.s3
                 BodyText {
                     muted: true
-                    text: "A JSON catalog of games, each offering magnet or http(s) download options. Hikari fetches, extracts and adds the game to your library."
+                    text: Lithic.tr("A JSON catalog of games, each offering magnet or http(s) download options. Hikari fetches, extracts and adds the game to your library.")
                 }
                 Action {
                     objectName: "sourceAdd"
-                    text: "Add source"
+                    text: Lithic.tr("Add source")
                     primary: true
                     busy: page.adding
                     onClicked: page.addSource()
@@ -286,16 +287,16 @@ PageView {
                 Layout.fillWidth: true
                 first: index === 0
                 title: modelData.name || url
-                detail: url + " · " + count + (count === 1 ? " game" : " games")
+                detail: url + " · " + (count === 1 ? Lithic.tr("1 game") : Lithic.tr("%1 games").arg(count))
                 Action {
-                    text: "Refresh"
+                    text: Lithic.tr("Refresh")
                     kind: "line"
                     glyph: "refresh"
                     busy: sourceRow.working
                     onClicked: page.refreshSource(sourceRow.url)
                 }
                 Action {
-                    text: "Remove"
+                    text: Lithic.tr("Remove")
                     kind: "quiet"
                     enabled: !sourceRow.working
                     onClicked: page.removeSource(sourceRow.url)
@@ -308,11 +309,11 @@ PageView {
         visible: !page.loading && page.sources.length === 0
         Layout.fillWidth: true
         glyph: "cloud_download"
-        title: "No download sources yet"
-        body: "Add a JSON catalog URL above to search its games and download them here."
+        title: Lithic.tr("No download sources yet")
+        body: Lithic.tr("Add a JSON catalog URL above to search its games and download them here.")
     }
 
-    SectionTitle { text: "Search"; index: 2; total: 3 }
+    SectionTitle { text: Lithic.tr("Search"); index: 2; total: 3 }
 
     RowLayout {
         Layout.fillWidth: true
@@ -322,15 +323,15 @@ PageView {
             id: queryField
             objectName: "sourcesQuery"
             Layout.fillWidth: true
-            label: "Game title"
-            placeholderText: "Search every source"
+            label: Lithic.tr("Game title")
+            placeholderText: Lithic.tr("Search every source")
             onAccepted: page.search()
         }
         Plaque {
             objectName: "sourcesSearch"
             Layout.alignment: Qt.AlignBottom
             glyph: "search"
-            text: "Search"
+            text: Lithic.tr("Search")
             busy: page.searching
             onClicked: page.search()
         }
@@ -339,7 +340,7 @@ PageView {
     BodyText {
         visible: page.searched && !page.searching && page.hits.length === 0
         muted: true
-        text: "No games matched “" + page.query + "”."
+        text: Lithic.tr("No games matched “%1”.").arg(page.query)
     }
 
     Repeater {
@@ -387,7 +388,7 @@ PageView {
                         Plaque {
                             required property var modelData
                             required property int index
-                            readonly property string label: (modelData.title || modelData.name || ("Option " + (index + 1)))
+                            readonly property string label: (modelData.title || modelData.name || Lithic.tr("Option %1").arg(index + 1))
                                 + (modelData.size ? " · " + modelData.size : "")
                             objectName: "option-" + hit.index + "-" + index
                             small: true
@@ -412,7 +413,7 @@ PageView {
                     }
                     Action {
                         visible: !!hit.progress && !hit.active
-                        text: "Dismiss"
+                        text: Lithic.tr("Dismiss")
                         kind: "quiet"
                         onClicked: page.dismiss(hit.key)
                     }
@@ -423,7 +424,7 @@ PageView {
 
     SectionTitle {
         visible: page.downloadKeys.length > 0
-        text: "Downloads"
+        text: Lithic.tr("Downloads")
         index: 3
         total: 3
     }
@@ -446,7 +447,7 @@ PageView {
                 detail: page.progressText(progress)
                 Action {
                     visible: !dlRow.active
-                    text: "Dismiss"
+                    text: Lithic.tr("Dismiss")
                     kind: "quiet"
                     onClicked: page.dismiss(dlRow.modelData)
                 }

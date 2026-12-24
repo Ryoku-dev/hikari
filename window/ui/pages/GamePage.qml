@@ -55,12 +55,12 @@ PageView {
         : installProgress ? "becoming"
         : game?.update_available ? "attention"
         : game?.installed ? "alive" : "idle"
-    readonly property string stateWord: running ? "Running"
-        : installProgress?.state === "failed" ? "Install failed"
-        : installProgress ? "Installing"
-        : crashed ? "Exited unexpectedly"
-        : game?.update_available ? "Update ready"
-        : game?.installed ? "Installed" : "Not installed"
+    readonly property string stateWord: running ? Lithic.tr("Running")
+        : installProgress?.state === "failed" ? Lithic.tr("Install failed")
+        : installProgress ? Lithic.tr("Installing")
+        : crashed ? Lithic.tr("Exited unexpectedly")
+        : game?.update_available ? Lithic.tr("Update ready")
+        : game?.installed ? Lithic.tr("Installed") : Lithic.tr("Not installed")
 
     function refresh() {
         loadAll()
@@ -149,14 +149,14 @@ PageView {
                     // Undo puts back exactly the fields this write changed.
                     const inverse = {}
                     for (const field of Object.keys(change)) inverse[field] = prev[field]
-                    hikari.notify(description, "Undo", () => page.applySettings(inverse, ""))
+                    hikari.notify(description, Lithic.tr("Undo"), () => page.applySettings(inverse, ""))
                 }
                 resolve()
             }, error => {
                 const back = Object.assign({}, page.settings)
                 for (const field of Object.keys(change)) back[field] = prev[field]
                 page.settings = back
-                hikari.notify((description || "Save failed") + ": " + error)
+                hikari.notify((description || Lithic.tr("Save failed")) + ": " + error)
                 resolve()
             })
         }))
@@ -170,7 +170,7 @@ PageView {
         if (option) params.option = option
         Hikari.call("game.launch", params, () => {
             busyPlay = false
-            hikari.notify("Launching " + game.title)
+            hikari.notify(Lithic.tr("Launching %1").arg(game.title))
         }, error => {
             busyPlay = false
             hikari.notify(game.title + ": " + error)
@@ -181,7 +181,7 @@ PageView {
         busyStop = true
         Hikari.call("game.stop", {store: store, id: gameId}, () => {
             busyStop = false
-            hikari.notify("Stop requested for " + game.title)
+            hikari.notify(Lithic.tr("Stop requested for %1").arg(game.title))
         }, error => {
             busyStop = false
             hikari.notify(game.title + ": " + error)
@@ -192,10 +192,10 @@ PageView {
         busyUpdate = true
         Hikari.call("game.update", {store: store, id: gameId}, () => {
             busyUpdate = false
-            hikari.notify("Update started for " + game.title)
+            hikari.notify(Lithic.tr("Update started for %1").arg(game.title))
         }, error => {
             busyUpdate = false
-            hikari.notify("Update failed: " + error)
+            hikari.notify(Lithic.tr("Update failed: %1").arg(error))
         })
     }
     function triggerRepair() {
@@ -203,27 +203,27 @@ PageView {
         busyRepair = true
         Hikari.call("game.repair", {store: store, id: gameId}, () => {
             busyRepair = false
-            hikari.notify("Verifying installation of " + game.title)
+            hikari.notify(Lithic.tr("Verifying installation of %1").arg(game.title))
         }, error => {
             busyRepair = false
-            hikari.notify("Verification failed: " + error)
+            hikari.notify(Lithic.tr("Verification failed: %1").arg(error))
         })
     }
     function cancelInstall() {
         Hikari.call("game.install.cancel", {store: store, id: gameId}, () => {}, error => {
-            hikari.notify("Cancel failed: " + error)
+            hikari.notify(Lithic.tr("Cancel failed: %1").arg(error))
         })
     }
     function triggerUninstall() {
         if (!game) return
-        hikari.confirm("Uninstall " + game.title + "?",
-            "The game files in " + (game.install_path || "the install folder") + " are deleted from disk.",
+        hikari.confirm(Lithic.tr("Uninstall %1?").arg(game.title),
+            game.install_path ? Lithic.tr("The game files in %1 are deleted from disk.").arg(game.install_path) : Lithic.tr("The game files in the install folder are deleted from disk."),
             () => {
                 Hikari.call("game.uninstall", {store: store, id: gameId, keep_files: false}, () => {
-                    hikari.notify("Uninstalled " + game.title)
+                    hikari.notify(Lithic.tr("Uninstalled %1").arg(game.title))
                     reloadGame()
                 }, error => {
-                    hikari.notify("Could not uninstall: " + error)
+                    hikari.notify(Lithic.tr("Could not uninstall: %1").arg(error))
                 })
             }, "uninstall")
     }
@@ -248,14 +248,14 @@ PageView {
     }
     function removeLocal() {
         if (!game) return
-        hikari.confirm("Remove local title?",
-            "Remove " + game.title + " from your Hikari library? Game files on disk are not deleted.",
+        hikari.confirm(Lithic.tr("Remove local title?"),
+            Lithic.tr("Remove %1 from your Hikari library? Game files on disk are not deleted.").arg(game.title),
             () => {
                 Hikari.call("game.remove_local", {id: game.id}, () => {
-                    hikari.notify("Removed from library")
+                    hikari.notify(Lithic.tr("Removed from library"))
                     leaveAfterConfirm("library")
                 }, error => {
-                    hikari.notify("Could not remove title: " + error)
+                    hikari.notify(Lithic.tr("Could not remove title: %1").arg(error))
                 })
             })
     }
@@ -265,7 +265,7 @@ PageView {
         const nextFav = !prevFav
         game = Object.assign({}, game, {favorite: nextFav})
         Hikari.call("game.favorite", {store: store, id: gameId, favorite: nextFav}, () => {
-            hikari.notify(nextFav ? "Added to favorites" : "Removed from favorites")
+            hikari.notify(nextFav ? Lithic.tr("Added to favorites") : Lithic.tr("Removed from favorites"))
         }, error => {
             game = Object.assign({}, page.game, {favorite: prevFav})
             hikari.notify(game.title + ": " + error)
@@ -273,25 +273,25 @@ PageView {
     }
     function syncSaves(direction) {
         Hikari.call("game.saves.sync", {store: store, id: gameId, direction: direction}, () => {
-            hikari.notify(direction === "download" ? "Saves downloaded" : "Saves uploaded")
+            hikari.notify(direction === "download" ? Lithic.tr("Saves downloaded") : Lithic.tr("Saves uploaded"))
         }, error => {
-            hikari.notify("Sync failed: " + error)
+            hikari.notify(Lithic.tr("Sync failed: %1").arg(error))
         })
     }
     function getLatestProton() {
         Hikari.call("wine.releases", {}, result => {
             const tag = result.releases?.[0]?.tag
             if (!tag) {
-                hikari.notify("No Proton releases available")
+                hikari.notify(Lithic.tr("No Proton releases available"))
                 return
             }
             Hikari.call("wine.download", {tag: tag}, () => {
-                hikari.notify("Downloading " + tag)
+                hikari.notify(Lithic.tr("Downloading %1").arg(tag))
             }, error => {
-                hikari.notify("Download failed: " + error)
+                hikari.notify(Lithic.tr("Download failed: %1").arg(error))
             })
         }, error => {
-            hikari.notify("Download failed: " + error)
+            hikari.notify(Lithic.tr("Download failed: %1").arg(error))
         })
     }
 
@@ -328,15 +328,15 @@ PageView {
 
     PageHeader {
         objectName: "gameHeader"
-        lead: "Launch, install and tune this title."
+        lead: Lithic.tr("Launch, install and tune this title.")
     }
 
     Empty {
         visible: !page.game
         glyph: "sports_esports"
-        title: "Loading title details"
-        body: "Waiting for game information from the daemon."
-        actions: [{text: "Back to Library", kind: "line"}]
+        title: Lithic.tr("Loading title details")
+        body: Lithic.tr("Waiting for game information from the daemon.")
+        actions: [{text: Lithic.tr("Back to Library"), kind: "line"}]
         onActionTriggered: hikari.navigate("library")
     }
 
@@ -367,12 +367,12 @@ PageView {
         id: tabs
         visible: !!page.game
         Layout.fillWidth: true
-        model: [{label: "Overview"}, {label: "Settings"}, {label: "Command & Logs"}]
-        accessibleName: "Game sections"
+        model: [{label: Lithic.tr("Overview")}, {label: Lithic.tr("Settings")}, {label: Lithic.tr("Command & Logs")}]
+        accessibleName: Lithic.tr("Game sections")
         onActivated: index => {
             if (index > 0 && !page.game?.installed) {
                 tabs.currentIndex = page.tab
-                hikari.notify("Install this title to open its settings and logs.")
+                hikari.notify(Lithic.tr("Install this title to open its settings and logs."))
                 return
             }
             page.tab = index
@@ -394,8 +394,8 @@ PageView {
     Binding { target: overviewLoader.item; property: "opti"; value: page.opti }
     Connections {
         target: overviewLoader.item
-        function onInstallFailed(message) { hikari.notify("Install failed: " + message) }
-        function onOptiFailed(message) { hikari.notify("OptiScaler error: " + message) }
+        function onInstallFailed(message) { hikari.notify(Lithic.tr("Install failed: %1").arg(Hikari.say(message))) }
+        function onOptiFailed(message) { hikari.notify(Lithic.tr("OptiScaler error: %1").arg(Hikari.say(message))) }
         function onOptiNeedsRefresh() { page.reloadOpti() }
     }
 

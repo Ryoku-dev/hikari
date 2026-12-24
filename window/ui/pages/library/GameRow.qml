@@ -1,4 +1,5 @@
 import QtQuick
+import "../.."
 import Lithic
 
 // One game in the list view: a tablet with a thumb, its store and state, and
@@ -22,12 +23,12 @@ Tablet {
 
     title: (game || {}).title || ""
     claim: LibraryData.stateText(game || {}, install, run)
-    facts: [((game || {}).store || "").toUpperCase(), (game || {}).install_size,
-            (game || {}).installed ? "Installed" : "Available"].filter(Boolean).join(" · ")
+    facts: [Hikari.storeName((game || {}).store).toUpperCase(), (game || {}).install_size,
+            (game || {}).installed ? Lithic.tr("Installed") : Lithic.tr("Available")].filter(Boolean).join(" · ")
     tone: LibraryData.toneFor(game || {}, install, run)
     progress: install && install.state !== "failed" && typeof install.percent === "number"
         ? install.percent / 100 : 0
-    actionText: "Open"
+    actionText: Lithic.tr("Open")
     actionKind: selected ? "on" : "quiet"
 
     mark: Component {

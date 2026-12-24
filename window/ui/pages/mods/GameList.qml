@@ -39,10 +39,10 @@ ColumnLayout {
         Layout.fillWidth: true
         title: modelData.name
         facts: [modelData.deployed_profile ?? (modelData.profiles[0] ?? ""),
-                modelData.nexus_domain || "No Nexus domain"].filter(Boolean).join(" · ")
+                modelData.nexus_domain || Lithic.tr("No Nexus domain")].filter(Boolean).join(" · ")
         tone: modelData.deploy_active ? "alive" : "idle"
         selected: modelData.id === list.selectedId
-        claim: modelData.deploy_active ? "Deployed" : ""
+        claim: modelData.deploy_active ? Lithic.tr("Deployed") : ""
         mark: row.cover ? artMark : glyphMark
         onClicked: list.openGame(modelData)
         Component {
@@ -55,17 +55,17 @@ ColumnLayout {
         visible: list.games.length === 0
         Layout.fillWidth: true
         glyph: "extension"
-        title: status && status.available ? "No moddable titles detected" : "Modding backend unavailable"
+        title: status && status.available ? Lithic.tr("No moddable titles detected") : Lithic.tr("Modding backend unavailable")
         body: status && status.available
-            ? "Installed supported titles appear here automatically."
-            : ((status && status.reason) || "")
+            ? Lithic.tr("Installed supported titles appear here automatically.")
+            : Hikari.say(status && status.reason)
     }
 
     ColumnLayout {
         visible: list.deployed.length > 0
         Layout.fillWidth: true
         spacing: LithicTokens.space.s1
-        GroupHeader { title: "Deployed"; count: list.deployed.length; Layout.fillWidth: true }
+        GroupHeader { title: Lithic.tr("Deployed"); count: list.deployed.length; Layout.fillWidth: true }
         Repeater { model: list.deployed; delegate: ConfiguredRow {} }
     }
 
@@ -73,7 +73,7 @@ ColumnLayout {
         visible: list.ready.length > 0
         Layout.fillWidth: true
         spacing: LithicTokens.space.s1
-        GroupHeader { title: "Ready to mod"; count: list.ready.length; Layout.fillWidth: true }
+        GroupHeader { title: Lithic.tr("Ready to mod"); count: list.ready.length; Layout.fillWidth: true }
         Repeater { model: list.ready; delegate: ConfiguredRow {} }
     }
 
@@ -83,9 +83,9 @@ ColumnLayout {
         spacing: LithicTokens.space.s2
         RowLayout {
             Layout.fillWidth: true
-            GroupHeader { title: "Needs folder"; count: list.rest.length; Layout.fillWidth: true }
+            GroupHeader { title: Lithic.tr("Needs folder"); count: list.rest.length; Layout.fillWidth: true }
             Action {
-                text: list.showUnconfigured ? "Hide" : "Show"
+                text: list.showUnconfigured ? Lithic.tr("Hide") : Lithic.tr("Show")
                 kind: "quiet"
                 onClicked: list.showUnconfigured = !list.showUnconfigured
             }
@@ -96,11 +96,11 @@ ColumnLayout {
                 required property var modelData
                 Layout.fillWidth: true
                 title: modelData.name
-                detail: (modelData.store ?? "").toUpperCase()
+                detail: Hikari.storeName(modelData.store).toUpperCase()
                 activatable: true
                 onActivated: list.openGame(modelData)
                 Action {
-                    text: "Set folder"
+                    text: Lithic.tr("Set folder")
                     kind: "line"
                     onClicked: list.setFolder(modelData)
                 }

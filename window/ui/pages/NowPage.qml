@@ -54,11 +54,11 @@ PageView {
         : featuredInstall ? "becoming"
         : featured?.update_available ? "attention"
         : featured?.installed ? "alive" : "idle"
-    readonly property string featuredClaim: featuredRun ? "Running"
-        : featuredInstall?.state === "failed" ? "Install failed"
-        : featuredInstall ? "Installing"
-        : featured?.update_available ? "Update ready"
-        : featured?.installed ? "Ready to launch" : "In catalogue"
+    readonly property string featuredClaim: featuredRun ? Lithic.tr("Running")
+        : featuredInstall?.state === "failed" ? Lithic.tr("Install failed")
+        : featuredInstall ? Lithic.tr("Installing")
+        : featured?.update_available ? Lithic.tr("Update ready")
+        : featured?.installed ? Lithic.tr("Ready to launch") : Lithic.tr("In catalogue")
 
     readonly property var quickShelf: games.filter(g => g.installed)
         .sort((a, b) => {
@@ -73,7 +73,7 @@ PageView {
             counts[s] = (counts[s] || 0) + 1
         }
         return ["epic", "gog", "amazon", "steam", "local"]
-            .map(k => ({key: k, label: k.toUpperCase(), value: counts[k] || 0, inkRole: Now.storeInkRole(k)}))
+            .map(k => ({key: k, label: Hikari.storeName(k).toUpperCase(), value: counts[k] || 0, inkRole: Now.storeInkRole(k)}))
             .filter(e => e.value > 0)
     }
     readonly property real storeMax: Math.max(1, ...storeBreakdown.map(e => e.value))
@@ -116,7 +116,7 @@ PageView {
         reloadLibrary(reloadError => {
             refreshing = false
             const problem = error || reloadError
-            hikari.notify(problem ? "Refresh failed. " + problem : "Library refreshed.")
+            hikari.notify(problem ? Lithic.tr("Refresh failed. %1").arg(Hikari.say(problem)) : Lithic.tr("Library refreshed."))
         })
     }
     function playOrStop(game) {
@@ -129,12 +129,12 @@ PageView {
         }
         if (running[k]) {
             Hikari.call("game.stop", {store: game.store, id: game.id},
-                () => { clear(); hikari.notify("Stop requested for " + game.title + ".") },
-                error => { clear(); hikari.notify("Could not stop " + game.title + ". " + error) })
+                () => { clear(); hikari.notify(Lithic.tr("Stop requested for %1.").arg(game.title)) },
+                error => { clear(); hikari.notify(Lithic.tr("Could not stop %1. %2").arg(game.title).arg(error)) })
         } else {
             Hikari.call("game.launch", {store: game.store, id: game.id},
-                () => { clear(); hikari.notify("Launching " + game.title + ".") },
-                error => { clear(); hikari.notify("Could not launch " + game.title + ". " + error) })
+                () => { clear(); hikari.notify(Lithic.tr("Launching %1.").arg(game.title)) },
+                error => { clear(); hikari.notify(Lithic.tr("Could not launch %1. %2").arg(game.title).arg(error)) })
         }
     }
     function openSheet(game) {
@@ -151,26 +151,26 @@ PageView {
     }
 
     sectionItems: games.length ? [
-        {name: "Quick launch", item: shelfColumn},
-        {name: "Library breakdown", item: breakdownColumn}
+        {name: Lithic.tr("Quick launch"), item: shelfColumn},
+        {name: Lithic.tr("Library breakdown"), item: breakdownColumn}
     ] : []
 
     PageHeader {
-        lead: "Open, play, leave cleanly."
-        facts: now.games.length ? [{label: "Installed", value: now.installedCount + " / " + now.games.length}] : []
+        lead: Lithic.tr("Open, play, leave cleanly.")
+        facts: now.games.length ? [{label: Lithic.tr("Installed"), value: now.installedCount + " / " + now.games.length}] : []
     }
     RowLayout {
         Layout.fillWidth: true
         spacing: LithicTokens.space.s2
         Action {
-            text: "Refresh"
+            text: Lithic.tr("Refresh")
             kind: "quiet"
             glyph: "refresh"
             busy: now.refreshing
             onClicked: now.syncAll()
         }
         Action {
-            text: "Add local game"
+            text: Lithic.tr("Add local game")
             kind: "line"
             glyph: "add"
             onClicked: hikari.navigate("add-game")
@@ -181,18 +181,18 @@ PageView {
         objectName: "libraryWaiting"
         Layout.fillWidth: true
         active: now.loading && !now.games.length
-        text: "Reading the library"
+        text: Lithic.tr("Reading the library")
     }
     ColumnLayout {
         visible: !!now.loadError && !now.games.length
         Layout.fillWidth: true
         spacing: LithicTokens.space.s2
         BodyText {
-            text: "Could not read the library. " + now.loadError
+            text: Lithic.tr("Could not read the library. %1").arg(now.loadError)
             ink: Lithic.jasper
         }
         Action {
-            text: "Retry"
+            text: Lithic.tr("Retry")
             kind: "quiet"
             glyph: "refresh"
             onClicked: { now.loadError = ""; now.loading = true; now.reloadLibrary() }
@@ -202,9 +202,9 @@ PageView {
         visible: now.loaded && !now.loading && !now.games.length && !now.loadError
         Layout.alignment: Qt.AlignHCenter
         glyph: "sports_esports"
-        title: "Nothing on the desk yet"
-        body: "Link a store in Accounts or add a local executable to start building your library."
-        actions: [{text: "Open Accounts", kind: "gold"}, {text: "Add local game", kind: "line"}]
+        title: Lithic.tr("Nothing on the desk yet")
+        body: Lithic.tr("Link a store in Accounts or add a local executable to start building your library.")
+        actions: [{text: Lithic.tr("Open Accounts"), kind: "gold"}, {text: Lithic.tr("Add local game"), kind: "line"}]
         onActionTriggered: index => hikari.navigate(index === 0 ? "accounts" : "add-game")
     }
 
@@ -241,7 +241,7 @@ PageView {
                         Layout.minimumWidth: 0
                         spacing: LithicTokens.space.s3
                         Label {
-                            text: now.featuredRun ? "On screen" : "Up next"
+                            text: now.featuredRun ? Lithic.tr("On screen") : Lithic.tr("Up next")
                             typeRole: "monoSm"
                             stamp: true
                             ink: Lithic.goldInk
@@ -256,7 +256,7 @@ PageView {
                             Layout.fillWidth: true
                             spacing: LithicTokens.space.s2
                             StoreMark { store: now.featured?.store || ""; size: 15; ink: Lithic.fg2 }
-                            Label { text: now.featured?.store || ""; typeRole: "monoSm"; stamp: true; inkRole: "fg2" }
+                            Label { text: Hikari.storeName(now.featured?.store); typeRole: "monoSm"; stamp: true; inkRole: "fg2" }
                             Label {
                                 visible: !!now.featured?.developer
                                 text: "· " + (now.featured?.developer || "")
@@ -269,7 +269,7 @@ PageView {
                             }
                             Label {
                                 visible: !!now.featured?.last_played
-                                text: "· Played " + Now.day(now.featured?.last_played)
+                                text: Lithic.tr("· Played %1").arg(Now.day(now.featured?.last_played))
                                 typeRole: "caption"; inkRole: "fg2"
                             }
                         }
@@ -287,7 +287,7 @@ PageView {
                                 visible: !!now.featured?.installed
                                 primary: true
                                 glyph: now.featuredRun ? "stop" : "play_arrow"
-                                text: now.featuredRun ? "Stop" : "Play"
+                                text: now.featuredRun ? Lithic.tr("Stop") : Lithic.tr("Play")
                                 busy: !!now.launching[now.featuredKey]
                                 onClicked: now.playOrStop(now.featured)
                             }
@@ -295,11 +295,11 @@ PageView {
                                 visible: !now.featured?.installed
                                 primary: true
                                 glyph: "download"
-                                text: "Install"
+                                text: Lithic.tr("Install")
                                 onClicked: now.openSheet(now.featured)
                             }
                             Action {
-                                text: "Open sheet"
+                                text: Lithic.tr("Open sheet")
                                 kind: "line"
                                 onClicked: now.openSheet(now.featured)
                             }
@@ -320,13 +320,13 @@ PageView {
                 RowLayout {
                     Layout.fillWidth: true
                     Label {
-                        text: now.needsAttention ? "Needs you" : "System quiet"
+                        text: now.needsAttention ? Lithic.tr("Needs you") : Lithic.tr("System quiet")
                         typeRole: "title"
                     }
                     Item { Layout.fillWidth: true }
                     Claim {
                         tone: now.needsAttention ? "attention" : "alive"
-                        text: now.needsAttention ? "Attention" : "Clear"
+                        text: now.needsAttention ? Lithic.tr("Attention") : Lithic.tr("Clear")
                     }
                 }
                 ColumnLayout {
@@ -336,24 +336,24 @@ PageView {
                         visible: now.updatesCount > 0
                         Layout.fillWidth: true
                         tone: "attention"
-                        title: "Updates waiting"
-                        facts: now.updatesCount + (now.updatesCount === 1 ? " game" : " games")
+                        title: Lithic.tr("Updates waiting")
+                        facts: now.updatesCount === 1 ? Lithic.tr("1 game") : Lithic.tr("%1 games").arg(now.updatesCount)
                         onClicked: hikari.navigate("library")
                     }
                     HighlightRow {
                         visible: now.failedInstalls.length > 0
                         Layout.fillWidth: true
                         tone: "failed"
-                        title: "Install stopped with errors"
-                        facts: now.failedInstalls.length + " in Activity"
+                        title: Lithic.tr("Install stopped with errors")
+                        facts: Lithic.tr("%1 in Activity").arg(now.failedInstalls.length)
                         onClicked: hikari.navigate("downloads")
                     }
                     HighlightRow {
                         visible: now.signedInCount === 0
                         Layout.fillWidth: true
                         tone: "attention"
-                        title: "No store accounts linked"
-                        facts: "Link Epic, GOG or Amazon to sync your catalogue"
+                        title: Lithic.tr("No store accounts linked")
+                        facts: Lithic.tr("Link Epic, GOG or Amazon to sync your catalogue")
                         onClicked: hikari.navigate("accounts")
                     }
                     HighlightRow {
@@ -361,8 +361,8 @@ PageView {
                         Layout.fillWidth: true
                         tone: now.runningCount + now.activeInstalls.length > 0 ? "becoming" : "idle"
                         title: now.runningCount + now.activeInstalls.length > 0
-                            ? "Live sessions and transfers" : "No active transfers"
-                        facts: now.runningCount + " running · " + now.activeInstalls.length + " installing"
+                            ? Lithic.tr("Live sessions and transfers") : Lithic.tr("No active transfers")
+                        facts: Lithic.tr("%1 running").arg(now.runningCount) + " · " + Lithic.tr("%1 installing").arg(now.activeInstalls.length)
                         onClicked: hikari.navigate("downloads")
                     }
                 }
@@ -385,9 +385,9 @@ PageView {
             spacing: Lithic.style.size.slabTitleGap
             RowLayout {
                 Layout.fillWidth: true
-                SectionTitle { text: "Quick launch"; index: 1; total: 2; Layout.fillWidth: true }
+                SectionTitle { text: Lithic.tr("Quick launch"); index: 1; total: 2; Layout.fillWidth: true }
                 Action {
-                    text: "All installed"
+                    text: Lithic.tr("All installed")
                     kind: "quiet"
                     glyph: "arrow_forward"
                     onClicked: hikari.navigate("library")
@@ -419,7 +419,7 @@ PageView {
                 visible: !now.quickShelf.length
                 Layout.fillWidth: true
                 BodyText {
-                    text: "Browse the catalogue in Store to install your first game."
+                    text: Lithic.tr("Browse the catalogue in Store to install your first game.")
                     muted: true
                 }
             }
@@ -431,7 +431,7 @@ PageView {
             Layout.preferredWidth: 5
             Layout.alignment: Qt.AlignTop
             spacing: Lithic.style.size.slabTitleGap
-            SectionTitle { text: "Library breakdown"; index: 2; total: 2 }
+            SectionTitle { text: Lithic.tr("Library breakdown"); index: 2; total: 2 }
             Slab {
                 Layout.fillWidth: true
                 ColumnLayout {
@@ -439,12 +439,12 @@ PageView {
                     spacing: LithicTokens.space.s3
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "Titles by store"; typeRole: "title" }
+                        Label { text: Lithic.tr("Titles by store"); typeRole: "title" }
                         Item { Layout.fillWidth: true }
                         Claim {
                             visible: now.engineStats.total > 0
                             tone: now.engineStats.ready === now.engineStats.total ? "alive" : "attention"
-                            text: now.engineStats.ready + "/" + now.engineStats.total + " engines"
+                            text: Lithic.tr("%1/%2 engines").arg(now.engineStats.ready).arg(now.engineStats.total)
                         }
                     }
                     ColumnLayout {
@@ -497,8 +497,8 @@ PageView {
                     }
                     RowLayout {
                         spacing: LithicTokens.space.s3
-                        Claim { tone: "alive"; text: "Installed " + now.installedCount }
-                        Claim { tone: "idle"; text: "Not installed " + Math.max(0, now.games.length - now.installedCount) }
+                        Claim { tone: "alive"; text: Lithic.tr("Installed %1").arg(now.installedCount) }
+                        Claim { tone: "idle"; text: Lithic.tr("Not installed %1").arg(Math.max(0, now.games.length - now.installedCount)) }
                     }
                 }
             }

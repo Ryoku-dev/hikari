@@ -36,21 +36,21 @@ ColumnLayout {
     }
 
     Panel {
-        title: "Specifications"
+        title: Lithic.tr("Specifications")
         Facts {
             Layout.fillWidth: true
             facts: [
-                {label: "Store", value: (tab.game?.store || "").toUpperCase(), literal: true},
-                {label: "Platform", value: tab.game?.platform},
-                {label: "Runner", value: tab.game?.runner},
-                {label: "Version", value: tab.game?.version || tab.installInfo?.version, literal: true},
-                {label: "On disk", value: tab.game?.install_size || Format.formatBytes(tab.installInfo?.disk_size), literal: true},
-                {label: "Executable", value: tab.game?.executable, literal: true},
-                {label: "Install folder", value: tab.game?.install_path, literal: true},
-                {label: "Last played", value: Format.day(tab.game?.last_played)},
-                {label: "Sessions", value: tab.game?.play_count > 0 ? String(tab.game.play_count) : undefined, literal: true},
-                {label: "Cloud saves", value: tab.game?.cloud_saves ? "Supported" : undefined},
-                {label: "Offline mode", value: tab.game?.can_run_offline ? "Supported" : undefined}
+                {label: Lithic.tr("Store"), value: Hikari.storeName(tab.game?.store).toUpperCase(), literal: true},
+                {label: Lithic.tr("Platform"), value: tab.game?.platform},
+                {label: Lithic.tr("Runner"), value: tab.game?.runner},
+                {label: Lithic.tr("Version"), value: tab.game?.version || tab.installInfo?.version, literal: true},
+                {label: Lithic.tr("On disk"), value: tab.game?.install_size || Format.formatBytes(tab.installInfo?.disk_size), literal: true},
+                {label: Lithic.tr("Executable"), value: tab.game?.executable, literal: true},
+                {label: Lithic.tr("Install folder"), value: tab.game?.install_path, literal: true},
+                {label: Lithic.tr("Last played"), value: Format.day(tab.game?.last_played)},
+                {label: Lithic.tr("Sessions"), value: tab.game?.play_count > 0 ? String(tab.game.play_count) : undefined, literal: true},
+                {label: Lithic.tr("Cloud saves"), value: tab.game?.cloud_saves ? Lithic.tr("Supported") : undefined},
+                {label: Lithic.tr("Offline mode"), value: tab.game?.can_run_offline ? Lithic.tr("Supported") : undefined}
             ]
         }
         Flow {
@@ -61,10 +61,10 @@ ColumnLayout {
                 kind: "quiet"
                 small: true
                 glyph: "content_copy"
-                text: "Copy executable"
+                text: Lithic.tr("Copy executable")
                 onClicked: {
                     Hikari.copy(tab.game.executable)
-                    hikari.notify("Executable copied")
+                    hikari.notify(Lithic.tr("Executable copied"))
                 }
             }
             Plaque {
@@ -72,10 +72,10 @@ ColumnLayout {
                 kind: "quiet"
                 small: true
                 glyph: "content_copy"
-                text: "Copy install folder"
+                text: Lithic.tr("Copy install folder")
                 onClicked: {
                     Hikari.copy(tab.game.install_path)
-                    hikari.notify("Install folder copied")
+                    hikari.notify(Lithic.tr("Install folder copied"))
                 }
             }
         }

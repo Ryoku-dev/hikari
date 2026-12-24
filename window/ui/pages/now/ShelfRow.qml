@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Templates as T
+import "../.."
 import Lithic
 import "../library"
 import "now.js" as Now
@@ -25,7 +26,7 @@ T.AbstractButton {
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
     Accessible.name: game?.title || ""
-    Accessible.description: Now.facts(game || {})
+    Accessible.description: game ? Now.facts(game, Hikari.storeName(game.store)) : ""
     onClicked: if (game) hikari.navigate("game/" + game.store + "/" + encodeURIComponent(game.id))
 
     background: RowPlane {
@@ -60,7 +61,7 @@ T.AbstractButton {
             }
             Label {
                 width: parent.width
-                text: row.game ? Now.facts(row.game) : ""
+                text: row.game ? Now.facts(row.game, Hikari.storeName(row.game.store)) : ""
                 typeRole: "caption"
                 inkRole: "fg2"
                 maximumLineCount: 1
@@ -76,7 +77,7 @@ T.AbstractButton {
             kind: "tonal"
             tint: row.running ? Lithic.jade : "transparent"
             glyph: row.running ? "stop" : "play_arrow"
-            text: row.running ? "Stop" : "Play"
+            text: row.running ? Lithic.tr("Stop") : Lithic.tr("Play")
             busy: row.busy
             onClicked: row.playStop()
         }

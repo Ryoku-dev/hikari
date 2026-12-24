@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Templates as T
+import "../.."
 import Lithic
 
 // One game in the grid: cover, title, store and state, the whole tile a button
@@ -131,7 +132,7 @@ T.AbstractButton {
                     spacing: 5
                     StoreMark { store: (tile.game || {}).store || ""; size: 13; ink: Lithic.fg3 }
                     Label {
-                        text: (tile.game || {}).store || ""
+                        text: Hikari.storeName((tile.game || {}).store)
                         typeRole: "monoSm"
                         inkRole: "fg3"
                         stamp: true

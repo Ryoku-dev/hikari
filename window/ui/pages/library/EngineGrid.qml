@@ -13,20 +13,20 @@ GridLayout {
 
     readonly property var order: ["legendary", "gogdl", "nile", "comet", "umu", "wine"]
     readonly property var purpose: ({
-        legendary: "Epic Games store, library and installs",
-        gogdl: "GOG store, library and installs",
-        nile: "Amazon Games store, library and installs",
-        comet: "GOG achievements and cloud saves in game",
-        umu: "Runs Windows games through Proton",
-        wine: "Runs Windows games through Wine"
+        legendary: Lithic.tr("Epic Games store, library and installs"),
+        gogdl: Lithic.tr("GOG store, library and installs"),
+        nile: Lithic.tr("Amazon Games store, library and installs"),
+        comet: Lithic.tr("GOG achievements and cloud saves in game"),
+        umu: Lithic.tr("Runs Windows games through Proton"),
+        wine: Lithic.tr("Runs Windows games through Wine")
     })
 
     function detail(engine) {
-        if (!engine || !engine.available) return { text: "Not installed", mono: false }
+        if (!engine || !engine.available) return { text: Lithic.tr("Not installed"), mono: false }
         const version = (engine.version || "").trim()
         if (version && !version.toLowerCase().startsWith("usage:")) return { text: version, mono: true }
         if (engine.path) return { text: engine.path, mono: true }
-        return { text: "Installed", mono: true }
+        return { text: Lithic.tr("Installed"), mono: true }
     }
 
     columns: Math.max(1, Math.floor(width / 240))
@@ -50,7 +50,7 @@ GridLayout {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { text: modelData; typeRole: "title"; Layout.fillWidth: true }
-                    Claim { tone: ready ? "alive" : "failed"; text: ready ? "Ready" : "Missing" }
+                    Claim { tone: ready ? "alive" : "failed"; text: ready ? Lithic.tr("Ready") : Lithic.tr("Missing") }
                 }
                 Label {
                     Layout.fillWidth: true

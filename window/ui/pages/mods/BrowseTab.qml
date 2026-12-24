@@ -85,15 +85,15 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Sign in to Nexus"; typeRole: "title" }
+            Label { text: Lithic.tr("Sign in to Nexus"); typeRole: "title" }
             BodyText {
-                text: "Browser SSO authorizes the session automatically, or paste a personal API key."
+                text: Lithic.tr("Browser SSO authorizes the session automatically, or paste a personal API key.")
                 muted: true
             }
             RowLayout {
                 spacing: LithicTokens.space.s2
-                Action { text: "Use API key"; kind: "line"; onClicked: browse.apiKeyRequested() }
-                Action { text: "Sign in"; primary: true; onClicked: Hikari.call("mods.login", {}) }
+                Action { text: Lithic.tr("Use API key"); kind: "line"; onClicked: browse.apiKeyRequested() }
+                Action { text: Lithic.tr("Sign in"); primary: true; onClicked: Hikari.call("mods.login", {}) }
             }
         }
     }
@@ -106,20 +106,20 @@ ColumnLayout {
         Search {
             id: queryField
             objectName: "nexusSearch"
-            placeholderText: "Search Nexus..."
-            accessibleName: "Search Nexus"
+            placeholderText: Lithic.tr("Search Nexus...")
+            accessibleName: Lithic.tr("Search Nexus")
             onAccepted: browse.search(0, true, text, browse.sorts[browse.sortIndex])
         }
         Action {
-            text: "Search"
+            text: Lithic.tr("Search")
             busy: browse.searching
             onClicked: browse.search(0, true, queryField.text, browse.sorts[browse.sortIndex])
         }
         Segmented {
             objectName: "nexusSort"
-            model: ["New", "Updated", "Popular", "Endorsed"]
+            model: [Lithic.tr("New"), Lithic.tr("Updated"), Lithic.tr("Popular"), Lithic.tr("Endorsed")]
             currentIndex: browse.sortIndex
-            accessibleName: "Nexus sort order"
+            accessibleName: Lithic.tr("Nexus sort order")
             onActivated: index => {
                 browse.sortIndex = index
                 browse.search(0, true, queryField.text, browse.sorts[index])
@@ -130,7 +130,8 @@ ColumnLayout {
             typeRole: "mono"
             inkRole: "fg3"
             numeric: true
-            text: (browse.result ? (browse.result.results ?? []).length : 0) + " mods"
+            readonly property int shown: browse.result ? (browse.result.results ?? []).length : 0
+            text: shown === 1 ? Lithic.tr("1 mod") : Lithic.tr("%1 mods").arg(shown)
         }
     }
 
@@ -142,11 +143,11 @@ ColumnLayout {
             Layout.fillWidth: true
             mod: modelData
             summary: modelData.summary ?? ""
-            facts: [modelData.author || "Unknown author",
+            facts: [modelData.author || Lithic.tr("Unknown author"),
                     browse.day(modelData.updated || modelData.created),
                     modelData.version,
-                    browse.compact(modelData.downloads) + " downloads",
-                    browse.compact(modelData.endorsements) + " endorsements"].filter(Boolean).join(" · ")
+                    Lithic.tr("%1 downloads").arg(browse.compact(modelData.downloads)),
+                    Lithic.tr("%1 endorsements").arg(browse.compact(modelData.endorsements))].filter(Boolean).join(" · ")
             onClicked: browse.openMod(modelData)
             onFiles: browse.openMod(modelData)
         }
@@ -154,7 +155,7 @@ ColumnLayout {
 
     Action {
         visible: !!browse.result && browse.result.more && (browse.result.results ?? []).length > 0
-        text: "Load more"
+        text: Lithic.tr("Load more")
         kind: "line"
         busy: browse.searching
         Layout.alignment: Qt.AlignHCenter

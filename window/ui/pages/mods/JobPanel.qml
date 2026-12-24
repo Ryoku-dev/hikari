@@ -25,14 +25,14 @@ Slab {
             Layout.fillWidth: true
             Label {
                 typeRole: "title"
-                text: panel.job ? panel.job.phase + " " + panel.job.current + "/" + panel.job.total : "Working"
+                text: panel.job ? Hikari.say(panel.job.phase) + " " + panel.job.current + "/" + panel.job.total : Lithic.tr("Working")
                 Layout.fillWidth: true
             }
-            Claim { tone: "becoming"; text: "Active job" }
+            Claim { tone: "becoming"; text: Lithic.tr("Active job") }
         }
         BodyText {
             visible: !!panel.job && !!panel.job.message
-            text: panel.job ? panel.job.message : ""
+            text: panel.job ? Hikari.say(panel.job.message) : ""
             muted: true
         }
         BladeProgress {
@@ -53,12 +53,12 @@ Slab {
             }
             Action {
                 visible: !!panel.authUrl
-                text: "Open Nexus page"
+                text: Lithic.tr("Open Nexus page")
                 glyph: "open_in_new"
                 onClicked: Hikari.openUrl(panel.authUrl)
             }
             Action {
-                text: "Cancel"
+                text: Lithic.tr("Cancel")
                 kind: "line"
                 onClicked: Hikari.call("mods.cancel", {})
             }

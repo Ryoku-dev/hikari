@@ -12,12 +12,12 @@ Item {
     // slab names the game), so the frame draws no second title above them.
     readonly property bool hero: hikari.routeKey === "about" || hikari.routeKey === "game"
     readonly property var folder: Pages.folders[hikari.folderIndex]
-    readonly property string category: folder?.name || "Hikari"
+    readonly property string category: folder ? Lithic.tr(folder.name) : "Hikari"
     // The title page names itself in the running head as the web sheet did:
     // "STORE · Title", from detailTitle once the game loads, never the raw id.
     readonly property string place: hikari.routeKey === "game"
-        ? hikari.subpage.split("/")[0].toUpperCase() + " · " + (hikari.detailTitle || hikari.spec.name)
-        : root.category + "  /  " + hikari.spec.name
+        ? Hikari.storeName(hikari.subpage.split("/")[0]).toUpperCase() + " · " + (hikari.detailTitle || Lithic.tr(hikari.spec.name))
+        : root.category + "  /  " + Lithic.tr(hikari.spec.name)
     readonly property real progress: hikari.readProgress
     readonly property int endRoom: 72
     implicitHeight: engraved ? 40 : 46
@@ -27,7 +27,7 @@ Item {
         x: 8
         anchors.verticalCenter: parent.verticalCenter
         glyph: "menu"
-        accessibleName: "Open navigation"
+        accessibleName: Lithic.tr("Open navigation")
         visible: !hikari.wide
         onClicked: hikari.focusSearch()
     }
@@ -63,7 +63,7 @@ Item {
         Item { Layout.fillWidth: true }
         Label {
             visible: Hikari.daemonState !== "live"
-            text: "Daemon offline"
+            text: Lithic.tr("Daemon offline")
             typeRole: root.engraved ? "monoSm" : "detail"
             ink: Lithic.amber
             stamp: true
@@ -97,8 +97,8 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
-        IconButton { glyph: "refresh"; accessibleName: "Refresh this page"; onClicked: hikari.refresh() }
-        IconButton { glyph: "close"; accessibleName: "Close Hikari"; onClicked: hikari.close() }
+        IconButton { glyph: "refresh"; accessibleName: Lithic.tr("Refresh this page"); onClicked: hikari.refresh() }
+        IconButton { glyph: "close"; accessibleName: Lithic.tr("Close Hikari"); onClicked: hikari.close() }
     }
     // the ruler: a tick every 8 px, every fifth one tall, drawn once per size or ink
     Canvas {

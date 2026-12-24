@@ -20,12 +20,12 @@ PageView {
 
     readonly property var engineOrder: ["legendary", "gogdl", "nile", "comet", "umu", "wine"]
     readonly property var enginePurpose: ({
-        legendary: "Epic Games store, library and installs",
-        gogdl: "GOG store, library and installs",
-        nile: "Amazon Games store, library and installs",
-        comet: "GOG achievements and cloud saves in game",
-        umu: "Runs Windows games through Proton",
-        wine: "Runs Windows games through Wine"
+        legendary: Lithic.tr("Epic Games store, library and installs"),
+        gogdl: Lithic.tr("GOG store, library and installs"),
+        nile: Lithic.tr("Amazon Games store, library and installs"),
+        comet: Lithic.tr("GOG achievements and cloud saves in game"),
+        umu: Lithic.tr("Runs Windows games through Proton"),
+        wine: Lithic.tr("Runs Windows games through Wine")
     })
 
     function refresh() {
@@ -44,18 +44,18 @@ PageView {
     }
 
     function uptime(seconds) {
-        if (!seconds || seconds <= 0) return "0s"
-        if (seconds < 60) return Math.floor(seconds) + "s"
-        if (seconds < 3600) return Math.floor(seconds / 60) + "m"
-        return Math.floor(seconds / 3600) + "h " + Math.floor((seconds % 3600) / 60) + "m"
+        if (!seconds || seconds <= 0) return Lithic.tr("%1s").arg(0)
+        if (seconds < 60) return Lithic.tr("%1s").arg(Math.floor(seconds))
+        if (seconds < 3600) return Lithic.tr("%1m").arg(Math.floor(seconds / 60))
+        return Lithic.tr("%1h %2m").arg(Math.floor(seconds / 3600)).arg(Math.floor((seconds % 3600) / 60))
     }
     function cap(word) { return word ? word.charAt(0).toUpperCase() + word.slice(1) : "" }
     function engineDetail(engine) {
-        if (!engine || !engine.available) return "Not installed"
+        if (!engine || !engine.available) return Lithic.tr("Not installed")
         const version = (engine.version || "").trim()
         if (version && !version.toLowerCase().startsWith("usage:")) return version
         if (engine.path) return engine.path
-        return "Installed"
+        return Lithic.tr("Installed")
     }
     function checkUpdate() {
         checkingUpdate = true
@@ -63,76 +63,76 @@ PageView {
             checkingUpdate = false
             Hikari.updateInfo = result
             hikari.notify(result.available
-                ? "Update available: " + (result.version || "")
-                : "Hikari is up to date")
+                ? Lithic.tr("Update available: %1").arg(result.version || "")
+                : Lithic.tr("Hikari is up to date"))
         }, error => {
             checkingUpdate = false
-            hikari.notify("Update check failed: " + error)
+            hikari.notify(Lithic.tr("Update check failed: %1").arg(error))
         })
     }
     function applyUpdate() {
         applyingUpdate = true
         Hikari.call("app.update.apply", {}, () => {
             applyingUpdate = false
-            hikari.notify("Applying update")
+            hikari.notify(Lithic.tr("Applying update"))
         }, error => {
             applyingUpdate = false
-            hikari.notify("Update failed: " + error)
+            hikari.notify(Lithic.tr("Update failed: %1").arg(error))
         })
     }
 
     sectionItems: [
-        {name: "Daemon", item: daemonTitle},
-        {name: "Game sources", item: sourcesTitle},
-        {name: "Appearance", item: appearanceTitle},
-        {name: "Wine & Proton", item: wineTitle},
-        {name: "Engines", item: enginesTitle},
-        {name: "Artwork", item: artworkTitle},
-        {name: "Diagnostics", item: diagTitle}
+        {name: Lithic.tr("Daemon"), item: daemonTitle},
+        {name: Lithic.tr("Game sources"), item: sourcesTitle},
+        {name: Lithic.tr("Appearance"), item: appearanceTitle},
+        {name: Lithic.tr("Wine & Proton"), item: wineTitle},
+        {name: Lithic.tr("Engines"), item: enginesTitle},
+        {name: Lithic.tr("Artwork"), item: artworkTitle},
+        {name: Lithic.tr("Diagnostics"), item: diagTitle}
     ]
 
     PageHeader {
-        lead: "Daemon, runners, artwork and logs."
+        lead: Lithic.tr("Daemon, runners, artwork and logs.")
     }
 
-    SectionTitle { id: daemonTitle; text: "Daemon"; index: 1; total: 7 }
+    SectionTitle { id: daemonTitle; text: Lithic.tr("Daemon"); index: 1; total: 7 }
     Panel {
         spacingInside: 0
         SettingRow {
             Layout.fillWidth: true
             first: true
-            title: "Version"
+            title: Lithic.tr("Version")
             Label { numeric: true; text: "hikari " + (Hikari.status?.version || Hikari.version || "dev") }
         }
         SettingRow {
             Layout.fillWidth: true
-            title: "Commit"
-            Label { numeric: true; text: Hikari.status?.commit || "Not set" }
+            title: Lithic.tr("Commit")
+            Label { numeric: true; text: Hikari.status?.commit || Lithic.tr("Not set") }
         }
         SettingRow {
             Layout.fillWidth: true
-            title: "Uptime"
+            title: Lithic.tr("Uptime")
             Label { numeric: true; text: page.uptime(Hikari.status?.uptime_seconds) }
         }
         SettingRow {
             Layout.fillWidth: true
-            title: "Socket"
-            detail: Hikari.status?.socket || "Not set"
+            title: Lithic.tr("Socket")
+            detail: Hikari.status?.socket || Lithic.tr("Not set")
             IconButton {
-                accessibleName: "Copy the socket path"
+                accessibleName: Lithic.tr("Copy the socket path")
                 glyph: "content_copy"
                 enabled: !!Hikari.status?.socket
-                onClicked: { Hikari.copy(Hikari.status.socket); hikari.notify("Socket path copied") }
+                onClicked: { Hikari.copy(Hikari.status.socket); hikari.notify(Lithic.tr("Socket path copied")) }
             }
         }
         SettingRow {
             Layout.fillWidth: true
-            title: "Updates"
+            title: Lithic.tr("Updates")
             detail: page.updateInfo
-                ? (page.updateInfo.available ? "Version " + (page.updateInfo.version || "") + " is ready" : "Hikari is up to date")
-                : "Check whether a newer Hikari is available"
+                ? (page.updateInfo.available ? Lithic.tr("Version %1 is ready").arg(page.updateInfo.version || "") : Lithic.tr("Hikari is up to date"))
+                : Lithic.tr("Check whether a newer Hikari is available")
             Action {
-                text: "Check updates"
+                text: Lithic.tr("Check updates")
                 kind: "line"
                 glyph: "refresh"
                 busy: page.checkingUpdate
@@ -140,7 +140,7 @@ PageView {
             }
             Action {
                 visible: !!page.updateInfo?.available
-                text: "Apply update"
+                text: Lithic.tr("Apply update")
                 primary: true
                 busy: page.applyingUpdate
                 onClicked: page.applyUpdate()
@@ -148,33 +148,33 @@ PageView {
         }
     }
 
-    SectionTitle { id: sourcesTitle; text: "Game sources"; index: 2; total: 7 }
+    SectionTitle { id: sourcesTitle; text: Lithic.tr("Game sources"); index: 2; total: 7 }
     SourcesPanel { id: sourcesPanel }
 
-    SectionTitle { id: appearanceTitle; text: "Appearance"; index: 3; total: 7 }
+    SectionTitle { id: appearanceTitle; text: Lithic.tr("Appearance"); index: 3; total: 7 }
     Panel {
         Facts {
             Layout.fillWidth: true
             facts: [
-                {label: "Style", value: page.cap(Lithic.design), literal: true},
-                {label: "Colours", value: page.cap(Lithic.source), literal: true},
-                {label: "Mode", value: Lithic.dark ? "Dark" : "Light", literal: true},
-                {label: "Contrast", value: page.cap(Lithic.contrast), literal: true},
-                {label: "Tint", value: page.cap(Lithic.tint), literal: true},
-                {label: "Japanese gloss", value: hikari.showGloss ? "Shown" : "Hidden"},
-                {label: "Motion", value: Lithic.reduceMotion ? "Reduced" : "Standard"}
+                {label: Lithic.tr("Style"), value: page.cap(Lithic.design), literal: true},
+                {label: Lithic.tr("Colours"), value: page.cap(Lithic.source), literal: true},
+                {label: Lithic.tr("Mode"), value: Lithic.dark ? Lithic.tr("Dark") : Lithic.tr("Light"), literal: true},
+                {label: Lithic.tr("Contrast"), value: page.cap(Lithic.contrast), literal: true},
+                {label: Lithic.tr("Tint"), value: page.cap(Lithic.tint), literal: true},
+                {label: Lithic.tr("Japanese gloss"), value: hikari.showGloss ? Lithic.tr("Shown") : Lithic.tr("Hidden")},
+                {label: Lithic.tr("Motion"), value: Lithic.reduceMotion ? Lithic.tr("Reduced") : Lithic.tr("Standard")}
             ]
         }
         BodyText {
             muted: true
-            text: "Style, colour source, mode, contrast and motion follow Ryoku desktop settings automatically."
+            text: Lithic.tr("Style, colour source, mode, contrast and motion follow Ryoku desktop settings automatically.")
         }
     }
 
-    SectionTitle { id: wineTitle; text: "Wine & Proton"; index: 4; total: 7 }
+    SectionTitle { id: wineTitle; text: Lithic.tr("Wine & Proton"); index: 4; total: 7 }
     WinePanel { id: winePanel }
 
-    SectionTitle { id: enginesTitle; text: "Engines"; index: 5; total: 7 }
+    SectionTitle { id: enginesTitle; text: Lithic.tr("Engines"); index: 5; total: 7 }
     Panel {
         spacingInside: 0
         Repeater {
@@ -199,15 +199,15 @@ PageView {
                 Claim {
                     anchors.verticalCenter: parent.verticalCenter
                     tone: engineRow.ready ? "alive" : "failed"
-                    text: engineRow.ready ? "Ready" : "Missing"
+                    text: engineRow.ready ? Lithic.tr("Ready") : Lithic.tr("Missing")
                 }
             }
         }
     }
 
-    SectionTitle { id: artworkTitle; text: "Artwork"; index: 6; total: 7 }
+    SectionTitle { id: artworkTitle; text: Lithic.tr("Artwork"); index: 6; total: 7 }
     SecretPanel { id: secretPanel }
 
-    SectionTitle { id: diagTitle; text: "Diagnostics"; index: 7; total: 7 }
+    SectionTitle { id: diagTitle; text: Lithic.tr("Diagnostics"); index: 7; total: 7 }
     DiagnosticsPanel { id: diagPanel }
 }

@@ -28,11 +28,11 @@ Dialog {
 
     parent: Overlay.overlay
     dialogWidth: 720
-    title: modName || "Mod files"
+    title: modName || Lithic.tr("Mod files")
     actions: dialog.hidden.length > 0
-        ? [{text: dialog.archived ? "Hide archived" : "Show archived", kind: "quiet", closeOnTrigger: false},
-           {text: "Close", kind: "line"}]
-        : [{text: "Close", kind: "line"}]
+        ? [{text: dialog.archived ? Lithic.tr("Hide archived") : Lithic.tr("Show archived"), kind: "quiet", closeOnTrigger: false},
+           {text: Lithic.tr("Close"), kind: "line"}]
+        : [{text: Lithic.tr("Close"), kind: "line"}]
     onActionTriggered: index => {
         if (index === 0 && dialog.hidden.length > 0) dialog.archived = !dialog.archived
     }
@@ -61,9 +61,9 @@ Dialog {
         width: parent.width
         spacing: LithicTokens.space.s3
 
-        BodyText { text: "Pick a file to download and install into this profile."; muted: true }
+        BodyText { text: Lithic.tr("Pick a file to download and install into this profile."); muted: true }
         BodyText { visible: !!dialog.summary; text: dialog.summary; muted: true }
-        Waiting { active: dialog.loading; text: "Fetching file list from Nexus..."; Layout.fillWidth: true }
+        Waiting { active: dialog.loading; text: Lithic.tr("Fetching file list from Nexus..."); Layout.fillWidth: true }
         Label {
             visible: !!dialog.error
             text: dialog.error
@@ -73,7 +73,7 @@ Dialog {
         }
         BodyText {
             visible: !dialog.loading && !dialog.error && dialog.files.length === 0
-            text: "Nexus lists no files for this mod."
+            text: Lithic.tr("Nexus lists no files for this mod.")
             muted: true
         }
         Flickable {
@@ -98,7 +98,7 @@ Dialog {
                         detail: [modelData.category, modelData.version, modelData.size, modelData.uploaded]
                             .filter(Boolean).join(" · ")
                         Action {
-                            text: "Install"
+                            text: Lithic.tr("Install")
                             kind: modelData.primary ? "gold" : "line"
                             enabled: !dialog.busy
                             onClicked: dialog.installRequested(modelData)
@@ -111,7 +111,7 @@ Dialog {
             visible: dialog.hidden.length > 0 && !dialog.archived
             typeRole: "caption"
             inkRole: "fg3"
-            text: dialog.hidden.length + " archived builds hidden"
+            text: dialog.hidden.length === 1 ? Lithic.tr("1 archived build hidden") : Lithic.tr("%1 archived builds hidden").arg(dialog.hidden.length)
         }
     }
 }

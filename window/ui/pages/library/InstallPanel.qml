@@ -44,7 +44,7 @@ ColumnLayout {
             store: g.store, id: g.id, path: path.trim(), platform: g.platform || "Windows", dlcs: picked
         }, () => {
             busy = false
-            hikari.notify("Install started: " + g.title + ".")
+            hikari.notify(Lithic.tr("Install started: %1.").arg(g.title))
             panel.started("Installing")
         }, message => {
             busy = false
@@ -57,8 +57,8 @@ ColumnLayout {
         onAccepted: panel.path = Hikari.localPath(choose.selectedFolder)
     }
 
-    Label { text: "Install location"; typeRole: "section" }
-    BodyText { text: "Engine size estimates load before files are written to disk."; muted: true }
+    Label { text: Lithic.tr("Install location"); typeRole: "section" }
+    BodyText { text: Lithic.tr("Engine size estimates load before files are written to disk."); muted: true }
     Slab {
         Layout.fillWidth: true
         ColumnLayout {
@@ -67,7 +67,7 @@ ColumnLayout {
 
             PathField {
                 Layout.fillWidth: true
-                label: "Destination folder"
+                label: Lithic.tr("Destination folder")
                 kind: "folder"
                 placeholder: "~/Games/Hikari"
                 path: panel.path
@@ -78,14 +78,14 @@ ColumnLayout {
                 Layout.fillWidth: true
                 visible: panel.formatBytes((panel.info || {}).download_size) !== "" || panel.formatBytes((panel.info || {}).disk_size) !== ""
                 spacing: LithicTokens.space.s2
-                Claim { tone: "idle"; visible: panel.formatBytes((panel.info || {}).download_size) !== ""; text: "Download: " + panel.formatBytes((panel.info || {}).download_size) }
-                Claim { tone: "idle"; visible: panel.formatBytes((panel.info || {}).disk_size) !== ""; text: "On disk: " + panel.formatBytes((panel.info || {}).disk_size) }
+                Claim { tone: "idle"; visible: panel.formatBytes((panel.info || {}).download_size) !== ""; text: Lithic.tr("Download: %1").arg(panel.formatBytes((panel.info || {}).download_size)) }
+                Claim { tone: "idle"; visible: panel.formatBytes((panel.info || {}).disk_size) !== ""; text: Lithic.tr("On disk: %1").arg(panel.formatBytes((panel.info || {}).disk_size)) }
             }
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: ((panel.info || {}).dlcs || []).length > 0
                 spacing: LithicTokens.space.s2
-                Label { text: "Optional add-ons"; typeRole: "caption"; inkRole: "fg2" }
+                Label { text: Lithic.tr("Optional add-ons"); typeRole: "caption"; inkRole: "fg2" }
                 Flow {
                     Layout.fillWidth: true
                     spacing: LithicTokens.space.s2
@@ -125,7 +125,7 @@ ColumnLayout {
                 Plaque {
                     kind: "gold"
                     glyph: "download"
-                    text: "Start install"
+                    text: Lithic.tr("Start install")
                     objectName: "startInstall"
                     busy: panel.busy
                     enabled: panel.path.trim() !== ""

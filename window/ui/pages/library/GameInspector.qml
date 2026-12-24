@@ -38,7 +38,7 @@ Slab {
             Item { Layout.fillWidth: true }
             Claim {
                 tone: (inspector.game || {}).installed ? "alive" : "idle"
-                text: (inspector.game || {}).installed ? "Installed" : "Not installed"
+                text: (inspector.game || {}).installed ? Lithic.tr("Installed") : Lithic.tr("Not installed")
             }
         }
         RowLayout {
@@ -63,7 +63,7 @@ Slab {
                     spacing: 6
                     StoreMark { store: (inspector.game || {}).store || ""; size: 14; ink: Lithic.fg2 }
                     Label {
-                        text: (inspector.game || {}).store || ""
+                        text: Hikari.storeName((inspector.game || {}).store)
                         typeRole: "monoSm"
                         inkRole: "fg2"
                         stamp: true
@@ -82,12 +82,12 @@ Slab {
         Facts {
             Layout.fillWidth: true
             facts: [
-                { label: "Platform", value: (inspector.game || {}).platform },
-                { label: "Runner", value: (inspector.game || {}).runner },
-                { label: "Version", value: (inspector.game || {}).version, literal: true },
-                { label: "Size on disk", value: (inspector.game || {}).install_size, literal: true },
-                { label: "Last played", value: inspector.day((inspector.game || {}).last_played) },
-                { label: "Folder", value: (inspector.game || {}).install_path, literal: true }
+                { label: Lithic.tr("Platform"), value: (inspector.game || {}).platform },
+                { label: Lithic.tr("Runner"), value: (inspector.game || {}).runner },
+                { label: Lithic.tr("Version"), value: (inspector.game || {}).version, literal: true },
+                { label: Lithic.tr("Size on disk"), value: (inspector.game || {}).install_size, literal: true },
+                { label: Lithic.tr("Last played"), value: inspector.day((inspector.game || {}).last_played) },
+                { label: Lithic.tr("Folder"), value: (inspector.game || {}).install_path, literal: true }
             ]
         }
         RowLayout {
@@ -97,17 +97,17 @@ Slab {
                 visible: !!(inspector.game || {}).installed
                 kind: "gold"
                 glyph: inspector.running ? "stop" : "play_arrow"
-                text: inspector.running ? "Stop" : "Play"
+                text: inspector.running ? Lithic.tr("Stop") : Lithic.tr("Play")
                 onClicked: {
                     const g = inspector.game
                     const method = inspector.running ? "game.stop" : "game.launch"
                     Hikari.call(method, { store: g.store, id: g.id }, null, message =>
-                        hikari.notify("Could not " + (inspector.running ? "stop" : "launch") + " " + g.title + ". " + message))
+                        hikari.notify((inspector.running ? Lithic.tr("Could not stop %1. %2") : Lithic.tr("Could not launch %1. %2")).arg(g.title).arg(message)))
                 }
             }
             Plaque {
                 kind: (inspector.game || {}).installed ? "line" : "gold"
-                text: "Open game page"
+                text: Lithic.tr("Open game page")
                 onClicked: hikari.navigate("game/" + (inspector.game || {}).store + "/" + encodeURIComponent((inspector.game || {}).id))
             }
         }

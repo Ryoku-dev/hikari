@@ -114,13 +114,13 @@ PageView {
                 page.note = ""
                 page.failed = false
                 if (page.covers.length === 0) {
-                    page.covers = [ { url: page.cover, thumb: path || url, label: "Suggested cover" } ]
+                    page.covers = [ { url: page.cover, thumb: path || url, label: Lithic.tr("Suggested cover") } ]
                 }
             } else {
                 page.cover = ""
                 page.coverPath = ""
                 page.coverAuto = false
-                page.note = "No matching covers found."
+                page.note = Lithic.tr("No matching covers found.")
                 page.failed = false
             }
         }, message => {
@@ -171,7 +171,7 @@ PageView {
         autoCoverTimer.stop()
         const queryTitle = title.trim()
         if (queryTitle.length < 2) {
-            note = "Enter a title first to search covers."
+            note = Lithic.tr("Enter a title first to search covers.")
             failed = true
             return
         }
@@ -181,7 +181,7 @@ PageView {
             if (req !== searchReq || title.trim() !== queryTitle) return
             const choices = coverChoices(result.candidates)
             covers = choices
-            note = choices.length ? "" : "No matching covers found."
+            note = choices.length ? "" : Lithic.tr("No matching covers found.")
             failed = false
             searching = false
             if (!page.coverManual && choices.length > 0 && (page.cover === "" || page.coverAuto)) {
@@ -205,12 +205,12 @@ PageView {
         Hikari.call("library.list", {}, () => {
             adding = false
             addedNeedsRefresh = false
-            Hikari.notice("Added " + cleanTitle + " to the library.")
+            Hikari.notice(Lithic.tr("Added %1 to the library.").arg(cleanTitle))
             hikari.navigate(page.backRoute)
         }, message => {
             adding = false
             addedNeedsRefresh = true
-            note = "Game was added, but the catalogue could not refresh. " + message
+            note = Lithic.tr("Game was added, but the catalogue could not refresh. %1").arg(message)
             failed = true
         })
     }
@@ -221,7 +221,7 @@ PageView {
         if (addedNeedsRefresh) { refreshAfterAdd(cleanTitle); return }
         const cleanExe = executable.trim()
         if (cleanTitle === "" || cleanExe === "") {
-            note = "A title and an absolute executable path are required."
+            note = Lithic.tr("A title and an absolute executable path are required.")
             failed = true
             return
         }
@@ -248,7 +248,7 @@ PageView {
     }
 
     PageHeader {
-        lead: "Add a local executable to the library. Pick a cover, or leave it to the store mark."
+        lead: Lithic.tr("Add a local executable to the library. Pick a cover, or leave it to the store mark.")
     }
 
     DraftColumns {
@@ -261,17 +261,17 @@ PageView {
                 TextField {
                     objectName: "addTitle"
                     Layout.fillWidth: true
-                    label: "Title"
-                    placeholderText: "Game name"
+                    label: Lithic.tr("Title")
+                    placeholderText: Lithic.tr("Game name")
                     text: page.title
                     onTextChanged: page.onTitleEdited(text)
                 }
                 PathField {
                     objectName: "addExe"
                     Layout.fillWidth: true
-                    label: "Executable"
+                    label: Lithic.tr("Executable")
                     kind: "file"
-                    placeholder: "/absolute/path/to/game"
+                    placeholder: Lithic.tr("/absolute/path/to/game")
                     path: page.executable
                     onEdited: path => page.executable = path
                     onChooseRequested: pick.open()
@@ -279,10 +279,10 @@ PageView {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 6
-                    Label { text: "Runtime"; typeRole: "detail"; inkRole: "fg2" }
+                    Label { text: Lithic.tr("Runtime"); typeRole: "detail"; inkRole: "fg2" }
                     Segmented {
-                        accessibleName: "Runtime"
-                        model: [ { label: "Linux (native)" }, { label: "Windows (Wine/Proton)" } ]
+                        accessibleName: Lithic.tr("Runtime")
+                        model: [ { label: Lithic.tr("Linux (native)") }, { label: Lithic.tr("Windows (Wine/Proton)") } ]
                         currentIndex: page.platform === "linux" ? 0 : 1
                         onActivated: index => page.platform = index === 0 ? "linux" : "windows"
                     }
@@ -297,8 +297,8 @@ PageView {
                             id: coverField
                             objectName: "addCover"
                             Layout.fillWidth: true
-                            label: "Cover artwork URL"
-                            placeholderText: "Type a title to find a cover, or paste a URL"
+                            label: Lithic.tr("Cover artwork URL")
+                            placeholderText: Lithic.tr("Type a title to find a cover, or paste a URL")
                             onTextChanged: page.onCoverEdited(text)
                         }
                         // typing breaks a plain text binding; a Binding re-applies
@@ -309,7 +309,7 @@ PageView {
                             Layout.alignment: Qt.AlignBottom
                             kind: "line"
                             glyph: "search"
-                            text: "Search"
+                            text: Lithic.tr("Search")
                             busy: page.searching
                             onClicked: page.findCovers()
                         }
@@ -330,7 +330,7 @@ PageView {
                                 hoverEnabled: true
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.role: Accessible.Button
-                                Accessible.name: modelData.label ? "Select cover: " + modelData.label : "Select cover " + (index + 1)
+                                Accessible.name: modelData.label ? Lithic.tr("Select cover: %1").arg(modelData.label) : Lithic.tr("Select cover %1").arg(index + 1)
                                 onClicked: page.pickCover(modelData.url)
                                 background: CutRect {
                                     part: "tile"
@@ -361,7 +361,7 @@ PageView {
             ColumnLayout {
                 width: parent ? parent.width : 0
                 spacing: LithicTokens.space.s2
-                Label { text: "Card preview"; typeRole: "monoSm"; ink: Lithic.goldInk; stamp: true }
+                Label { text: Lithic.tr("Card preview"); typeRole: "monoSm"; ink: Lithic.goldInk; stamp: true }
                 CutRect {
                     Layout.preferredWidth: 180
                     Layout.preferredHeight: 240
@@ -377,7 +377,7 @@ PageView {
                             anchors.centerIn: parent
                             width: parent.width - 24
                             visible: previewImage.status !== Image.Ready
-                            text: page.title.trim() || "Untitled"
+                            text: page.title.trim() || Lithic.tr("Untitled")
                             typeRole: "title"
                             inkRole: "fg3"
                             horizontalAlignment: Text.AlignHCenter
@@ -395,8 +395,8 @@ PageView {
                         }
                     }
                 }
-                Label { text: page.title.trim() || "Untitled game"; typeRole: "title"; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                Claim { tone: "alive"; text: page.platform === "linux" ? "Local · Linux" : "Local · Proton/Wine" }
+                Label { text: page.title.trim() || Lithic.tr("Untitled game"); typeRole: "title"; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                Claim { tone: "alive"; text: page.platform === "linux" ? Lithic.tr("Local · Linux") : Lithic.tr("Local · Proton/Wine") }
             }
         }
     }
@@ -414,11 +414,11 @@ PageView {
             typeRole: "caption"
             wrapMode: Text.Wrap
         }
-        Plaque { objectName: "addCancel"; kind: "quiet"; text: "Cancel"; onClicked: hikari.navigate(page.backRoute) }
+        Plaque { objectName: "addCancel"; kind: "quiet"; text: Lithic.tr("Cancel"); onClicked: hikari.navigate(page.backRoute) }
         Plaque {
             objectName: "addSubmit"
             kind: "gold"
-            text: page.addedNeedsRefresh ? "Retry refresh" : "Add to library"
+            text: page.addedNeedsRefresh ? Lithic.tr("Retry refresh") : Lithic.tr("Add to library")
             busy: page.adding
             onClicked: page.submit()
         }

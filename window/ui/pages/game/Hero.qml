@@ -78,7 +78,7 @@ Slab {
         RowLayout {
             spacing: LithicTokens.space.s2
             Glyph { name: Format.storeGlyph(hero.game?.store || ""); size: 15; ink: Lithic.fg2 }
-            Label { text: hero.game?.store || ""; typeRole: "monoSm"; inkRole: "fg2"; stamp: true }
+            Label { text: Hikari.storeName(hero.game?.store); typeRole: "monoSm"; inkRole: "fg2"; stamp: true }
             Label {
                 text: [hero.game?.developer, hero.game?.version, hero.game?.install_size]
                     .filter(Boolean).join(" · ")
@@ -102,10 +102,10 @@ Slab {
                 typeRole: "mono"
                 inkRole: "fg2"
                 text: [
-                    hero.progress?.state,
+                    Hikari.say(hero.progress?.state),
                     typeof hero.progress?.percent === "number" ? Math.round(hero.progress.percent) + "%" : "",
                     hero.progress?.bytes,
-                    hero.progress?.eta ? "ETA " + hero.progress.eta : ""
+                    hero.progress?.eta ? Lithic.tr("ETA %1").arg(hero.progress.eta) : ""
                 ].filter(Boolean).join(" · ")
             }
         }
@@ -119,13 +119,13 @@ Slab {
                 spacing: LithicTokens.space.s3
                 Label {
                     Layout.fillWidth: true
-                    text: hero.crashError || "Check Command & Logs for process output."
+                    text: Hikari.say(hero.crashError) || Lithic.tr("Check Command & Logs for process output.")
                     wrapMode: Text.Wrap
                 }
                 Plaque {
                     kind: "line"
                     small: true
-                    text: "View logs"
+                    text: Lithic.tr("View logs")
                     onClicked: hero.viewLogs()
                 }
             }
@@ -138,7 +138,7 @@ Slab {
             Plaque {
                 kind: "gold"
                 glyph: hero.running ? "stop" : (hero.progress && hero.progress.state !== "failed" ? "close" : (hero.game?.installed ? "play_arrow" : "download"))
-                text: hero.running ? "Stop" : (hero.progress && hero.progress.state !== "failed" ? "Cancel install" : (hero.game?.installed ? "Play" : (hero.game?.store === "sources" ? "Download" : "Prepare install")))
+                text: hero.running ? Lithic.tr("Stop") : (hero.progress && hero.progress.state !== "failed" ? Lithic.tr("Cancel install") : (hero.game?.installed ? Lithic.tr("Play") : (hero.game?.store === "sources" ? Lithic.tr("Download") : Lithic.tr("Prepare install"))))
                 busy: hero.running ? !!hero.busy.stop : !!hero.busy.play
                 objectName: "heroPrimary"
                 onClicked: {
@@ -152,7 +152,7 @@ Slab {
                 visible: !!hero.game?.update_available
                 kind: "tonal"
                 glyph: "update"
-                text: "Update"
+                text: Lithic.tr("Update")
                 busy: !!hero.busy.update
                 objectName: "heroUpdate"
                 onClicked: hero.update()
@@ -161,7 +161,7 @@ Slab {
                 visible: !!hero.game?.installed && hero.game?.store !== "local"
                 kind: "line"
                 glyph: "build"
-                text: "Verify & repair"
+                text: Lithic.tr("Verify & repair")
                 busy: !!hero.busy.repair
                 objectName: "heroRepair"
                 onClicked: hero.repair()
@@ -170,7 +170,7 @@ Slab {
                 visible: !!hero.game?.installed && hero.game?.store !== "local"
                 kind: "dangerLine"
                 glyph: "delete"
-                text: "Uninstall"
+                text: Lithic.tr("Uninstall")
                 objectName: "heroUninstall"
                 onClicked: hero.uninstall()
             }
@@ -178,7 +178,7 @@ Slab {
                 visible: hero.game?.store === "local"
                 kind: "dangerLine"
                 glyph: "delete"
-                text: "Remove"
+                text: Lithic.tr("Remove")
                 objectName: "heroRemoveLocal"
                 onClicked: hero.removeLocal()
             }
@@ -186,7 +186,7 @@ Slab {
                 kind: hero.game?.favorite ? "tonal" : "quiet"
                 small: true
                 glyph: "star"
-                text: hero.game?.favorite ? "Favorited" : "Favorite"
+                text: hero.game?.favorite ? Lithic.tr("Favorited") : Lithic.tr("Favorite")
                 objectName: "heroFavorite"
                 onClicked: hero.toggleFavorite()
             }

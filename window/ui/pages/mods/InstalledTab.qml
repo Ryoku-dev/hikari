@@ -54,8 +54,8 @@ ColumnLayout {
         checking = "repair"
         Hikari.call("mods.repair", target, result => {
             checking = ""
-            if (!result.job) tab.note(result.detail || "Nothing to repair", null)
-            else { tab.note("Repairing mods", null); health = null }
+            if (!result.job) tab.note(Hikari.say(result.detail) || Lithic.tr("Nothing to repair"), null)
+            else { tab.note(Lithic.tr("Repairing mods"), null); health = null }
         }, error => { checking = ""; tab.failed(error) })
     }
 
@@ -84,8 +84,8 @@ ColumnLayout {
         const gen = Hikari.generation
         Hikari.call("mods.toggle", params, result => {
             tab.reloadRequested()
-            tab.note(name + ": " + (result.enabled ? "Enabled" : "Disabled")
-                + ". Deploy to apply to the game folder.",
+            tab.note((result.enabled ? Lithic.tr("%1: Enabled. Deploy to apply to the game folder.")
+                : Lithic.tr("%1: Disabled. Deploy to apply to the game folder.")).arg(name),
                 () => Hikari.call("mods.toggle", params,
                     () => { if (Hikari.generation === gen) tab.reloadRequested() },
                     message => hikari.notify(message)))
@@ -98,9 +98,9 @@ ColumnLayout {
     }
 
     function removeMod(name) {
-        hikari.confirm("Uninstall mod?", "Remove " + name + " from this profile?", () => {
+        hikari.confirm(Lithic.tr("Uninstall mod?"), Lithic.tr("Remove %1 from this profile?").arg(name), () => {
             Hikari.call("mods.remove", Object.assign({}, target, {name: name}), () => {
-                tab.note("Uninstalled " + name, null)
+                tab.note(Lithic.tr("Uninstalled %1").arg(name), null)
                 tab.reloadRequested()
             }, error => tab.failed(error))
         })
@@ -122,38 +122,38 @@ ColumnLayout {
             visible: !game || game.profiles.length <= 1
             typeRole: "mono"
             inkRole: "fg2"
-            text: tab.currentProfile || "Default profile"
+            text: tab.currentProfile || Lithic.tr("Default profile")
         }
         Action {
-            text: "Check updates"
+            text: Lithic.tr("Check updates")
             kind: "quiet"
             glyph: "update"
             busy: tab.loadingUpdates
             onClicked: tab.checkUpdates()
         }
         Action {
-            text: "Check health"
+            text: Lithic.tr("Check health")
             kind: "quiet"
             glyph: "build"
             busy: tab.checking === "health"
             onClicked: tab.checkHealth()
         }
         Action {
-            text: "Repair"
+            text: Lithic.tr("Repair")
             kind: "quiet"
             glyph: "auto_fix_high"
             busy: tab.checking === "repair"
             onClicked: tab.repair()
         }
         Action {
-            text: "Requirements"
+            text: Lithic.tr("Requirements")
             kind: "quiet"
             glyph: "link"
             busy: tab.checking === "missing"
             onClicked: tab.checkMissing()
         }
         Action {
-            text: "Refresh"
+            text: Lithic.tr("Refresh")
             kind: "quiet"
             glyph: "refresh"
             onClicked: tab.reloadRequested()
@@ -167,8 +167,8 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Loaders healthy"; typeRole: "title" }
-            BodyText { text: "Every loader file is present in the game folder and reports logs."; muted: true }
+            Label { text: Lithic.tr("Loaders healthy"); typeRole: "title" }
+            BodyText { text: Lithic.tr("Every loader file is present in the game folder and reports logs."); muted: true }
         }
     }
 
@@ -179,7 +179,7 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Health issues found"; typeRole: "title" }
+            Label { text: Lithic.tr("Health issues found"); typeRole: "title" }
             Repeater {
                 model: tab.problems
                 delegate: Tablet {
@@ -187,7 +187,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     compact: true
                     tone: modelData.severity === "error" ? "failed" : "attention"
-                    title: modelData.detail
+                    title: Hikari.say(modelData.detail)
                     facts: modelData.mod ?? ""
                     claim: ""
                 }
@@ -202,8 +202,8 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Requirements satisfied"; typeRole: "title" }
-            BodyText { text: "Every listed dependency is already installed."; muted: true }
+            Label { text: Lithic.tr("Requirements satisfied"); typeRole: "title" }
+            BodyText { text: Lithic.tr("Every listed dependency is already installed."); muted: true }
         }
     }
 
@@ -214,7 +214,7 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Missing dependencies"; typeRole: "title" }
+            Label { text: Lithic.tr("Missing dependencies"); typeRole: "title" }
             Repeater {
                 model: tab.missing ?? []
                 delegate: Tablet {
@@ -223,8 +223,8 @@ ColumnLayout {
                     compact: true
                     tone: "attention"
                     title: modelData.mod
-                    facts: "Needs: " + (modelData.needs ?? [])
-                        .map(need => need.external ? need.name + " (external)" : need.name).join(", ")
+                    facts: Lithic.tr("Needs: %1").arg((modelData.needs ?? [])
+                        .map(need => need.external ? Lithic.tr("%1 (external)").arg(need.name) : need.name).join(", "))
                     claim: ""
                 }
             }
@@ -233,7 +233,7 @@ ColumnLayout {
 
     Waiting {
         active: !tab.installed
-        text: "Reading profile"
+        text: Lithic.tr("Reading profile")
         Layout.fillWidth: true
     }
 
@@ -241,8 +241,8 @@ ColumnLayout {
         visible: !!tab.installed && tab.mods.length === 0
         Layout.fillWidth: true
         glyph: "extension"
-        title: "No mods in this profile"
-        body: "Browse Nexus or install an archive to populate this profile."
+        title: Lithic.tr("No mods in this profile")
+        body: Lithic.tr("Browse Nexus or install an archive to populate this profile.")
     }
 
     Repeater {
@@ -252,13 +252,13 @@ ColumnLayout {
             required property int index
             Layout.fillWidth: true
             title: modelData.name
-            detail: "#" + (index + 1) + " · " + (modelData.enabled ? "Enabled" : "Disabled")
+            detail: "#" + (index + 1) + " · " + (modelData.enabled ? Lithic.tr("Enabled") : Lithic.tr("Disabled"))
             RowLayout {
                 spacing: LithicTokens.space.s3
                 Toggle {
                     id: knob
                     enabled: !tab.busy
-                    Accessible.name: "Toggle " + modelData.name
+                    Accessible.name: Lithic.tr("Toggle %1").arg(modelData.name)
                     Layout.alignment: Qt.AlignVCenter
                     // Controlled like the web switch: a click never flips the
                     // row itself, the refetched enabled state does, so a
@@ -274,7 +274,7 @@ ColumnLayout {
                     value: modelData.enabled
                 }
                 Action {
-                    text: "Uninstall"
+                    text: Lithic.tr("Uninstall")
                     danger: true
                     enabled: !tab.busy
                     Layout.alignment: Qt.AlignVCenter

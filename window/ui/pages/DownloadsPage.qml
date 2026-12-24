@@ -91,8 +91,8 @@ PageView {
     }
 
     PageHeader {
-        lead: "Live installs and open sessions."
-        stateLine: installs.count + " transfers · " + playing.count + " running"
+        lead: Lithic.tr("Live installs and open sessions.")
+        stateLine: (installs.count === 1 ? Lithic.tr("1 transfer") : Lithic.tr("%1 transfers").arg(installs.count)) + " · " + Lithic.tr("%1 running").arg(playing.count)
     }
 
     Slab {
@@ -103,7 +103,7 @@ PageView {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Action failed"; typeRole: "row" }
+            Label { text: Lithic.tr("Action failed"); typeRole: "row" }
             BodyText { text: page.error }
         }
     }
@@ -112,15 +112,15 @@ PageView {
         visible: !page.active
         Layout.fillWidth: true
         glyph: "download"
-        title: "Nothing running or downloading"
-        body: "Started installs and open game sessions appear here with speed and exit controls."
-        actions: [{text: "Open Library", kind: "line"}]
+        title: Lithic.tr("Nothing running or downloading")
+        body: Lithic.tr("Started installs and open game sessions appear here with speed and exit controls.")
+        actions: [{text: Lithic.tr("Open Library"), kind: "line"}]
         onActionTriggered: hikari.navigate("library")
     }
 
     SectionTitle {
         visible: playing.count > 0
-        text: "Playing now"
+        text: Lithic.tr("Playing now")
         index: 1
         total: 2
     }
@@ -144,11 +144,11 @@ PageView {
                 first: index === 0
                 activatable: true
                 title: runRow.gameTitle
-                detail: [store.toUpperCase(), runState === "launching" ? "Starting" : "Running",
-                         pid ? "PID " + pid : ""].filter(Boolean).join(" · ")
+                detail: [Hikari.storeName(store).toUpperCase(), runState === "launching" ? Lithic.tr("Starting") : Lithic.tr("Running"),
+                         pid ? Lithic.tr("PID %1").arg(pid) : ""].filter(Boolean).join(" · ")
                 onActivated: hikari.navigate("game/" + store + "/" + encodeURIComponent(gameId))
                 Action {
-                    text: "Stop"
+                    text: Lithic.tr("Stop")
                     kind: "line"
                     glyph: "stop"
                     onClicked: Hikari.call("game.stop", {store: runRow.store, id: runRow.gameId},
@@ -160,7 +160,7 @@ PageView {
 
     SectionTitle {
         visible: installs.count > 0
-        text: "Installs and updates"
+        text: Lithic.tr("Installs and updates")
         index: 2
         total: 2
     }
@@ -178,9 +178,9 @@ PageView {
             required property string eta
             required property real speed
             readonly property bool finished: ["error", "canceled", "failed", "cancelled"].indexOf(jobState) >= 0
-            readonly property string meta: [store.toUpperCase(), jobState,
+            readonly property string meta: [Hikari.storeName(store).toUpperCase(), Hikari.say(jobState),
                 percent >= 0 ? percent.toFixed(1) + "%" : "", bytes,
-                eta ? "ETA " + eta : "",
+                eta ? Lithic.tr("ETA %1").arg(eta) : "",
                 speed >= 0 ? speed.toFixed(1) + " MiB/s" : ""].filter(Boolean).join(" · ")
             objectName: "install-" + key
             Layout.fillWidth: true
@@ -215,13 +215,13 @@ PageView {
                     Item { Layout.fillWidth: true }
                     Action {
                         visible: dl.finished
-                        text: "Dismiss"
+                        text: Lithic.tr("Dismiss")
                         kind: "quiet"
                         onClicked: LibraryData.clearInstall(dl.key)
                     }
                     Action {
                         visible: !dl.finished
-                        text: "Cancel"
+                        text: Lithic.tr("Cancel")
                         danger: true
                         onClicked: Hikari.call("game.install.cancel", {store: dl.store, id: dl.gameId},
                             () => {}, err => page.error = err)

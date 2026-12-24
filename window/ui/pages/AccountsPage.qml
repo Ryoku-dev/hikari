@@ -16,7 +16,7 @@ PageView {
     // Names for the sources we know; an unknown source still shows, named
     // from its id, so new import sources need no change here.
     readonly property var sourceNames: ({epic: "Epic Games", gog: "GOG", amazon: "Amazon Games",
-                                         heroic: "Heroic", steam: "Steam", local: "Local games"})
+                                         heroic: "Heroic", steam: "Steam", local: Lithic.tr("Local games")})
     readonly property var sources: Hikari.status?.stores || []
     readonly property var sourceById: {
         const m = {}
@@ -49,8 +49,8 @@ PageView {
         return sourceNames[store] || store.charAt(0).toUpperCase() + store.slice(1)
     }
     function importNote(store) {
-        return store === "local" ? "Games you added to Hikari yourself"
-            : "Imports your " + sourceName(store) + " games"
+        return store === "local" ? Lithic.tr("Games you added to Hikari yourself")
+            : Lithic.tr("Imports your %1 games").arg(sourceName(store))
     }
     function refresh() { Hikari.refreshStatus(); loadNexus() }
     function loadNexus() {
@@ -76,11 +76,11 @@ PageView {
     }
 
     PageHeader {
-        lead: "Store sessions, import sources and modding keys."
-        facts: [{label: "Connected", value: page.linkedCount + " / " + page.accountIds.length}]
+        lead: Lithic.tr("Store sessions, import sources and modding keys.")
+        facts: [{label: Lithic.tr("Connected"), value: page.linkedCount + " / " + page.accountIds.length}]
     }
 
-    SectionTitle { text: "Store accounts"; index: 1; total: 3 }
+    SectionTitle { text: Lithic.tr("Store accounts"); index: 1; total: 3 }
     Repeater {
         id: storeRows
         model: page.accountIds
@@ -109,7 +109,7 @@ PageView {
                 Hikari.call("auth.login.auto", {store}, () => {
                     busy = false
                     Hikari.refreshStatus()
-                    hikari.notify("Signed in to " + page.sourceName(store))
+                    hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
                 }, () => {
                     // Automatic Chromium login unavailable; fall back to the code flow.
                     busy = false
@@ -123,7 +123,7 @@ PageView {
                     if (started.state !== "pending") return
                     flow = {url: started.url, hint: started.hint}
                     if (openBrowser && started.url) page.openBrowser(started.url)
-                    hikari.notify("Finish in your browser, then paste the code")
+                    hikari.notify(Lithic.tr("Finish in your browser, then paste the code"))
                 }, error => {
                     busy = false
                     hikari.notify(page.sourceName(store) + ": " + error)
@@ -132,7 +132,7 @@ PageView {
             function finish() {
                 const code = codeField.text.trim()
                 if (!code) {
-                    hikari.notify("Paste the authorization code first")
+                    hikari.notify(Lithic.tr("Paste the authorization code first"))
                     return
                 }
                 busy = true
@@ -141,7 +141,7 @@ PageView {
                     flow = null
                     codeField.text = ""
                     Hikari.refreshStatus()
-                    hikari.notify("Signed in to " + page.sourceName(store))
+                    hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
                 }, error => {
                     busy = false
                     hikari.notify(page.sourceName(store) + ": " + error)
@@ -152,7 +152,7 @@ PageView {
                 Hikari.call("auth.logout", {store}, () => {
                     busy = false
                     Hikari.refreshStatus()
-                    hikari.notify("Signed out of " + page.sourceName(store))
+                    hikari.notify(Lithic.tr("Signed out of %1").arg(page.sourceName(store)))
                 }, error => {
                     busy = false
                     hikari.notify(page.sourceName(store) + ": " + error)
@@ -167,23 +167,23 @@ PageView {
                     first: true
                     title: page.sourceName(storeSlab.store)
                     detail: storeSlab.st.logged_in
-                        ? (storeSlab.st.user || "Session active")
-                        : storeSlab.busy && !storeSlab.flow ? "Waiting for login window" : "Not signed in"
+                        ? (storeSlab.st.user || Lithic.tr("Session active"))
+                        : storeSlab.busy && !storeSlab.flow ? Lithic.tr("Waiting for login window") : Lithic.tr("Not signed in")
                     Claim {
                         anchors.verticalCenter: parent.verticalCenter
                         tone: storeSlab.st.logged_in ? "alive" : "idle"
-                        text: storeSlab.st.logged_in ? "Connected" : "Signed out"
+                        text: storeSlab.st.logged_in ? Lithic.tr("Connected") : Lithic.tr("Signed out")
                     }
                     Action {
                         visible: storeSlab.st.logged_in
-                        text: "Log out"
+                        text: Lithic.tr("Log out")
                         kind: "line"
                         busy: storeSlab.busy
                         onClicked: storeSlab.signOut()
                     }
                     Action {
                         visible: !storeSlab.st.logged_in && !storeSlab.flow
-                        text: "Log in"
+                        text: Lithic.tr("Log in")
                         primary: true
                         busy: storeSlab.busy
                         onClicked: storeSlab.login()
@@ -192,7 +192,7 @@ PageView {
                 Waiting {
                     objectName: "waiting-" + storeSlab.store
                     active: storeSlab.busy && !storeSlab.flow
-                    text: "Waiting for login window"
+                    text: Lithic.tr("Waiting for login window")
                 }
                 ColumnLayout {
                     visible: !!storeSlab.flow
@@ -200,8 +200,8 @@ PageView {
                     spacing: LithicTokens.space.s3
                     BodyText {
                         muted: true
-                        text: ["Complete authentication in your browser, then paste the returned code.",
-                               storeSlab.flow?.hint].filter(Boolean).join(" · ")
+                        text: [Lithic.tr("Complete authentication in your browser, then paste the returned code."),
+                               Hikari.say(storeSlab.flow?.hint)].filter(Boolean).join(" · ")
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -210,25 +210,25 @@ PageView {
                             id: codeField
                             objectName: "code-" + storeSlab.store
                             Layout.fillWidth: true
-                            label: "Authorization code"
-                            placeholderText: "Paste code"
+                            label: Lithic.tr("Authorization code")
+                            placeholderText: Lithic.tr("Paste code")
                             mono: true
                         }
                         Action {
-                            text: "Complete"
+                            text: Lithic.tr("Complete")
                             primary: true
                             busy: storeSlab.busy
                             onClicked: storeSlab.finish()
                         }
                         Action {
                             visible: !!storeSlab.flow?.url
-                            text: "Open browser"
+                            text: Lithic.tr("Open browser")
                             kind: "line"
                             glyph: "open_in_new"
                             onClicked: page.openBrowser(storeSlab.flow.url)
                         }
                         Action {
-                            text: "Cancel"
+                            text: Lithic.tr("Cancel")
                             kind: "quiet"
                             onClicked: { storeSlab.flow = null; codeField.text = "" }
                         }
@@ -240,11 +240,11 @@ PageView {
     BodyText {
         visible: !page.accountIds.length
         muted: true
-        text: Hikari.daemonState === "live" ? "No store sign-ins are reporting."
-            : "Store sign-ins appear once the daemon answers."
+        text: Hikari.daemonState === "live" ? Lithic.tr("No store sign-ins are reporting.")
+            : Lithic.tr("Store sign-ins appear once the daemon answers.")
     }
 
-    SectionTitle { text: "Import sources"; index: 2; total: 3 }
+    SectionTitle { text: Lithic.tr("Import sources"); index: 2; total: 3 }
     Panel {
         spacingInside: 0
         Repeater {
@@ -267,11 +267,11 @@ PageView {
                     visible: importRow.src.found !== undefined
                     anchors.verticalCenter: parent.verticalCenter
                     tone: importRow.src.found ? "alive" : "idle"
-                    text: importRow.src.found ? "Found" : "Not found"
+                    text: importRow.src.found ? Lithic.tr("Found") : Lithic.tr("Not found")
                 }
                 Action {
                     visible: !!importRow.src.refresh
-                    text: "Refresh"
+                    text: Lithic.tr("Refresh")
                     kind: "quiet"
                     glyph: "refresh"
                     busy: importRow.busy
@@ -281,8 +281,10 @@ PageView {
                             importRow.busy = false
                             Hikari.refreshStatus()
                             const n = result.refreshed?.[importRow.store]
-                            hikari.notify(page.sourceName(importRow.store) + " refreshed"
-                                + (n !== undefined ? ", " + n + " games" : ""))
+                            const name = page.sourceName(importRow.store)
+                            hikari.notify(n === undefined ? Lithic.tr("%1 refreshed").arg(name)
+                                : n === 1 ? Lithic.tr("%1 refreshed, 1 game").arg(name)
+                                : Lithic.tr("%1 refreshed, %2 games").arg(name).arg(n))
                         }, error => {
                             importRow.busy = false
                             hikari.notify(page.sourceName(importRow.store) + ": " + error)
@@ -294,7 +296,7 @@ PageView {
         BodyText {
             visible: !page.importIds.length
             muted: true
-            text: "Import sources appear once the daemon answers."
+            text: Lithic.tr("Import sources appear once the daemon answers.")
         }
     }
 
@@ -306,29 +308,29 @@ PageView {
         SettingRow {
             Layout.fillWidth: true
             first: true
-            title: "Nexus session"
+            title: Lithic.tr("Nexus session")
             detail: page.nexus?.stored
-                ? [page.nexus.user ? "Signed in as " + page.nexus.user : "Stored locally",
-                   page.nexus.premium ? "Premium" : "Free tier"].join(" · ")
-                : "Manage Nexus sign-in or personal API keys from the Mods workspace."
+                ? [page.nexus.user ? Lithic.tr("Signed in as %1").arg(page.nexus.user) : Lithic.tr("Stored locally"),
+                   page.nexus.premium ? Lithic.tr("Premium") : Lithic.tr("Free tier")].join(" · ")
+                : Lithic.tr("Manage Nexus sign-in or personal API keys from the Mods workspace.")
             Claim {
                 anchors.verticalCenter: parent.verticalCenter
                 tone: page.nexus?.stored ? "alive" : "idle"
-                text: page.nexus?.stored ? "Connected" : "Not linked"
+                text: page.nexus?.stored ? Lithic.tr("Connected") : Lithic.tr("Not linked")
             }
             Action {
                 visible: !!page.nexus?.stored
-                text: "Sign out"
+                text: Lithic.tr("Sign out")
                 kind: "line"
                 onClicked: {
                     Hikari.call("mods.logout", {}, () => {
                         page.nexus = {stored: false, premium: false}
-                        hikari.notify("Signed out of Nexus")
-                    }, error => hikari.notify("Sign out failed: " + error))
+                        hikari.notify(Lithic.tr("Signed out of Nexus"))
+                    }, error => hikari.notify(Lithic.tr("Sign out failed: %1").arg(error)))
                 }
             }
             Action {
-                text: "Open Mods"
+                text: Lithic.tr("Open Mods")
                 onClicked: hikari.navigate("mods")
             }
         }
@@ -336,6 +338,6 @@ PageView {
 
     BodyText {
         muted: true
-        text: "Automatic login uses a private Chromium window and captures only the authorization code from the final redirect URL. Without Chromium, Hikari opens your default browser."
+        text: Lithic.tr("Automatic login uses a private Chromium window and captures only the authorization code from the final redirect URL. Without Chromium, Hikari opens your default browser.")
     }
 }

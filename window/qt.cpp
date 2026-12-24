@@ -11,10 +11,12 @@
 #include <QSurfaceFormat>
 #include <QStandardPaths>
 #include <QTimer>
+#include <cstdlib>
 #include <mutex>
 
 extern "C" void goStartup();
 extern "C" void goCall(int, char *, char *, int);
+extern "C" char *goSay(char *);
 
 class Bridge : public QObject {
     Q_OBJECT
@@ -32,6 +34,12 @@ public:
     // (a browser login); 0 keeps the client default.
     Q_INVOKABLE void call(int id, const QString &method, const QString &params, int timeoutMs) {
         goCall(id, method.toUtf8().data(), params.toUtf8().data(), timeoutMs);
+    }
+    Q_INVOKABLE QString say(const QString &text) {
+        char *said = goSay(text.toUtf8().data());
+        const auto result = QString::fromUtf8(said);
+        free(said);
+        return result;
     }
     Q_INVOKABLE void copy(const QString &text) {
         QGuiApplication::clipboard()->setText(text);
@@ -70,7 +78,7 @@ extern "C" void postEvent(char *name, char *json) {
     }
 }
 
-extern "C" int runQt(char *initialPage, char *initialLink) {
+extern "C" int runQt(char *initialPage, char *initialLink, char *translations) {
     int argc = 1;
     char name[] = "hikari-ui";
     char *argv[] = {name, nullptr};
@@ -124,6 +132,7 @@ extern "C" int runQt(char *initialPage, char *initialLink) {
     engine.rootContext()->setContextProperty("nativeBridge", &bridge);
     engine.rootContext()->setContextProperty("initialPage", page);
     engine.rootContext()->setContextProperty("initialLink", link);
+    engine.rootContext()->setContextProperty("translations", QString::fromUtf8(translations));
     engine.load(QUrl("qrc:/Main.qml"));
     if (!engine.rootObjects().isEmpty())
         bridge.window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());

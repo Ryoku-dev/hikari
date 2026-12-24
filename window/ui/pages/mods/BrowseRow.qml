@@ -115,7 +115,7 @@ T.AbstractButton {
                 visible: !action.visible && !!text
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                text: row.mod?.adult ? "Adult" : ""
+                text: row.mod?.adult ? Lithic.tr("Adult") : ""
                 typeRole: "label"
                 ink: row.mod?.adult ? Lithic.stone("failed") : Lithic.fg2
             }
@@ -126,7 +126,7 @@ T.AbstractButton {
                 anchors.verticalCenter: parent.verticalCenter
                 small: true
                 kind: "line"
-                text: "Files"
+                text: Lithic.tr("Files")
                 onClicked: row.files()
             }
         }

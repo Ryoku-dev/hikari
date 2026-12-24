@@ -104,7 +104,7 @@ Window {
     function undoLatest() {
         for (let i = noticeModel.count - 1; i >= 0; --i) {
             const n = noticeModel.get(i)
-            if (n.label === "Undo" && noticeRuns[n.id]) {
+            if (n.label === Lithic.tr("Undo") && noticeRuns[n.id]) {
                 const run = noticeRuns[n.id]
                 dismissNotice(n.id)
                 run()
@@ -126,8 +126,8 @@ Window {
         Hikari.call("app.update.check", {}, result => {
             Hikari.updateInfo = result
             if (result.available) {
-                notify(result.version ? "Hikari " + result.version + " is available" : "Update available",
-                    "Settings", () => hikari.navigate("settings"), {tone: "attention", sticky: true})
+                notify(result.version ? Lithic.tr("Hikari %1 is available").arg(result.version) : Lithic.tr("Update available"),
+                    Lithic.tr("Settings"), () => hikari.navigate("settings"), {tone: "attention", sticky: true})
             }
         }, () => {})
     }
@@ -161,6 +161,11 @@ Window {
         }
     }
     Component.onCompleted: {
+        // the desktop's catalog, from the host; empty in English and absent under the tests
+        if (typeof translations !== "undefined") {
+            const table = JSON.parse(translations)
+            Lithic.translator = s => table[s] || s
+        }
         Hikari.bridge = nativeBridge
         // the vendored dialog's Ctrl+Z calls the host's undo
         Lithic.undo = hikari.undoLatest
@@ -211,7 +216,7 @@ Window {
             x: 24
             y: masthead.height + 4
             width: parent.width - 48
-            text: hikari.detailTitle || hikari.spec.name
+            text: hikari.detailTitle || Lithic.tr(hikari.spec.name)
             typeRole: "sentence"
             font.pixelSize: hikari.tone.engraved ? 32 : token.pixelSize
             lineHeight: hikari.tone.engraved ? 40 : token.lineHeight
@@ -226,7 +231,7 @@ Window {
             height: parent.height - y - 8
             onStatusChanged: {
                 if (status !== Loader.Error) return
-                hikari.notify("Could not load " + hikari.spec.name)
+                hikari.notify(Lithic.tr("Could not load %1").arg(Lithic.tr(hikari.spec.name)))
                 if (hikari.capturing) Qt.exit(2)
             }
             onLoaded: hikari.capturing ? captureTimer.restart() : arrival.play()
@@ -308,7 +313,7 @@ Window {
         }
         onClosed: question.callback = null
         onOpened: if (input.visible) { input.forceActiveFocus(); input.selectAll() }
-        actions: [{text:"Cancel"}, {text:"Confirm", kind:"danger",
+        actions: [{text:Lithic.tr("Cancel")}, {text:Lithic.tr("Confirm"), kind:"danger",
                                     enabled:!requiredText || input.text === requiredText}]
         onActionTriggered: index => {
             if (index !== 1 || (requiredText && input.text !== requiredText)) return
@@ -319,7 +324,7 @@ Window {
             width: parent.width
             spacing: 12
             BodyText { text: question.description; maximumLineCount: 10 }
-            BodyText { visible: !!question.requiredText; text: "Type “" + question.requiredText + "” to confirm." }
+            BodyText { visible: !!question.requiredText; text: Lithic.tr("Type “%1” to confirm.").arg(question.requiredText) }
             Field { id: input; visible: !!question.requiredText }
         }
     }

@@ -65,24 +65,24 @@ ColumnLayout {
 
     function deploy() {
         Hikari.call("mods.deploy", {game: game.id, profile: profile},
-            () => view.note("Deploying profile: " + game.name + " · " + profile, null),
+            () => view.note(Lithic.tr("Deploying profile: %1").arg(game.name + " · " + profile), null),
             error => view.failed(error))
     }
 
     function update(row) {
         Hikari.call("mods.update", {game: game.id, profile: profile, name: row.mod},
-            () => view.note("Updating " + row.mod, null),
+            () => view.note(Lithic.tr("Updating %1").arg(row.mod), null),
             error => view.failed(error))
     }
 
     FileDialog {
         id: archivePick
-        title: "Choose a mod archive"
+        title: Lithic.tr("Choose a mod archive")
         onAccepted: {
             const path = Hikari.localPath(selectedFile)
             if (!path || !view.game) return
             Hikari.call("mods.install", {game: view.game.id, profile: view.profile, archive: path},
-                () => view.note("Installing mod archive", null),
+                () => view.note(Lithic.tr("Installing mod archive"), null),
                 error => view.failed(error))
         }
     }
@@ -104,41 +104,41 @@ ColumnLayout {
             BodyText {
                 muted: true
                 text: view.game
-                    ? [view.game.nexus_domain ? "nexusmods.com/" + view.game.nexus_domain : "No Nexus domain linked",
-                       view.game.path || "Folder not set"].filter(Boolean).join(" · ")
+                    ? [view.game.nexus_domain ? "nexusmods.com/" + view.game.nexus_domain : Lithic.tr("No Nexus domain linked"),
+                       view.game.path || Lithic.tr("Folder not set")].filter(Boolean).join(" · ")
                     : ""
             }
             Flow {
                 Layout.fillWidth: true
                 spacing: LithicTokens.space.s2
-                Claim { visible: !!(view.game && view.game.deploy_active); tone: "alive"; text: "Deployed" }
-                Claim { visible: !!(view.game && !view.game.configured); tone: "attention"; text: "Needs folder" }
-                Label { typeRole: "mono"; inkRole: "fg2"; text: view.profile || "No profile" }
+                Claim { visible: !!(view.game && view.game.deploy_active); tone: "alive"; text: Lithic.tr("Deployed") }
+                Claim { visible: !!(view.game && !view.game.configured); tone: "attention"; text: Lithic.tr("Needs folder") }
+                Label { typeRole: "mono"; inkRole: "fg2"; text: view.profile || Lithic.tr("No profile") }
             }
             Flow {
                 Layout.fillWidth: true
                 spacing: LithicTokens.space.s2
                 Action {
-                    text: view.game && view.game.deploy_active ? "Deploy again" : "Deploy"
+                    text: view.game && view.game.deploy_active ? Lithic.tr("Deploy again") : Lithic.tr("Deploy")
                     primary: true
                     glyph: "build"
                     enabled: !view.busy && !!view.game && view.game.configured
                     onClicked: view.deploy()
                 }
                 Action {
-                    text: "Install archive"
+                    text: Lithic.tr("Install archive")
                     kind: "line"
                     enabled: !view.busy && !!view.game && view.game.configured
                     onClicked: archivePick.open()
                 }
                 Action {
                     visible: !!view.game && !view.game.configured
-                    text: "Set folder"
+                    text: Lithic.tr("Set folder")
                     onClicked: view.setFolderRequested()
                 }
                 Action {
                     visible: !!view.game && view.game.deploy_active
-                    text: "Restore"
+                    text: Lithic.tr("Restore")
                     kind: "quiet"
                     enabled: !view.busy
                     onClicked: Hikari.call("mods.restore", {game: view.game.id}, null, error => view.failed(error))
@@ -150,11 +150,11 @@ ColumnLayout {
                 Label {
                     typeRole: "caption"
                     inkRole: "fg2"
-                    text: view.account && view.account.user ? "Nexus: " + view.account.user : "Nexus connected"
+                    text: view.account && view.account.user ? Lithic.tr("Nexus: %1").arg(view.account.user) : Lithic.tr("Nexus connected")
                     Layout.fillWidth: true
                 }
                 Action {
-                    text: "Sign out"
+                    text: Lithic.tr("Sign out")
                     kind: "quiet"
                     onClicked: Hikari.call("mods.logout", {}, () => view.signedOut(), error => view.failed(error))
                 }
@@ -175,7 +175,7 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Mod updates available"; typeRole: "title" }
+            Label { text: Lithic.tr("Mod updates available"); typeRole: "title" }
             Repeater {
                 model: view.updates ? view.updates.updates ?? [] : []
                 delegate: SettingRow {
@@ -184,7 +184,7 @@ ColumnLayout {
                     title: modelData.mod
                     detail: modelData.installed_version + " -> " + modelData.latest_version
                     Action {
-                        text: "Update"
+                        text: Lithic.tr("Update")
                         enabled: !view.busy
                         onClicked: view.update(modelData)
                     }
@@ -195,9 +195,9 @@ ColumnLayout {
 
     Tabs {
         Layout.fillWidth: true
-        model: [{label: "Installed"}, {label: "Browse Nexus"}]
+        model: [{label: Lithic.tr("Installed")}, {label: Lithic.tr("Browse Nexus")}]
         currentIndex: view.tabIndex
-        accessibleName: "Mod views"
+        accessibleName: Lithic.tr("Mod views")
         onActivated: index => view.tabIndex = index
     }
 

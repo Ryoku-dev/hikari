@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import "../.."
 import Lithic
 
 // A game's cover, banner or thumb. A cached cover is a file on disk and loads
@@ -67,7 +68,7 @@ Item {
                     spacing: 5
                     StoreMark { store: (art.game || {}).store || ""; size: 15; ink: Lithic.fg2 }
                     Label {
-                        text: ((art.game || {}).store || "")
+                        text: Hikari.storeName((art.game || {}).store)
                         typeRole: "monoSm"
                         inkRole: "fg2"
                         stamp: true

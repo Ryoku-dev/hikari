@@ -47,9 +47,9 @@ Panel {
                     opti.phase = ""
                     opti.percent = null
                     if (data.phase === "error") {
-                        opti.failed(data.error || "OptiScaler install failed")
+                        opti.failed(data.error || Lithic.tr("OptiScaler install failed"))
                     } else {
-                        hikari.notify("OptiScaler installed")
+                        hikari.notify(Lithic.tr("OptiScaler installed"))
                         opti.changed()
                     }
                     return
@@ -75,7 +75,7 @@ Panel {
             busy = false
             phase = "starting"
             percent = null
-            hikari.notify("OptiScaler installing")
+            hikari.notify(Lithic.tr("OptiScaler installing"))
         }, error => {
             busy = false
             opti.failed(error)
@@ -84,11 +84,11 @@ Panel {
 
     function remove() {
         if (busy) return
-        hikari.confirm("Remove OptiScaler?", "OptiScaler files in the game directory will be removed.", () => {
+        hikari.confirm(Lithic.tr("Remove OptiScaler?"), Lithic.tr("OptiScaler files in the game directory will be removed."), () => {
             busy = true
             Hikari.call("opti.uninstall", {store: store, id: gameId}, () => {
                 busy = false
-                hikari.notify("OptiScaler removed")
+                hikari.notify(Lithic.tr("OptiScaler removed"))
                 opti.changed()
             }, error => {
                 busy = false
@@ -98,19 +98,19 @@ Panel {
     }
 
     BodyText {
-        text: "Clean-room upscaling and frame generation, placed beside the game executable."
+        text: Lithic.tr("Clean-room upscaling and frame generation, placed beside the game executable.")
         muted: true
     }
 
     Flow {
         Layout.fillWidth: true
         spacing: LithicTokens.space.s2
-        Claim { tone: opti.on ? "alive" : "idle"; text: opti.on ? "Installed" : "Not installed" }
+        Claim { tone: opti.on ? "alive" : "idle"; text: opti.on ? Lithic.tr("Installed") : Lithic.tr("Not installed") }
         Claim { visible: !!opti.status?.version; text: opti.status?.version || "" }
         Claim { visible: !!opti.status?.injection_dll; text: opti.status?.injection_dll || "" }
         Label {
             visible: opti.gpu !== ""
-            text: "Detected GPU: " + opti.gpu
+            text: Lithic.tr("Detected GPU: %1").arg(opti.gpu)
             typeRole: "caption"
             inkRole: "fg3"
         }
@@ -131,7 +131,7 @@ Panel {
             spacing: LithicTokens.space.s1
             Label {
                 Layout.fillWidth: true
-                text: "Set this in Steam's launch options for this game:"
+                text: Lithic.tr("Set this in Steam's launch options for this game:")
                 typeRole: "caption"
                 inkRole: "fg2"
                 wrapMode: Text.Wrap
@@ -153,7 +153,7 @@ Panel {
             kind: "dangerLine"
             small: true
             glyph: "delete"
-            text: "Remove OptiScaler"
+            text: Lithic.tr("Remove OptiScaler")
             busy: opti.busy
             objectName: "optiRemove"
             onClicked: opti.remove()
@@ -163,7 +163,7 @@ Panel {
             kind: opti.hasPrimaryGold ? "tonal" : "gold"
             small: true
             glyph: "auto_fix_high"
-            text: "Enable OptiScaler"
+            text: Lithic.tr("Enable OptiScaler")
             enabled: opti.installed
             busy: opti.busy
             objectName: "optiEnable"
@@ -171,7 +171,7 @@ Panel {
         }
         Label {
             visible: opti.phase !== ""
-            text: opti.percent !== null ? opti.phase + " " + opti.percent + "%" : opti.phase
+            text: opti.percent !== null ? Hikari.say(opti.phase) + " " + opti.percent + "%" : Hikari.say(opti.phase)
             typeRole: "mono"
             inkRole: "fg3"
         }
@@ -179,7 +179,7 @@ Panel {
 
     Disclosure {
         Layout.fillWidth: true
-        text: "Custom installation options"
+        text: Lithic.tr("Custom installation options")
         objectName: "optiDisclosure"
         onToggled: open => {
             if (!open || opti.latest !== "") return
@@ -194,12 +194,12 @@ Panel {
 
             TextField {
                 Layout.fillWidth: true
-                label: "Version tag"
+                label: Lithic.tr("Version tag")
                 mono: true
                 placeholderText: opti.latest || "latest"
                 onTextChanged: opti.tag = text
             }
-            Label { text: "Injection DLL"; typeRole: "label"; inkRole: "fg2" }
+            Label { text: Lithic.tr("Injection DLL"); typeRole: "label"; inkRole: "fg2" }
             Picker {
                 id: hookPicker
                 options: opti.hooks
@@ -210,7 +210,7 @@ Panel {
                 property: "currentIndex"
                 value: opti.hooks.indexOf(opti.hook)
             }
-            Label { text: "Preferred upscaler"; typeRole: "label"; inkRole: "fg2" }
+            Label { text: Lithic.tr("Preferred upscaler"); typeRole: "label"; inkRole: "fg2" }
             Segmented {
                 id: upscalerPick
                 model: ["AUTO", "FSR", "XESS", "DLSS"]
@@ -227,12 +227,12 @@ Panel {
                     checked: opti.framegen
                     onToggled: opti.framegen = checked
                 }
-                Label { text: "Frame generation (fsrfg)" }
+                Label { text: Lithic.tr("Frame generation (fsrfg)") }
             }
             Plaque {
                 kind: "line"
                 small: true
-                text: "Install with these options"
+                text: Lithic.tr("Install with these options")
                 enabled: opti.installed
                 busy: opti.busy
                 objectName: "optiAdvancedInstall"

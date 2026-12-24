@@ -25,7 +25,7 @@ ColumnLayout {
     property string argsDraft: ""
 
     readonly property bool isProton: (settings?.wine_version?.type ?? "") === "proton"
-    readonly property var wineOptions: [{label: "System Wine"}].concat(
+    readonly property var wineOptions: [{label: Lithic.tr("System Wine")}].concat(
         wineList.map(v => ({label: v.name + " (" + (v.type || "wine") + ")"})))
     readonly property int wineIndex: {
         const bin = settings?.wine_version?.bin ?? ""
@@ -45,29 +45,29 @@ ColumnLayout {
 
     FileDialog {
         id: exePicker
-        title: "Choose game executable"
+        title: Lithic.tr("Choose game executable")
         onAccepted: {
             const path = Hikari.localPath(exePicker.selectedFile)
             tab.draftEdited("exe", path)
-            tab.patch({target_exe: path}, "Updated executable")
+            tab.patch({target_exe: path}, Lithic.tr("Updated executable"))
         }
     }
     FolderDialog {
         id: prefixPicker
-        title: "Choose prefix folder"
+        title: Lithic.tr("Choose prefix folder")
         onAccepted: {
             const path = Hikari.localPath(prefixPicker.selectedFolder)
             tab.draftEdited("prefix", path)
-            tab.patch({wine_prefix: path}, "Updated Wine prefix")
+            tab.patch({wine_prefix: path}, Lithic.tr("Updated Wine prefix"))
         }
     }
     FolderDialog {
         id: savesPicker
-        title: "Choose saves folder"
+        title: Lithic.tr("Choose saves folder")
         onAccepted: {
             const path = Hikari.localPath(savesPicker.selectedFolder)
             tab.draftEdited("saves", path)
-            tab.patch({saves_path: path}, "Updated save path")
+            tab.patch({saves_path: path}, Lithic.tr("Updated save path"))
         }
     }
 
@@ -76,18 +76,18 @@ ColumnLayout {
     Slab {
         visible: !tab.settings
         Layout.fillWidth: true
-        BodyText { width: parent.width; text: "Loading per-title settings..."; muted: true }
+        BodyText { width: parent.width; text: Lithic.tr("Loading per-title settings..."); muted: true }
     }
 
     Panel {
         visible: !!tab.settings && tab.options.length > 0
-        title: "Launch option"
+        title: Lithic.tr("Launch option")
         spacingInside: 0
         SettingRow {
             Layout.fillWidth: true
             first: true
-            title: "Active launch configuration"
-            detail: "Select which executable entry starts when you press Play"
+            title: Lithic.tr("Active launch configuration")
+            detail: Lithic.tr("Select which executable entry starts when you press Play")
             Picker {
                 id: optionPicker
                 objectName: "optionPicker"
@@ -104,33 +104,34 @@ ColumnLayout {
 
     Panel {
         visible: !!tab.settings
-        title: "Executable and compatibility"
+        title: Lithic.tr("Executable and compatibility")
         spacingInside: 0
 
         SettingRow {
             Layout.fillWidth: true
             first: true
             stacked: true
-            title: "Compatibility layer"
-            detail: "Choose Wine or Proton build for this title"
+            title: Lithic.tr("Compatibility layer")
+            detail: Lithic.tr("Choose Wine or Proton build for this title")
             changed: !!(tab.settings?.wine_version?.bin)
-            onResetRequested: tab.patch({wine_version: null}, "Reset to system Wine")
+            onResetRequested: tab.patch({wine_version: null}, Lithic.tr("Reset to system Wine"))
             Flow {
                 width: parent.width
                 spacing: LithicTokens.space.s2
                 Picker {
                     id: winePicker
                     objectName: "winePicker"
+                    width: Lithic.translator ? implicitWidth * 1.4 : implicitWidth
                     options: tab.wineOptions
                     onActivated: index => {
                         if (index === 0) {
-                            tab.patch({wine_version: null}, "Using system Wine")
+                            tab.patch({wine_version: null}, Lithic.tr("Using system Wine"))
                             return
                         }
                         const picked = tab.wineList[index - 1]
                         if (!picked) return
                         tab.patch({wine_version: {bin: picked.bin, name: picked.name, type: picked.type, source: picked.source}},
-                            "Runtime: " + picked.name)
+                            Lithic.tr("Runtime: %1").arg(picked.name))
                     }
                 }
                 Binding {
@@ -142,7 +143,7 @@ ColumnLayout {
                     kind: "quiet"
                     small: true
                     glyph: "download"
-                    text: "Get latest Proton"
+                    text: Lithic.tr("Get latest Proton")
                     objectName: "getProton"
                     onClicked: tab.getLatestProton()
                 }
@@ -152,12 +153,12 @@ ColumnLayout {
         SettingRow {
             Layout.fillWidth: true
             stacked: true
-            title: "Custom executable"
-            detail: "Override when the launcher needs a pre-loader or mod loader binary"
+            title: Lithic.tr("Custom executable")
+            detail: Lithic.tr("Override when the launcher needs a pre-loader or mod loader binary")
             changed: !!tab.settings?.target_exe
             onResetRequested: {
                 tab.draftEdited("exe", "")
-                tab.patch({target_exe: ""}, "Cleared custom executable")
+                tab.patch({target_exe: ""}, Lithic.tr("Cleared custom executable"))
             }
             Flow {
                 width: parent.width
@@ -167,7 +168,7 @@ ColumnLayout {
                     objectName: "exeField"
                     width: 320
                     mono: true
-                    placeholderText: tab.game?.executable || "Default game executable"
+                    placeholderText: tab.game?.executable || Lithic.tr("Default game executable")
                     onTextEdited: tab.draftEdited("exe", text)
                 }
                 Plaque {
@@ -175,7 +176,7 @@ ColumnLayout {
                     kind: "quiet"
                     small: true
                     glyph: "folder_open"
-                    text: "Choose"
+                    text: Lithic.tr("Choose")
                     onClicked: exePicker.open()
                 }
                 Plaque {
@@ -183,8 +184,8 @@ ColumnLayout {
                     visible: tab.exeDraft !== (tab.settings?.target_exe ?? "")
                     kind: "tonal"
                     small: true
-                    text: "Apply"
-                    onClicked: tab.patch({target_exe: tab.exeDraft.trim()}, "Updated executable")
+                    text: Lithic.tr("Apply")
+                    onClicked: tab.patch({target_exe: tab.exeDraft.trim()}, Lithic.tr("Updated executable"))
                 }
             }
         }
@@ -192,12 +193,12 @@ ColumnLayout {
         SettingRow {
             Layout.fillWidth: true
             stacked: true
-            title: "Wine prefix"
-            detail: "Directory holding registry and Windows runtime files"
+            title: Lithic.tr("Wine prefix")
+            detail: Lithic.tr("Directory holding registry and Windows runtime files")
             changed: !!tab.settings?.wine_prefix
             onResetRequested: {
                 tab.draftEdited("prefix", "")
-                tab.patch({wine_prefix: ""}, "Reset Wine prefix")
+                tab.patch({wine_prefix: ""}, Lithic.tr("Reset Wine prefix"))
             }
             Flow {
                 width: parent.width
@@ -207,7 +208,7 @@ ColumnLayout {
                     objectName: "prefixField"
                     width: 320
                     mono: true
-                    placeholderText: "One prefix per game"
+                    placeholderText: Lithic.tr("One prefix per game")
                     onTextEdited: tab.draftEdited("prefix", text)
                 }
                 Plaque {
@@ -215,7 +216,7 @@ ColumnLayout {
                     kind: "quiet"
                     small: true
                     glyph: "folder_open"
-                    text: "Choose"
+                    text: Lithic.tr("Choose")
                     onClicked: prefixPicker.open()
                 }
                 Plaque {
@@ -223,8 +224,8 @@ ColumnLayout {
                     visible: tab.prefixDraft !== (tab.settings?.wine_prefix ?? "")
                     kind: "tonal"
                     small: true
-                    text: "Apply"
-                    onClicked: tab.patch({wine_prefix: tab.prefixDraft.trim()}, "Updated Wine prefix")
+                    text: Lithic.tr("Apply")
+                    onClicked: tab.patch({wine_prefix: tab.prefixDraft.trim()}, Lithic.tr("Updated Wine prefix"))
                 }
             }
         }
@@ -232,12 +233,12 @@ ColumnLayout {
         SettingRow {
             Layout.fillWidth: true
             stacked: true
-            title: "Launcher arguments"
-            detail: "Additional command-line flags passed to the game process"
+            title: Lithic.tr("Launcher arguments")
+            detail: Lithic.tr("Additional command-line flags passed to the game process")
             changed: !!tab.settings?.launcher_args
             onResetRequested: {
                 tab.draftEdited("args", "")
-                tab.patch({launcher_args: ""}, "Cleared launcher arguments")
+                tab.patch({launcher_args: ""}, Lithic.tr("Cleared launcher arguments"))
             }
             Flow {
                 width: parent.width
@@ -255,8 +256,8 @@ ColumnLayout {
                     visible: tab.argsDraft !== (tab.settings?.launcher_args ?? "")
                     kind: "tonal"
                     small: true
-                    text: "Apply"
-                    onClicked: tab.patch({launcher_args: tab.argsDraft.trim()}, "Updated arguments")
+                    text: Lithic.tr("Apply")
+                    onClicked: tab.patch({launcher_args: tab.argsDraft.trim()}, Lithic.tr("Updated arguments"))
                 }
             }
         }
@@ -264,12 +265,12 @@ ColumnLayout {
         SettingRow {
             Layout.fillWidth: true
             stacked: true
-            title: "Save path"
-            detail: "Folder used when syncing cloud saves"
+            title: Lithic.tr("Save path")
+            detail: Lithic.tr("Folder used when syncing cloud saves")
             changed: !!tab.settings?.saves_path
             onResetRequested: {
                 tab.draftEdited("saves", "")
-                tab.patch({saves_path: ""}, "Cleared save path")
+                tab.patch({saves_path: ""}, Lithic.tr("Cleared save path"))
             }
             Flow {
                 width: parent.width
@@ -279,7 +280,7 @@ ColumnLayout {
                     objectName: "savesField"
                     width: 320
                     mono: true
-                    placeholderText: "Save directory"
+                    placeholderText: Lithic.tr("Save directory")
                     onTextEdited: tab.draftEdited("saves", text)
                 }
                 Plaque {
@@ -287,7 +288,7 @@ ColumnLayout {
                     kind: "quiet"
                     small: true
                     glyph: "folder_open"
-                    text: "Choose"
+                    text: Lithic.tr("Choose")
                     onClicked: savesPicker.open()
                 }
                 Plaque {
@@ -295,14 +296,14 @@ ColumnLayout {
                     visible: tab.savesDraft !== (tab.settings?.saves_path ?? "")
                     kind: "tonal"
                     small: true
-                    text: "Apply"
-                    onClicked: tab.patch({saves_path: tab.savesDraft.trim()}, "Updated save path")
+                    text: Lithic.tr("Apply")
+                    onClicked: tab.patch({saves_path: tab.savesDraft.trim()}, Lithic.tr("Updated save path"))
                 }
                 Plaque {
                     visible: tab.game?.store === "epic"
                     kind: "line"
                     small: true
-                    text: "Download saves"
+                    text: Lithic.tr("Download saves")
                     objectName: "downloadSaves"
                     onClicked: tab.syncSaves("download")
                 }
@@ -310,7 +311,7 @@ ColumnLayout {
                     visible: tab.game?.store === "epic"
                     kind: "line"
                     small: true
-                    text: "Upload saves"
+                    text: Lithic.tr("Upload saves")
                     objectName: "uploadSaves"
                     onClicked: tab.syncSaves("upload")
                 }
@@ -325,7 +326,7 @@ ColumnLayout {
         onPatch: (change, description) => tab.patch(change, description)
     }
 
-    SectionTitle { visible: !!tab.settings; text: "Installed builds" }
+    SectionTitle { visible: !!tab.settings; text: Lithic.tr("Installed builds") }
     WinePanel {
         visible: !!tab.settings
         onEnginesChanged: tab.wineChanged()

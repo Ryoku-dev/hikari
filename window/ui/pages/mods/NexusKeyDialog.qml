@@ -18,10 +18,10 @@ Dialog {
     signal failed(string message)
 
     parent: Overlay.overlay
-    title: "Nexus API key"
+    title: Lithic.tr("Nexus API key")
     actions: [
-        {text: "Cancel", kind: "quiet"},
-        {text: "Store key", kind: "gold", busy: dialog.saving,
+        {text: Lithic.tr("Cancel"), kind: "quiet"},
+        {text: Lithic.tr("Store key"), kind: "gold", busy: dialog.saving,
          enabled: dialog.keyReady, closeOnTrigger: false}
     ]
     onActionTriggered: index => { if (index === 1) dialog.save() }
@@ -43,14 +43,14 @@ Dialog {
         spacing: LithicTokens.space.s4
 
         BodyText {
-            text: "Copy your personal API key from nexusmods.com under Account settings. Hikari stores it locally."
+            text: Lithic.tr("Copy your personal API key from nexusmods.com under Account settings. Hikari stores it locally.")
             muted: true
         }
         TextField {
             id: keyField
             objectName: "keyField"
-            label: "Nexus API key"
-            placeholderText: "Paste key"
+            label: Lithic.tr("Nexus API key")
+            placeholderText: Lithic.tr("Paste key")
             secret: true
             mono: true
             Layout.fillWidth: true

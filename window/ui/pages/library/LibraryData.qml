@@ -48,11 +48,11 @@ QtObject {
     }
 
     function stateText(game, install, run) {
-        let text = game.installed ? (game.install_size || "Installed") : "Available"
-        if (run) text = "Running"
-        else if (install && install.state === "failed") text = "Failed"
-        else if (install) text = typeof install.percent === "number" ? Math.round(install.percent) + "%" : "Installing"
-        else if (game.update_available) text = "Update"
+        let text = game.installed ? (game.install_size || Lithic.tr("Installed")) : Lithic.tr("Available")
+        if (run) text = Lithic.tr("Running")
+        else if (install && install.state === "failed") text = Lithic.tr("Failed")
+        else if (install) text = typeof install.percent === "number" ? Math.round(install.percent) + "%" : Lithic.tr("Installing")
+        else if (game.update_available) text = Lithic.tr("Update")
         return text
     }
 
@@ -61,7 +61,7 @@ QtObject {
         if (Lithic.environment("LITHIC_CAPTURE_PATH") !== "") {
             const st = Lithic.environment("HIKARI_CAPTURE_STATE")
             if (st === "empty") { games = []; loaded = true; loading = false; error = ""; return }
-            if (st === "error") { loaded = false; loading = false; error = "The daemon is not answering."; return }
+            if (st === "error") { loaded = false; loading = false; error = Lithic.tr("The daemon is not answering."); return }
         }
         loading = true
         Hikari.call("library.list", {}, result => {
@@ -101,7 +101,7 @@ QtObject {
     function sync() {
         refreshing = true
         Hikari.call("library.refresh", {}, () => load(), message => {
-            Hikari.notice("Refresh failed. " + message)
+            Hikari.notice(Lithic.tr("Refresh failed. %1").arg(message))
             load()
         })
     }

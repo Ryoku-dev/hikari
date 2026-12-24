@@ -468,7 +468,7 @@ TestCase {
         tryVerify(() => callCount("mods.browse") >= 1, 5000)
         compare(lastParams("mods.browse").sort, "downloads")
         tryVerify(() => findText(browse, "SkyUI"), 5000)
-        verify(findText(browse, "1 mods"))
+        verify(findText(browse, "1 mod"))
         const search = findChild(browse, "nexusSearch")
         search.text = "skyui"
         findButton(browse, "Search").clicked()
@@ -526,7 +526,7 @@ TestCase {
         compare(lastParams("mods.files").mod_id, 12604)
         compare(lastParams("mods.files").game, "skyrim_se")
         tryVerify(() => findText(dialog.contentItem, "A better interface."), 5000)
-        verify(findText(dialog.contentItem, "1 archived builds hidden"))
+        verify(findText(dialog.contentItem, "1 archived build hidden"))
         verify(!findText(dialog.contentItem, "SkyUI old"), "archived file shown before asking")
         findButton(dialog.contentItem, "Show archived").clicked()
         verify(findText(dialog.contentItem, "SkyUI old"))

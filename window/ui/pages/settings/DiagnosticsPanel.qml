@@ -27,24 +27,24 @@ Panel {
     function copyReport() {
         Hikari.call("logs.report", {}, result => {
             Hikari.copy(result.text)
-            hikari.notify("Report copied to clipboard")
-        }, err => hikari.notify("No report available: " + err))
+            hikari.notify(Lithic.tr("Report copied to clipboard"))
+        }, err => hikari.notify(Lithic.tr("No report available: %1").arg(err)))
     }
 
     spacingInside: 0
     SettingRow {
         Layout.fillWidth: true
         first: true
-        title: "Daemon log"
-        detail: "Recent daemon log lines. Reports include versions and engine paths without credentials"
+        title: Lithic.tr("Daemon log")
+        detail: Lithic.tr("Recent daemon log lines. Reports include versions and engine paths without credentials")
         Action {
-            text: "Refresh"
+            text: Lithic.tr("Refresh")
             kind: "quiet"
             glyph: "refresh"
             onClicked: panel.load()
         }
         Action {
-            text: "Copy report"
+            text: Lithic.tr("Copy report")
             kind: "line"
             glyph: "content_copy"
             onClicked: panel.copyReport()
@@ -81,7 +81,7 @@ Panel {
             Label {
                 id: logText
                 width: parent.width
-                text: panel.lines.join("\n") || "No log lines yet."
+                text: panel.lines.join("\n") || Lithic.tr("No log lines yet.")
                 typeRole: "mono"
                 inkRole: "fg2"
                 wrapMode: Text.WrapAnywhere

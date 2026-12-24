@@ -81,7 +81,7 @@ ColumnLayout {
             error = ""
         }, message => {
             error = message
-            hikari.notify("Download failed to start: " + message)
+            hikari.notify(Lithic.tr("Download failed to start: %1").arg(message))
         })
     }
 
@@ -101,12 +101,12 @@ ColumnLayout {
         next[key] = Object.assign({}, downloads[key] || {}, value, {id: id, game_id: id})
         downloads = next
         if (value.state === "done") {
-            Hikari.notice((value.title || id) + " downloaded into your library")
+            Hikari.notice(Lithic.tr("%1 downloaded into your library").arg(value.title || id))
         } else if (value.state === "error") {
-            error = (value.title || id) + ": " + (value.message || "download failed")
+            error = (value.title || id) + ": " + (Hikari.say(value.message) || Lithic.tr("download failed"))
             hikari.notify(error)
         } else if (value.state === "canceled") {
-            Hikari.notice((value.title || id) + " download canceled")
+            Hikari.notice(Lithic.tr("%1 download canceled").arg(value.title || id))
         }
     }
 
@@ -127,13 +127,13 @@ ColumnLayout {
 
     function progressText(pr) {
         if (!pr) return ""
-        if (pr.state === "done") return "Downloaded · extracting and adding to your library"
-        if (pr.state === "canceled") return "Canceled"
-        if (pr.state === "error") return pr.message || "Download failed"
-        if (pr.phase === "extract") return "Extracting" + (pr.message ? " " + pr.message : "")
+        if (pr.state === "done") return Lithic.tr("Downloaded · extracting and adding to your library")
+        if (pr.state === "canceled") return Lithic.tr("Canceled")
+        if (pr.state === "error") return Hikari.say(pr.message) || Lithic.tr("Download failed")
+        if (pr.phase === "extract") return Lithic.tr("Extracting") + (pr.message ? " " + Hikari.say(pr.message) : "")
         const pct = typeof pr.percent === "number" ? " · " + pr.percent.toFixed(1) + "%" : ""
         const bytes = pr.bytes_total > 0 ? " · " + fmtBytes(pr.bytes_done) + " / " + fmtBytes(pr.bytes_total) : ""
-        return "Downloading" + pct + bytes + (pr.message ? " · " + pr.message : "")
+        return Lithic.tr("Downloading") + pct + bytes + (pr.message ? " · " + Hikari.say(pr.message) : "")
     }
 
     Connections {
@@ -144,7 +144,7 @@ ColumnLayout {
     }
 
     Panel {
-        title: "Download options"
+        title: Lithic.tr("Download options")
         spacingInside: LithicTokens.space.s3
 
         RowLayout {
@@ -155,13 +155,13 @@ ColumnLayout {
                 id: searchField
                 objectName: "sourceOptionsSearch"
                 Layout.fillWidth: true
-                label: "Filter releases"
-                placeholderText: "Repack title or source"
+                label: Lithic.tr("Filter releases")
+                placeholderText: Lithic.tr("Repack title or source")
                 onTextChanged: panel.query = text
             }
             Label {
                 Layout.alignment: Qt.AlignBottom
-                text: panel.visibleOptions.length + " of " + (panel.options || []).length
+                text: Lithic.tr("%1 of %2").arg(panel.visibleOptions.length).arg((panel.options || []).length)
                 typeRole: "detail"
                 inkRole: "fg2"
                 bottomPadding: LithicTokens.space.s2
@@ -190,8 +190,8 @@ ColumnLayout {
             visible: panel.visibleOptions.length === 0
             muted: true
             text: (panel.options || []).length === 0
-                ? "No download options are offered by your sources for this title."
-                : "No releases match the current filter."
+                ? Lithic.tr("No download options are offered by your sources for this title.")
+                : Lithic.tr("No releases match the current filter.")
         }
 
         Repeater {
@@ -250,7 +250,7 @@ ColumnLayout {
                             objectName: "sourceOptionDownload-" + optionRow.modelData._index
                             kind: "gold"
                             glyph: "download"
-                            text: "Download"
+                            text: Lithic.tr("Download")
                             enabled: !optionRow.active
                             onClicked: panel.startDownload(optionRow.modelData)
                         }
@@ -279,7 +279,7 @@ ColumnLayout {
                             }
                             Action {
                                 visible: !!optionRow.progress && !optionRow.active
-                                text: "Dismiss"
+                                text: Lithic.tr("Dismiss")
                                 kind: "quiet"
                                 onClicked: panel.dismiss(optionRow.optionKey)
                             }
@@ -305,7 +305,7 @@ ColumnLayout {
             }
             Action {
                 objectName: "sourceOptionsErrorDismiss"
-                text: "Dismiss"
+                text: Lithic.tr("Dismiss")
                 kind: "quiet"
                 onClicked: panel.error = ""
             }

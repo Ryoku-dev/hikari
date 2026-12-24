@@ -47,8 +47,8 @@ Item {
     function sourceActive() { return mode === "store" && sourceTab === sourceExternal }
     readonly property var sourceTabItems: {
         if (mode !== "store" || sourceList.length === 0) return []
-        return [{ value: "", label: "Store" },
-                { value: sourceExternal, label: "External Sources" }]
+        return [{ value: "", label: Lithic.tr("Store") },
+                { value: sourceExternal, label: Lithic.tr("External Sources") }]
     }
     readonly property int sourceTabIndex: {
         const i = sourceTabItems.findIndex(t => t.value === sourceTab)
@@ -56,7 +56,7 @@ Item {
     }
     readonly property string sourceTitle: {
         const found = sourceTabItems.find(t => t.value === sourceTab)
-        return found ? found.label : "External Sources"
+        return found ? found.label : Lithic.tr("External Sources")
     }
     readonly property int sourcePageCount: Math.max(1, Math.ceil(sourceTotal / sourcePageSize))
     readonly property var sourcePageItems: {
@@ -247,14 +247,14 @@ Item {
     onSourceModeChanged: syncVisible()
     onSourceGamesChanged: syncVisible()
     readonly property var filterItems: {
-        const base = [ { value: "all", label: "All", count: counts.all },
-                       { value: "installed", label: "Installed", count: counts.installed } ]
+        const base = [ { value: "all", label: Lithic.tr("All"), count: counts.all },
+                       { value: "installed", label: Lithic.tr("Installed"), count: counts.installed } ]
         if (counts.favorites > 0 || effectiveFilter === "favorites")
-            base.push({ value: "favorites", label: "Favorites", count: counts.favorites })
+            base.push({ value: "favorites", label: Lithic.tr("Favorites"), count: counts.favorites })
         if (counts.updates > 0 || effectiveFilter === "updates")
-            base.push({ value: "updates", label: "Updates", count: counts.updates })
+            base.push({ value: "updates", label: Lithic.tr("Updates"), count: counts.updates })
         for (const store of ["epic", "gog", "amazon", "steam", "local"])
-            if (counts[store] > 0) base.push({ value: store, label: store.toUpperCase(), count: counts[store] })
+            if (counts[store] > 0) base.push({ value: store, label: Hikari.storeName(store).toUpperCase(), count: counts[store] })
         return base
     }
     readonly property int filterIndex: {
@@ -300,20 +300,20 @@ Item {
         return viewMode === "grid" ? 3 : 4
     }
     readonly property string emptyTitle: {
-        if (query) return "No matching titles"
-        if (sourceMode) return "No titles in external sources"
-        if (effectiveFilter === "favorites") return "No favorite titles yet"
-        if (effectiveFilter === "updates") return "No updates available"
-        if (effectiveFilter !== "all" && effectiveFilter !== "installed") return "No matching titles"
-        return mode === "library" ? "No installed titles yet" : "Catalogue empty"
+        if (query) return Lithic.tr("No matching titles")
+        if (sourceMode) return Lithic.tr("No titles in external sources")
+        if (effectiveFilter === "favorites") return Lithic.tr("No favorite titles yet")
+        if (effectiveFilter === "updates") return Lithic.tr("No updates available")
+        if (effectiveFilter !== "all" && effectiveFilter !== "installed") return Lithic.tr("No matching titles")
+        return mode === "library" ? Lithic.tr("No installed titles yet") : Lithic.tr("Catalogue empty")
     }
     readonly property string emptyBody: {
-        if (query) return sourceMode ? "Try another word or clear the search." : "Try another word or clear the current filter."
-        if (sourceMode) return "Refresh the sources or try another search."
+        if (query) return sourceMode ? Lithic.tr("Try another word or clear the search.") : Lithic.tr("Try another word or clear the current filter.")
+        if (sourceMode) return Lithic.tr("Refresh the sources or try another search.")
         if (effectiveFilter !== "all" && (mode !== "library" || effectiveFilter !== "installed"))
-            return "Nothing matches the active filter."
-        return mode === "library" ? "Install titles from Store, or add a local executable."
-            : "Sign in to a store in Accounts or refresh the catalogue."
+            return Lithic.tr("Nothing matches the active filter.")
+        return mode === "library" ? Lithic.tr("Install titles from Store, or add a local executable.")
+            : Lithic.tr("Sign in to a store in Accounts or refresh the catalogue.")
     }
     readonly property bool emptyShowsAll: query !== "" || (!sourceMode && effectiveFilter !== "all")
 
@@ -330,10 +330,10 @@ Item {
             spacing: LithicTokens.space.s3
             PageHeader {
                 Layout.fillWidth: true
-                lead: view.sourceMode ? view.sourceTitle + " releases, newest first."
-                    : view.mode === "library" ? "Installed titles, sorted and ready."
-                    : "Every title your stores report, installed or not."
-                facts: [ { label: "Showing", value: view.sourceMode
+                lead: view.sourceMode ? Lithic.tr("%1 releases, newest first.").arg(view.sourceTitle)
+                    : view.mode === "library" ? Lithic.tr("Installed titles, sorted and ready.")
+                    : Lithic.tr("Every title your stores report, installed or not.")
+                facts: [ { label: Lithic.tr("Showing"), value: view.sourceMode
                     ? visibleGames.length + " / " + view.sourceTotal
                     : visibleGames.length + " / " + games.length } ]
             }
@@ -341,7 +341,7 @@ Item {
                 Layout.alignment: Qt.AlignTop
                 kind: "quiet"
                 glyph: "refresh"
-                text: "Refresh"
+                text: Lithic.tr("Refresh")
                 busy: view.sourceMode ? view.sourceLoading : LibraryData.refreshing
                 onClicked: view.refresh()
             }
@@ -349,7 +349,7 @@ Item {
                 Layout.alignment: Qt.AlignTop
                 kind: "line"
                 glyph: "add"
-                text: "Add game"
+                text: Lithic.tr("Add game")
                 onClicked: hikari.navigate("add-game/" + view.mode)
             }
         }
@@ -362,24 +362,26 @@ Item {
                 objectName: "librarySearch"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 120
-                accessibleName: view.sourceMode ? "Search source titles" : "Filter titles or studios"
+                accessibleName: view.sourceMode ? Lithic.tr("Search source titles") : Lithic.tr("Filter titles or studios")
                 placeholderText: view.sourceMode
-                    ? "Search " + view.sourceTitle + "..."
-                    : "Filter titles or studios..."
+                    ? Lithic.tr("Search %1...").arg(view.sourceTitle)
+                    : Lithic.tr("Filter titles or studios...")
                 onTextChanged: view.query = text
             }
             Picker {
                 objectName: "librarySort"
-                options: [ { label: "Sort: Name", value: "title" },
-                           { label: "Sort: Recently played", value: "recent" },
-                           { label: "Sort: Store", value: "store" } ]
+                // the picker does not measure its value: give a translation more room
+                Layout.preferredWidth: Lithic.translator ? implicitWidth * 1.4 : implicitWidth
+                options: [ { label: Lithic.tr("Sort: Name"), value: "title" },
+                           { label: Lithic.tr("Sort: Recently played"), value: "recent" },
+                           { label: Lithic.tr("Sort: Store"), value: "store" } ]
                 currentIndex: view.sort === "recent" ? 1 : view.sort === "store" ? 2 : 0
                 onActivated: index => view.sort = options[index].value
             }
             Segmented {
                 objectName: "libraryViewMode"
-                accessibleName: "Layout mode"
-                model: [ { label: "Grid" }, { label: "List" } ]
+                accessibleName: Lithic.tr("Layout mode")
+                model: [ { label: Lithic.tr("Grid") }, { label: Lithic.tr("List") } ]
                 currentIndex: view.viewMode === "grid" ? 0 : 1
                 onActivated: index => view.viewMode = index === 0 ? "grid" : "list"
             }
@@ -404,7 +406,7 @@ Item {
                 objectName: "sourceTabs"
                 width: implicitWidth
                 height: implicitHeight
-                accessibleName: "Catalogue sources"
+                accessibleName: Lithic.tr("Catalogue sources")
                 model: view.sourceTabItems
                 onActivated: index => {
                     const item = view.sourceTabItems[index]
@@ -420,7 +422,7 @@ Item {
             objectName: "libraryFilters"
             Layout.fillWidth: true
             visible: !view.sourceMode
-            accessibleName: "Library filters"
+            accessibleName: Lithic.tr("Library filters")
             model: view.filterItems
             onActivated: index => {
                 view.explicitFilter = true
@@ -440,10 +442,10 @@ Item {
                 Empty {
                     anchors.centerIn: parent
                     glyph: "cloud_off"
-                    title: view.sourceMode ? "The source could not be read" : "The library could not be read"
-                    body: (view.sourceMode ? view.sourceError : LibraryData.error)
-                        + " Check that the daemon is running, then try again."
-                    actions: [ { text: "Retry", kind: "line", glyph: "refresh" } ]
+                    title: view.sourceMode ? Lithic.tr("The source could not be read") : Lithic.tr("The library could not be read")
+                    body: Lithic.tr("%1 Check that the daemon is running, then try again.")
+                        .arg(view.sourceMode ? view.sourceError : LibraryData.error)
+                    actions: [ { text: Lithic.tr("Retry"), kind: "line", glyph: "refresh" } ]
                     onActionTriggered: view.sourceMode ? view.loadSourcePage() : LibraryData.load()
                 }
             }
@@ -451,7 +453,7 @@ Item {
                 Waiting {
                     anchors.centerIn: parent
                     active: view.sourceMode ? view.sourceLoading : LibraryData.loading
-                    text: view.sourceMode ? "Reading " + view.sourceTitle : "Reading the library"
+                    text: view.sourceMode ? Lithic.tr("Reading %1").arg(view.sourceTitle) : Lithic.tr("Reading the library")
                 }
             }
             Item {
@@ -461,11 +463,11 @@ Item {
                     title: view.emptyTitle
                     body: view.emptyBody
                     actions: view.sourceMode
-                        ? (view.query !== "" ? [ { text: "Clear search", kind: "line" } ]
-                                             : [ { text: "Refresh", kind: "line", glyph: "refresh" } ])
+                        ? (view.query !== "" ? [ { text: Lithic.tr("Clear search"), kind: "line" } ]
+                                             : [ { text: Lithic.tr("Refresh"), kind: "line", glyph: "refresh" } ])
                         : view.emptyShowsAll
-                            ? [ { text: "Show all titles", kind: "line" } ]
-                            : [ { text: "Open Accounts", kind: "gold", glyph: "person" } ]
+                            ? [ { text: Lithic.tr("Show all titles"), kind: "line" } ]
+                            : [ { text: Lithic.tr("Open Accounts"), kind: "gold", glyph: "person" } ]
                     onActionTriggered: {
                         if (view.sourceMode) {
                             if (view.query !== "") searchField.text = ""
@@ -578,7 +580,7 @@ Item {
                 small: true
                 kind: "quiet"
                 text: "<"
-                accessibleName: "Previous page"
+                accessibleName: Lithic.tr("Previous page")
                 enabled: view.sourcePage > 1
                 onClicked: view.goToSourcePage(view.sourcePage - 1)
             }
@@ -600,8 +602,8 @@ Item {
                             kind: modelData.current ? "gold" : "quiet"
                             text: modelData.label
                             accessibleName: modelData.current
-                                ? "Page " + modelData.label + ", current"
-                                : "Go to page " + modelData.label
+                                ? Lithic.tr("Page %1, current").arg(modelData.label)
+                                : Lithic.tr("Go to page %1").arg(modelData.label)
                             onClicked: if (!modelData.current) view.goToSourcePage(modelData.page)
                         }
                         Label {
@@ -619,7 +621,7 @@ Item {
                 small: true
                 kind: "quiet"
                 text: ">"
-                accessibleName: "Next page"
+                accessibleName: Lithic.tr("Next page")
                 enabled: view.sourcePage < view.sourcePageCount
                 onClicked: view.goToSourcePage(view.sourcePage + 1)
             }
@@ -628,7 +630,7 @@ Item {
                 small: true
                 kind: "quiet"
                 text: ">>"
-                accessibleName: "Last page"
+                accessibleName: Lithic.tr("Last page")
                 enabled: view.sourcePage < view.sourcePageCount
                 onClicked: view.goToSourcePage(view.sourcePageCount)
             }

@@ -163,6 +163,14 @@ notices and dialog text keep it. The kanji gloss in Pages.js is the real
 Japanese word for the place; it shows only while the desktop's glosses are on.
 The full rules are in the desktop's `docs/lithic/copy.md`.
 
+## Translations
+
+The window uses the desktop's shared catalog (`i18n/`); the English string is
+the key. Wrap every visible or spoken string in `Lithic.tr("...")`, one key per
+sentence, with `%1` and `.arg()`, and two keys for singular and plural. The
+daemon and CLI stay English: list a message the window shows in `words.go` and
+draw it through `Hikari.say`.
+
 ## Adding a test
 
 `tests/tst_<name>.qml`, a `TestCase` with `when: windowShown`. Copy the fake

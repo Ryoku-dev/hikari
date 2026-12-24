@@ -36,14 +36,14 @@ PageView {
     // capture only: reach the browse, files dialog and key dialog states
     readonly property string captureState: hikari.capturing ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
 
-    sectionItems: [{name: "Games", item: gamesHead}].concat(game ? [{name: game.name, item: gameHead}] : [])
+    sectionItems: [{name: Lithic.tr("Games"), item: gamesHead}].concat(game ? [{name: game.name, item: gameHead}] : [])
 
     function refresh() { refreshMods() }
 
-    function say(text, action) { hikari.notify(text, action ? "Undo" : "", action) }
+    function say(text, action) { hikari.notify(text, action ? Lithic.tr("Undo") : "", action) }
     function fail(message) {
-        error = message
-        hikari.notify("Mods error: " + message)
+        error = Hikari.say(message)
+        hikari.notify(Lithic.tr("Mods error: %1").arg(Hikari.say(message)))
     }
 
     function profileOf(g) {
@@ -102,7 +102,7 @@ PageView {
         Hikari.call("mods.games", {}, result => {
             const match = (result.games ?? []).find(g => g.nexus_domain === link.domain)
             if (!match) {
-                hikari.notify("No game in the backend matches " + link.domain)
+                hikari.notify(Lithic.tr("No game in the backend matches %1").arg(link.domain))
                 return
             }
             hikari.navigate("mods/" + encodeURIComponent(match.id))
@@ -132,8 +132,8 @@ PageView {
     function configureFolder(g, path) {
         if (!g || !path) return
         Hikari.call("mods.configure", {game: g.id, path: path}, result => {
-            if (result.problems && result.problems.length > 0) fail(result.problems.join("; "))
-            else say(g.name + ": Folder saved")
+            if (result.problems && result.problems.length > 0) fail(result.problems.map(p => Hikari.say(p)).join("; "))
+            else say(Lithic.tr("%1: Folder saved").arg(g.name))
             refreshMods()
         }, message => fail(message))
     }
@@ -145,7 +145,7 @@ PageView {
         const domain = game.nexus_domain ?? ""
         if (account && !account.premium) {
             if (!domain) {
-                fail("This game has no Nexus domain, so the file page cannot be opened.")
+                fail(Lithic.tr("This game has no Nexus domain, so the file page cannot be opened."))
                 return
             }
             openExternal("https://www.nexusmods.com/" + domain + "/mods/" + filesDialog.modId
@@ -155,7 +155,7 @@ PageView {
             return
         }
         Hikari.call("mods.install", Object.assign({}, target, {mod_id: filesDialog.modId, file_id: file.file_id}),
-            () => say("Downloading " + file.name),
+            () => say(Lithic.tr("Downloading %1").arg(file.name)),
             message => fail(message))
     }
 
@@ -171,7 +171,7 @@ PageView {
                     null, message => fail(message))
             } else if (pollTimer.ticks >= 300) {
                 waiting = null
-                fail("Nothing arrived from the browser in 15 minutes; retry from the open Nexus tab if needed.")
+                fail(Lithic.tr("Nothing arrived from the browser in 15 minutes; retry from the open Nexus tab if needed."))
             }
         }, message => { waiting = null; fail(message) })
     }
@@ -222,7 +222,7 @@ PageView {
                 page.authUrl = ""
                 page.logLine = ""
                 if (data && data.ok) { page.revision += 1; page.refreshMods() }
-                else if (data && data.error) page.error = data.error
+                else if (data && data.error) page.error = Hikari.say(data.error)
             } else if (name === "daemon.state") {
                 if (data.state === "live") {
                     page.consumeLink()
@@ -242,9 +242,9 @@ PageView {
     }
 
     PageHeader {
-        lead: "Stage files cleanly before deploy."
+        lead: Lithic.tr("Stage files cleanly before deploy.")
         stateLine: page.status
-            ? (page.status.available ? page.readyCount + " ready" : "Backend offline")
+            ? (page.status.available ? Lithic.tr("%1 ready").arg(page.readyCount) : Lithic.tr("Backend offline"))
             : ""
     }
 
@@ -255,14 +255,14 @@ PageView {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Modding backend unavailable"; typeRole: "title" }
+            Label { text: Lithic.tr("Modding backend unavailable"); typeRole: "title" }
             BodyText { text: (page.status && page.status.reason) || ""; muted: true }
             BodyText {
-                text: "Hikari installs the Python packages inside its isolated tools directory once."
+                text: Lithic.tr("Hikari installs the Python packages inside its isolated tools directory once.")
                 muted: true
             }
             Action {
-                text: "Set up backend"
+                text: Lithic.tr("Set up backend")
                 primary: true
                 enabled: !page.busy
                 onClicked: Hikari.call("mods.setup", {})
@@ -277,13 +277,13 @@ PageView {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "Waiting for browser download"; typeRole: "title" }
+            Label { text: Lithic.tr("Waiting for browser download"); typeRole: "title" }
             BodyText { text: page.waiting ? page.waiting.label : ""; muted: true }
             BodyText {
-                text: "Click Mod Manager download on the open Nexus page; Hikari installs it once downloaded."
+                text: Lithic.tr("Click Mod Manager download on the open Nexus page; Hikari installs it once downloaded.")
                 muted: true
             }
-            Action { text: "Cancel"; kind: "quiet"; onClicked: page.waiting = null }
+            Action { text: Lithic.tr("Cancel"); kind: "quiet"; onClicked: page.waiting = null }
         }
     }
 
@@ -304,15 +304,15 @@ PageView {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: page.game ? "Action failed" : "Backend message"; typeRole: "title" }
+            Label { text: page.game ? Lithic.tr("Action failed") : Lithic.tr("Backend message"); typeRole: "title" }
             BodyText { text: page.error }
-            Action { text: "Dismiss"; kind: "quiet"; onClicked: page.error = "" }
+            Action { text: Lithic.tr("Dismiss"); kind: "quiet"; onClicked: page.error = "" }
         }
     }
 
-    SectionTitle { id: gamesHead; text: "Games"; index: 1; total: page.game ? 2 : 1 }
+    SectionTitle { id: gamesHead; text: Lithic.tr("Games"); index: 1; total: page.game ? 2 : 1 }
 
-    Waiting { objectName: "modsLoading"; active: page.loading; text: "Reading mods"; Layout.fillWidth: true }
+    Waiting { objectName: "modsLoading"; active: page.loading; text: Lithic.tr("Reading mods"); Layout.fillWidth: true }
 
     GameList {
         visible: !page.loading
@@ -328,8 +328,8 @@ PageView {
         visible: !page.loading && !page.game
         Layout.fillWidth: true
         glyph: "extension"
-        title: "Pick a game to manage mods"
-        body: "Select a configured game above to deploy profiles or browse Nexus."
+        title: Lithic.tr("Pick a game to manage mods")
+        body: Lithic.tr("Select a configured game above to deploy profiles or browse Nexus.")
     }
 
     SectionTitle {
@@ -370,7 +370,7 @@ PageView {
         id: folderPick
         objectName: "folderPick"
         property var target: null
-        title: "Choose the game folder"
+        title: Lithic.tr("Choose the game folder")
         onAccepted: page.configureFolder(target, Hikari.localPath(selectedFolder))
     }
 

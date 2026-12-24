@@ -39,9 +39,9 @@ ColumnLayout {
     Component.onCompleted: Qt.callLater(reload)
 
     Panel {
-        title: "Dry-run launch command"
+        title: Lithic.tr("Dry-run launch command")
         BodyText {
-            text: "Exact argv and environment Hikari builds without starting the process."
+            text: Lithic.tr("Exact argv and environment Hikari builds without starting the process.")
             muted: true
         }
         Plaque {
@@ -49,11 +49,11 @@ ColumnLayout {
             kind: "quiet"
             small: true
             glyph: "content_copy"
-            text: "Copy"
+            text: Lithic.tr("Copy")
             objectName: "copyCommand"
             onClicked: {
                 Hikari.copy((tab.plan?.argv || []).map(Format.shellQuote).join(" "))
-                hikari.notify("Command copied")
+                hikari.notify(Lithic.tr("Command copied"))
             }
         }
         Label {
@@ -68,29 +68,29 @@ ColumnLayout {
                 ? [JSON.stringify(tab.plan.argv), ""]
                     .concat(Object.entries(tab.plan.env ?? {}).map(entry => entry[0] + "=" + entry[1]))
                     .join("\n")
-                : "No dry-run output available."
+                : Lithic.tr("No dry-run output available.")
         }
     }
 
     Panel {
-        title: "Last run output"
+        title: Lithic.tr("Last run output")
         BodyText {
             text: tab.log
-                ? (tab.log.running ? "Running" : "Exit " + tab.log.exit_code)
-                    + (tab.log.mod_stop ? " · " + tab.log.mod_stop.message : "")
-                : "Recent stdout and stderr captured during launch."
+                ? (tab.log.running ? Lithic.tr("Running") : Lithic.tr("Exit %1").arg(tab.log.exit_code))
+                    + (tab.log.mod_stop ? " · " + Hikari.say(tab.log.mod_stop.message) : "")
+                : Lithic.tr("Recent stdout and stderr captured during launch.")
             muted: true
         }
         Plaque {
             kind: "quiet"
             small: true
             glyph: "refresh"
-            text: "Refresh"
+            text: Lithic.tr("Refresh")
             objectName: "refreshLog"
             onClicked: tab.refreshLog()
         }
         LogBlock {
-            text: (tab.log?.lines || []).length ? tab.log.lines.join("\n") : "No run output recorded yet."
+            text: (tab.log?.lines || []).length ? tab.log.lines.join("\n") : Lithic.tr("No run output recorded yet.")
         }
     }
 

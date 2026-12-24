@@ -30,11 +30,19 @@ QtObject {
     signal event(string name, var data)
     signal notice(string text)
 
+    // The daemon and the CLI speak English; what the daemon says is translated
+    // here, where it is drawn (window/words.go). The tests' bridge has no say.
+    function say(text) { return text && bridge && bridge.say ? bridge.say(text) : text || "" }
+    // Store ids are names, except these two, which are plain words.
+    function storeName(id) {
+        return id === "local" ? Lithic.tr("local") : id === "sources" ? Lithic.tr("sources") : id || ""
+    }
+
     // timeoutMs is optional; it raises the reply deadline for calls that
     // wait for a person (a browser login). 0 keeps the client default.
     function call(method, params, done, failed, timeoutMs) {
         if (!bridge) {
-            if (failed) failed("The native bridge is not ready.")
+            if (failed) failed(Lithic.tr("The native bridge is not ready."))
             return
         }
         const id = ++serial
@@ -65,6 +73,7 @@ QtObject {
         target: api.bridge
         function onResponse(id, data, problem) {
             const job = api.pending.get(id)
+            problem = api.say(problem)
             api.pending.delete(id)
             if (!job) return
             // A page may have closed while its query was in flight.

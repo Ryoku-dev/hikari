@@ -21,7 +21,7 @@ Panel {
 
     function toggle(source, enabled) {
         Hikari.call("scan.set", {source: source.id, enabled: enabled}, () => {
-            hikari.notify(source.name + (enabled ? " source turned on" : " source turned off"))
+            hikari.notify((enabled ? Lithic.tr("%1 source turned on") : Lithic.tr("%1 source turned off")).arg(source.name))
             load()
         }, err => {
             error = err
@@ -34,8 +34,8 @@ Panel {
         Layout.fillWidth: true
         first: true
         stacked: true
-        title: "Game sources"
-        detail: "Games already installed in these launchers show up in the library. Turn a source off to hide its games"
+        title: Lithic.tr("Game sources")
+        detail: Lithic.tr("Games already installed in these launchers show up in the library. Turn a source off to hide its games")
     }
     Repeater {
         model: panel.sources
@@ -43,7 +43,7 @@ Panel {
             required property var modelData
             Layout.fillWidth: true
             title: modelData.name
-            detail: modelData.found ? "Found on this machine" : "Not found"
+            detail: modelData.found ? Lithic.tr("Found on this machine") : Lithic.tr("Not found")
             Toggle {
                 objectName: "sourceToggle_" + modelData.id
                 checked: modelData.enabled
