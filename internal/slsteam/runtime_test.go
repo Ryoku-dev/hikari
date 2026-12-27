@@ -85,10 +85,19 @@ func TestRuntimeBaseAndContractPrivacy(t *testing.T) {
 		t.Fatal("PrepareContract replaced an existing private contract file")
 	}
 
-	// non-private file gets replaced
+	// non-private file gets replaced (keep an fd open so the OS cannot
+	// recycle the unlinked inode number immediately on ext4/tmpfs)
+	if err := os.WriteFile(path, []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	oldFile, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldFile.Close()
 	if _, err := PrepareContract(); err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +110,13 @@ func TestRuntimeBaseAndContractPrivacy(t *testing.T) {
 	}
 	if inodeOf(t, path) == firstInode {
 		t.Fatal("non-private contract file was reused instead of replaced")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("replaced contract file kept old contents: %q", data)
 	}
 
 	// symlink at the contract path: refused, never followed
