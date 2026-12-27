@@ -1157,6 +1157,7 @@ func sourcesCmd(args []string) error {
 		fs := flag.NewFlagSet("sources catalog", flag.ExitOnError)
 		c := addCommon(fs)
 		url := fs.String("url", "", "restrict to one source")
+		mode := fs.String("mode", "", "filter by download mode (all, auto, torrent, direct, browser)")
 		offset := fs.Int("offset", 0, "page offset")
 		limit := fs.Int("limit", 60, "page size")
 		if err := fs.Parse(reorderFlags(fs, rest)); err != nil {
@@ -1169,6 +1170,9 @@ func sourcesCmd(args []string) error {
 		}
 		if *url != "" {
 			params["url"] = *url
+		}
+		if *mode != "" {
+			params["mode"] = *mode
 		}
 		var raw json.RawMessage
 		if err := dial(c).Call("sources.catalog", params, &raw); err != nil {
@@ -1270,6 +1274,13 @@ func sourcesCmd(args []string) error {
 					Source     string   `json:"source"`
 					UploadDate string   `json:"upload_date"`
 					URIs       []string `json:"uris"`
+					Mirrors    []struct {
+						URI   string `json:"uri"`
+						Label string `json:"label"`
+						Mode  string `json:"mode"`
+						Auto  bool   `json:"auto"`
+						Group int    `json:"group"`
+					} `json:"mirrors"`
 				} `json:"download_options"`
 			} `json:"game"`
 		}
@@ -1305,8 +1316,22 @@ func sourcesCmd(args []string) error {
 				fmt.Printf(" (%s)", strings.Join(meta, ", "))
 			}
 			fmt.Println()
-			for _, u := range o.URIs {
-				fmt.Printf("    %s\n", u)
+			if len(o.Mirrors) > 0 {
+				for mi, m := range o.Mirrors {
+					tag := m.Mode
+					if !m.Auto {
+						tag = "browser"
+					}
+					if m.Group > 0 {
+						fmt.Printf("    (%d) [%s · %s · group %d] %s\n", mi, m.Label, tag, m.Group, m.URI)
+					} else {
+						fmt.Printf("    (%d) [%s · %s] %s\n", mi, m.Label, tag, m.URI)
+					}
+				}
+			} else {
+				for _, u := range o.URIs {
+					fmt.Printf("    %s\n", u)
+				}
 			}
 		}
 		return nil
@@ -1316,6 +1341,8 @@ func sourcesCmd(args []string) error {
 		c := addCommon(fs)
 		option := fs.Int("option", -1, "index of the download option to use")
 		byName := fs.String("option-by", "", "or pick the option by name")
+		mirror := fs.Int("mirror", -1, "0-based mirror index inside the option")
+		uri := fs.String("uri", "", "explicit mirror URI inside the option")
 		url := fs.String("url", "", "restrict to one source")
 		noAdd := fs.Bool("no-add", false, "download only, do not add to the library")
 		follow := fs.Bool("follow", false, "stream download progress")
@@ -1324,7 +1351,7 @@ func sourcesCmd(args []string) error {
 		}
 		pos := fs.Args()
 		if len(pos) < 1 {
-			return fmt.Errorf("usage: hikari sources download <id> [--option N | --option-by NAME] [--url URL] [--no-add] [--follow]")
+			return fmt.Errorf("usage: hikari sources download <id> [--option N | --option-by NAME] [--mirror N | --uri URI] [--url URL] [--no-add] [--follow]")
 		}
 		params := map[string]any{"id": pos[0]}
 		if *option >= 0 {
@@ -1332,6 +1359,11 @@ func sourcesCmd(args []string) error {
 		}
 		if *byName != "" {
 			params["option_by"] = *byName
+		}
+		if *uri != "" {
+			params["uri"] = *uri
+		} else if *mirror >= 0 {
+			params["mirror"] = *mirror
 		}
 		if *url != "" {
 			params["url"] = *url

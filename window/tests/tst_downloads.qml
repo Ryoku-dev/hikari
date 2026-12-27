@@ -234,4 +234,33 @@ TestCase {
         verify(!Lib.LibraryData.installs["gog/g2"], "Dismiss left the failed job in the shared store")
         win.close()
     }
+
+    function test_sourceProgressShowsAndCancels() {
+        const win = createTemporaryObject(app, testCase)
+        const srcUrl = "https://example.test/cat.json"
+        const rawId = "night-watermill"
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: rawId, game_id: rawId, title: "A Night at the Watermill",
+            source: "GOG", source_url: srcUrl, state: "running", phase: "download",
+            percent: 12.0, bytes_done: 114 * 1024 * 1024, bytes_total: 952 * 1024 * 1024,
+            speed: 4 * 1024 * 1024, eta: 205
+        }))
+        const jobKey = "install-sources/" + srcUrl + "/" + rawId
+        const row = findChild(win.contentItem, jobKey)
+        verify(row, "external source download did not appear on Activity")
+        tryVerify(() => findText(row, "A Night at the Watermill"))
+        verify(findTextWith(row, "12.0%"))
+        verify(findTextWith(row, "4.0 MiB/s"))
+        verify(findTextWith(row, "ETA 3m 25s"))
+        findButton(row, "Cancel").clicked()
+        tryVerify(() => called("game.install.cancel").length === 1)
+        const cancel = JSON.parse(called("game.install.cancel")[0][1])
+        compare(cancel.store, "sources")
+        compare(cancel.id, srcUrl + "/" + rawId)
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: rawId, game_id: rawId, source_url: srcUrl, state: "canceled"
+        }))
+        tryVerify(() => !findChild(win.contentItem, jobKey))
+        win.close()
+    }
 }

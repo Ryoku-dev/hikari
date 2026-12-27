@@ -14,11 +14,11 @@ GridView {
     readonly property real minTile: 176
     readonly property int columns: Math.max(1, Math.floor((width + gap) / (minTile + gap)))
     // the same metric GameTile lays out by, so a cell holds one tile and a gap
-    readonly property real metaHeight: LithicTokens.space.s3 * 2
-        + Lithic.typeStyle("row").lineHeight * 2 + LithicTokens.space.s2
+    readonly property real metaHeight: LithicTokens.space.s2 * 2 + 4
+        + Lithic.typeStyle("row").lineHeight * 2 + LithicTokens.space.s1
         + Lithic.typeStyle("monoSm").lineHeight
     function tileHeight(w) {
-        return 6 + Math.round((w - 12) * 4 / 3) + 12 + metaHeight
+        return 4 + Math.round((w - 8) * 4 / 3) + metaHeight
     }
 
     model: games

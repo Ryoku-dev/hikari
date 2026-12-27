@@ -279,6 +279,7 @@ func TestStopSteamSkipsWrapperAndShimLaunchers(t *testing.T) {
 }
 
 func TestDownloadFallsBackToManifestPathOnMirror(t *testing.T) {
+	t.Setenv("HIKARI_RYOGET", "0")
 	payload := []byte("slsteam-release-payload")
 	sum := sha256.Sum256(payload)
 	sha := hex.EncodeToString(sum[:])

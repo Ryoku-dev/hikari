@@ -23,6 +23,7 @@ TestCase {
         property var scanSources: []
         property var hold: ({})
         property var pending: ({})
+        property bool hubcapEnabled: false
         signal response(int id, string data, string problem)
         signal daemonEvent(string name, string data)
         signal appearanceChanged()
@@ -35,6 +36,7 @@ TestCase {
             if (method === "daemon.status") {
                 response(id, JSON.stringify({version: "0.9.4", commit: "abc123", uptime_seconds: 3725,
                                              socket: "/run/user/1000/hikari.sock", stores: [],
+                                             hubcap_enabled: hubcapEnabled,
                                              engines: {legendary: {available: true, version: "0.7.3"},
                                                        wine: {available: false}}}), "")
                 return
@@ -62,13 +64,17 @@ TestCase {
             if (method === "settings.setSecret") { secretSet = true; response(id, "{}", ""); return }
             if (method === "settings.deleteSecret") { secretSet = false; response(id, "{}", ""); return }
             if (method === "scan.sources") {
-                response(id, JSON.stringify({sources: scanSources}), "")
+                response(id, JSON.stringify({sources: scanSources, hubcap: hubcapEnabled}), "")
                 return
             }
             if (method === "scan.set") {
                 const p = JSON.parse(params)
-                scanSources = scanSources.map(s => s.id === p.source
-                    ? Object.assign({}, s, {enabled: p.enabled}) : s)
+                if (p.source === "hubcap") {
+                    hubcapEnabled = !!p.enabled
+                } else {
+                    scanSources = scanSources.map(s => s.id === p.source
+                        ? Object.assign({}, s, {enabled: p.enabled}) : s)
+                }
                 response(id, JSON.stringify({source: p.source, enabled: p.enabled}), "")
                 return
             }
@@ -126,6 +132,7 @@ TestCase {
             {id: "lutris", name: "Lutris", found: true, enabled: true},
             {id: "bottles", name: "Bottles", found: false, enabled: true}
         ]
+        nativeBridge.hubcapEnabled = false
         nativeBridge.hold = {}
         nativeBridge.pending = {}
     }
@@ -197,6 +204,30 @@ TestCase {
         compare(sent.enabled, false)
         // The panel reloads; the recreated switch reads the new state.
         tryVerify(() => { const t = findToggle(); return t && t.checked === false })
+        win.close()
+    }
+
+    // HubcapDB is hidden by default and toggled under Game sources > Advanced.
+    function test_hubcapAdvancedToggle() {
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findText(win.contentItem, "TwinTail"))
+        compare(Frame.Hikari.hubcapEnabled, false)
+        const adv = findChild(win.contentItem, "sourcesAdvanced")
+        verify(adv)
+        compare(adv.open, false)
+        adv.open = true
+        verify(findText(adv, "Enable the big ones"))
+        verify(findText(adv, "Enables EXTRA 3rd party sources"))
+        const toggle = findChild(adv, "sourceToggle_hubcap")
+        verify(toggle)
+        verify(toggle.width > 0)
+        compare(toggle.checked, false)
+        toggle.click()
+        tryVerify(() => called("scan.set").length === 1)
+        const sent = JSON.parse(called("scan.set")[0][1])
+        compare(sent.source, "hubcap")
+        compare(sent.enabled, true)
+        tryCompare(Frame.Hikari, "hubcapEnabled", true)
         win.close()
     }
 

@@ -92,8 +92,19 @@ def _setup() -> None:
         raise BridgeError(
             "config",
             "the modding backend was not unpacked; run `hikari mods setup`")
-    if EXT:
-        os.environ["AMETHYST_FILEGRAPH_EXTENSION"] = EXT
+    ext = EXT
+    if not ext or not os.path.isfile(ext):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for candidate in ("amethyst_filegraph.abi3.so", "amethyst_filegraph.so"):
+            p = os.path.join(root, candidate)
+            if os.path.isfile(p):
+                ext = p
+                break
+    if ext and os.path.isfile(ext):
+        os.environ["AMETHYST_FILEGRAPH_EXTENSION"] = ext
+        ext_dir = os.path.dirname(ext)
+        if ext_dir and ext_dir not in sys.path:
+            sys.path.insert(0, ext_dir)
     if SRC not in sys.path:
         sys.path.insert(0, SRC)
     missing = [name for name in REQUIRED_MODULES

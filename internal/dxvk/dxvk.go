@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"hikari/internal/archive"
+	"hikari/internal/ryoget"
 )
 
 type Tool string
@@ -183,6 +184,19 @@ func (i *Installer) latest(ctx context.Context, sp spec) (version, url string, s
 }
 
 func (i *Installer) download(ctx context.Context, url, dest string, size int64) error {
+	if ryoget.ShouldUse(i.Client) {
+		if err := ryoget.DownloadFile(ctx, url, dest, 0, nil); err == nil {
+			if size > 0 {
+				if st, serr := os.Stat(dest); serr == nil && st.Size() != size {
+					os.Remove(dest)
+					return fmt.Errorf("download %s: got %d bytes, release says %d", url, st.Size(), size)
+				}
+			}
+			return nil
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

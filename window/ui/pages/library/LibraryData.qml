@@ -62,6 +62,13 @@ QtObject {
     function stateText(game, install, run) {
         let text = game.installed ? (game.install_size || Lithic.tr("Installed"))
             : (game.store === "hubcap" ? Lithic.tr("Install") : Lithic.tr("Available"))
+        if (!game.installed && game.store === "sources" && game.metadata) {
+            const m = game.metadata
+            if (m.browser_only === "true") text = Lithic.tr("Browser")
+            else if (m.has_magnet === "true" && m.has_direct === "true") text = Lithic.tr("Torrent · Direct")
+            else if (m.has_magnet === "true") text = Lithic.tr("Torrent")
+            else if (m.has_direct === "true") text = Lithic.tr("Direct")
+        }
         if (run) text = Lithic.tr("Running")
         else if (install && install.state === "failed") text = Lithic.tr("Failed")
         else if (install) text = typeof install.percent === "number" ? Math.round(install.percent) + "%" : Lithic.tr("Installing")
@@ -146,6 +153,56 @@ QtObject {
                 state: value.state === "error" ? "failed" : "downloading"
             })
             if (value.percent === null || value.percent === undefined) mapped.percent = null
+            next[k] = mapped
+        }
+        installs = next
+    }
+
+    function _fmtBytes(n) {
+        if (!(n > 0)) return ""
+        const units = ["B", "KiB", "MiB", "GiB", "TiB"]
+        let i = 0, v = n
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+        return (i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i]
+    }
+    function _fmtEta(sec) {
+        if (!(sec >= 0)) return ""
+        const s = Math.floor(sec)
+        if (s < 60) return s + "s"
+        const m = Math.floor(s / 60)
+        if (m < 60) return m + "m " + (s % 60) + "s"
+        return Math.floor(m / 60) + "h " + (m % 60) + "m"
+    }
+
+    // sources.progress carries {id, source_url, title, state, phase, percent,
+    // bytes_done, bytes_total, speed?, eta?, message?}. Map its job id to
+    // source_url + "/" + id so Activity's Cancel calls game.install.cancel
+    // with the exact key registered in d.jobs.
+    function applySourceProgress(value) {
+        if (!value) return
+        const rawId = String(value.game_id || value.id || "")
+        if (!rawId) return
+        const jobId = value.source_url ? (value.source_url + "/" + rawId) : rawId
+        const k = key("sources", jobId)
+        const next = Object.assign({}, installs)
+        if (value.state === "done" || value.state === "canceled") {
+            delete next[k]
+        } else {
+            const cur = installs[k] || {}
+            const done = _fmtBytes(value.bytes_done)
+            const total = _fmtBytes(value.bytes_total)
+            const bytes = done && total ? (done + " / " + total) : (done || "")
+            const mapped = Object.assign({}, cur, {
+                store: "sources",
+                id: jobId,
+                title: value.title || value.option_title || rawId,
+                state: value.state === "error" ? "failed" : (value.phase || "downloading"),
+                percent: typeof value.percent === "number" ? value.percent : null,
+                bytes: bytes,
+                eta: typeof value.eta === "number" && value.eta >= 0 ? _fmtEta(value.eta) : "",
+                down_speed: typeof value.speed === "number" && value.speed > 0 ? value.speed / (1024 * 1024) : -1,
+                message: value.message || ""
+            })
             next[k] = mapped
         }
         installs = next
@@ -290,6 +347,7 @@ QtObject {
             else if (name === "game.state") data.applyState(value)
             else if (name === "sources.cover") data.applyCover(value)
             else if (name === "hubcap.progress") data.applyHubcapProgress(value)
+            else if (name === "sources.progress") data.applySourceProgress(value)
             else if (name === "hubcap.cover") data.applyHubcapCover(value)
             else if (name === "daemon.state" && value.state === "live") data.load()
         }

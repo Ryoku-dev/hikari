@@ -14,6 +14,11 @@ Item {
 
     property var game: null
     property string variant: "cover" // cover | banner | thumb
+    property bool showFallbackText: true
+    // Optional fixed decode dimensions so animated containers (like Shelf preview)
+    // never re-decode the image on every frame while resizing.
+    property int decodeWidth: 0
+    property int decodeHeight: 0
 
     readonly property real ratio: variant === "banner" ? 16 / 9 : variant === "thumb" ? 1 : 3 / 4
     readonly property string raw: {
@@ -30,6 +35,7 @@ Item {
         return "file://" + raw
     }
     readonly property bool thumb: variant === "thumb"
+    readonly property url resolvedSource: picture.status === Image.Ready ? picture.source : ""
 
     implicitWidth: 200
     implicitHeight: Math.round(width / ratio)
@@ -49,7 +55,7 @@ Item {
 
         Item {
             anchors.fill: parent
-            visible: picture.status !== Image.Ready
+            visible: picture.status !== Image.Ready && picture.implicitWidth <= 0
 
             Hatch { anchors.fill: parent; visible: Lithic.style.look.engraved }
 
@@ -63,7 +69,7 @@ Item {
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: LithicTokens.space.s2
-                visible: !art.thumb
+                visible: !art.thumb && art.showFallbackText
                 spacing: LithicTokens.space.s2
                 Row {
                     spacing: 5
@@ -92,12 +98,19 @@ Item {
             id: picture
             anchors.fill: parent
             source: art.source
-            visible: status === Image.Ready
+            retainWhileLoading: true
+            opacity: status === Image.Ready || implicitWidth > 0 ? 1 : 0
+            visible: opacity > 0
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
-            sourceSize.width: Math.min(1024, Math.ceil(art.width * Screen.devicePixelRatio))
-            sourceSize.height: Math.min(1024, Math.ceil(art.height * Screen.devicePixelRatio))
+            sourceSize.width: art.decodeWidth > 0
+                ? art.decodeWidth
+                : Math.min(1024, Math.ceil(Math.max(1, art.width) * Screen.devicePixelRatio))
+            sourceSize.height: art.decodeHeight > 0
+                ? art.decodeHeight
+                : Math.min(1024, Math.ceil(Math.max(1, art.height) * Screen.devicePixelRatio))
+            ChiselNumberBehavior on opacity { duration: Lithic.style.motion.hoverIn }
         }
     }
 }

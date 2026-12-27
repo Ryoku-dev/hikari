@@ -3,10 +3,10 @@ import QtQuick.Layouts
 import Lithic
 import ".."
 
-// Hydra-style external download sources: JSON catalogs the reader adds by URL,
-// searched across every source, with downloads that the daemon fetches,
-// extracts and adds to the local library. The page never talks to a hoster
-// itself; it only calls the sources.* RPCs and follows sources.progress.
+// Hydra-style external download sources: Search-First Split Catalog Workspace.
+// Unified search command bar at top, asymmetric 58/42 split below putting
+// subscribed catalogs + search hits on the left and the Add Catalog intake
+// card on the right (with only ONE gold primary CTA on screen).
 PageView {
     id: page
 
@@ -19,12 +19,10 @@ PageView {
     property var hits: []
     property bool searching: false
     property bool searched: false
-    // Latest progress per game id: {id, title, source, state, phase, percent,
-    // bytes_done, bytes_total, message}.
     property var downloads: ({})
-    // A source being refreshed or removed, keyed by url.
     property var busy: ({})
 
+    readonly property bool split: width >= 780
     readonly property var downloadKeys: Object.keys(downloads)
     readonly property int totalGames: sources.reduce((sum, s) => sum + (s.game_count || 0), 0)
     readonly property string captureState: hikari.capturing ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
@@ -207,6 +205,13 @@ PageView {
             {label: Lithic.tr("Sources"), value: page.sources.length},
             {label: Lithic.tr("Games"), value: page.totalGames}
         ]
+
+        Action {
+            text: Lithic.tr("Refresh")
+            kind: "quiet"
+            glyph: "refresh"
+            onClicked: page.load()
+        }
     }
 
     Waiting { objectName: "sourcesLoading"; active: page.loading; text: Lithic.tr("Reading sources"); Layout.fillWidth: true }
@@ -229,227 +234,270 @@ PageView {
         }
     }
 
-    SectionTitle { text: Lithic.tr("Catalogs"); index: 1; total: 3 }
-
-    Slab {
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        ColumnLayout {
+    // Unified Search Command Bar at top (tonal CTA so Add source keeps the single gold button)
+    SpecimenCard {
+        accentEdge: "none"
+        inset: LithicTokens.space.s3
+        RowLayout {
             width: parent.width
-            spacing: LithicTokens.space.s3
+            spacing: LithicTokens.space.s2
             Field {
-                id: urlField
-                objectName: "sourceUrl"
+                id: queryField
+                objectName: "sourcesQuery"
                 Layout.fillWidth: true
-                label: Lithic.tr("Catalog URL")
-                placeholderText: "https://example.test/catalog.json"
-                onAccepted: page.addSource()
+                label: Lithic.tr("Game title")
+                placeholderText: Lithic.tr("Search every source")
+                onAccepted: page.search()
             }
-            Field {
-                id: nameField
-                objectName: "sourceName"
-                Layout.fillWidth: true
-                label: Lithic.tr("Name (optional)")
-                placeholderText: Lithic.tr("My catalog")
-                onAccepted: page.addSource()
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: LithicTokens.space.s3
-                BodyText {
-                    muted: true
-                    text: Lithic.tr("A JSON catalog of games, each offering magnet or http(s) download options. Hikari fetches, extracts and adds the game to your library.")
-                }
-                Action {
-                    objectName: "sourceAdd"
-                    text: Lithic.tr("Add source")
-                    primary: true
-                    busy: page.adding
-                    onClicked: page.addSource()
-                }
+            Plaque {
+                objectName: "sourcesSearch"
+                Layout.alignment: Qt.AlignBottom
+                kind: page.sources.length > 0 ? "line" : "tonal"
+                glyph: "search"
+                text: Lithic.tr("Search")
+                busy: page.searching
+                onClicked: page.search()
             }
         }
     }
 
-    Panel {
-        visible: page.sources.length > 0
-        spacingInside: 0
-        Repeater {
-            model: page.sources
-            SettingRow {
-                id: sourceRow
-                required property var modelData
-                required property int index
-                readonly property string url: modelData.url
-                readonly property bool working: !!page.busy[url]
-                readonly property int count: modelData.game_count || 0
-                objectName: "source-" + index
-                Layout.fillWidth: true
-                first: index === 0
-                title: modelData.name || url
-                detail: url + " · " + (count === 1 ? Lithic.tr("1 game") : Lithic.tr("%1 games").arg(count))
-                Action {
-                    text: Lithic.tr("Refresh")
-                    kind: "line"
-                    glyph: "refresh"
-                    busy: sourceRow.working
-                    onClicked: page.refreshSource(sourceRow.url)
-                }
-                Action {
-                    text: Lithic.tr("Remove")
-                    kind: "quiet"
-                    enabled: !sourceRow.working
-                    onClicked: page.removeSource(sourceRow.url)
-                }
-            }
-        }
-    }
-
-    Empty {
-        visible: !page.loading && page.sources.length === 0
-        Layout.fillWidth: true
-        glyph: "cloud_download"
-        title: Lithic.tr("No download sources yet")
-        body: Lithic.tr("Add a JSON catalog URL above to search its games and download them here.")
-    }
-
-    SectionTitle { text: Lithic.tr("Search"); index: 2; total: 3 }
-
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        spacing: LithicTokens.space.s2
-        Field {
-            id: queryField
-            objectName: "sourcesQuery"
-            Layout.fillWidth: true
-            label: Lithic.tr("Game title")
-            placeholderText: Lithic.tr("Search every source")
-            onAccepted: page.search()
-        }
-        Plaque {
-            objectName: "sourcesSearch"
-            Layout.alignment: Qt.AlignBottom
-            glyph: "search"
-            text: Lithic.tr("Search")
-            busy: page.searching
-            onClicked: page.search()
-        }
-    }
-
+    // Search results band (renders directly under search when populated)
     BodyText {
         visible: page.searched && !page.searching && page.hits.length === 0
         muted: true
         text: Lithic.tr("No games matched “%1”.").arg(page.query)
     }
 
-    Repeater {
-        model: page.hits
-        Slab {
-            id: hit
-            required property var modelData
-            required property int index
-            readonly property var game: modelData.game || ({})
-            readonly property string sourceUrl: modelData.source_url || ""
-            readonly property string key: page.downloadKey(sourceUrl, game.id || "")
-            readonly property var progress: page.downloads[key] || null
-            readonly property bool active: !!progress && progress.state === "running"
-            objectName: "hit-" + index
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            tone: progress && progress.state === "error" ? "failed"
-                : progress && progress.state === "done" ? "alive" : ""
-            ColumnLayout {
-                width: parent.width
-                spacing: LithicTokens.space.s2
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
+    ColumnLayout {
+        visible: page.hits.length > 0
+        Layout.fillWidth: true
+        spacing: LithicTokens.space.s2
+        SectionTitle { text: Lithic.tr("Search") }
+        Repeater {
+            model: page.hits
+            SpecimenCard {
+                id: hit
+                required property var modelData
+                required property int index
+                readonly property var game: modelData.game || ({})
+                readonly property string sourceUrl: modelData.source_url || ""
+                readonly property string key: page.downloadKey(sourceUrl, game.id || "")
+                readonly property var progress: page.downloads[key] || null
+                readonly property bool active: !!progress && progress.state === "running"
+                objectName: "hit-" + index
+                accentEdge: "none"
+                inset: LithicTokens.space.s3
+                ColumnLayout {
+                    width: parent.width
                     spacing: LithicTokens.space.s2
-                    Label {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: hit.game.title || hit.game.id
-                        typeRole: "title"
-                        wrapMode: Text.Wrap
+                        Layout.minimumWidth: 0
+                        spacing: LithicTokens.space.s2
+                        Label {
+                            Layout.fillWidth: true
+                            text: hit.game.title || hit.game.id
+                            typeRole: "title"
+                            wrapMode: Text.Wrap
+                        }
+                        Claim { text: hit.modelData.source; tone: "idle" }
                     }
-                    Claim { text: hit.modelData.source; tone: "idle" }
-                }
-                BodyText {
-                    visible: !!hit.game.description
-                    text: hit.game.description || ""
-                    muted: true
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    visible: (hit.game.download_options || []).length > 0
-                    spacing: LithicTokens.space.s2
-                    Repeater {
-                        model: hit.game.download_options || []
-                        Plaque {
-                            required property var modelData
-                            required property int index
-                            readonly property string label: (modelData.title || modelData.name || Lithic.tr("Option %1").arg(index + 1))
-                                + (modelData.size ? " · " + modelData.size : "")
-                            objectName: "option-" + hit.index + "-" + index
-                            small: true
-                            kind: "line"
-                            glyph: "download"
-                            text: label
-                            enabled: !hit.active
-                            onClicked: page.startDownload(hit.game.id, hit.game.title, index, hit.sourceUrl)
+                    BodyText {
+                        visible: !!hit.game.description
+                        text: hit.game.description || ""
+                        muted: true
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        visible: (hit.game.download_options || []).length > 0
+                        spacing: LithicTokens.space.s2
+                        Repeater {
+                            model: hit.game.download_options || []
+                            Plaque {
+                                required property var modelData
+                                required property int index
+                                readonly property string label: (modelData.title || modelData.name || Lithic.tr("Option %1").arg(index + 1))
+                                    + (modelData.size ? " · " + modelData.size : "")
+                                objectName: "option-" + hit.index + "-" + index
+                                small: true
+                                kind: "tonal"
+                                glyph: "download"
+                                text: label
+                                enabled: !hit.active
+                                onClicked: page.startDownload(hit.game.id, hit.game.title, index, hit.sourceUrl)
+                            }
                         }
                     }
-                }
-                RowLayout {
-                    visible: !!hit.progress
-                    Layout.fillWidth: true
-                    spacing: LithicTokens.space.s2
-                    Label {
+                    RowLayout {
+                        visible: !!hit.progress
                         Layout.fillWidth: true
-                        text: page.progressText(hit.progress)
-                        typeRole: "detail"
-                        inkRole: "fg2"
-                        wrapMode: Text.Wrap
-                    }
-                    Action {
-                        visible: !!hit.progress && !hit.active
-                        text: Lithic.tr("Dismiss")
-                        kind: "quiet"
-                        onClicked: page.dismiss(hit.key)
+                        spacing: LithicTokens.space.s2
+                        Label {
+                            Layout.fillWidth: true
+                            text: page.progressText(hit.progress)
+                            typeRole: "detail"
+                            inkRole: "fg2"
+                            wrapMode: Text.Wrap
+                        }
+                        Action {
+                            visible: !!hit.progress && hit.progress.state === "error" && !!hit.progress.browser_url
+                            text: Lithic.tr("Open in browser")
+                            kind: "line"
+                            glyph: "open_in_new"
+                            onClicked: Hikari.openUrl(hit.progress.browser_url)
+                        }
+                        Action {
+                            visible: !!hit.progress && !hit.active
+                            text: Lithic.tr("Dismiss")
+                            kind: "quiet"
+                            onClicked: page.dismiss(hit.key)
+                        }
                     }
                 }
             }
         }
     }
 
-    SectionTitle {
-        visible: page.downloadKeys.length > 0
-        text: Lithic.tr("Downloads")
-        index: 3
-        total: 3
-    }
+    // Asymmetric 58/42 Lower Split: Subscribed Catalog Ledger (left) + Add Catalog Intake Card (right)
+    GridLayout {
+        Layout.fillWidth: true
+        columns: page.split ? 2 : 1
+        columnSpacing: LithicTokens.space.s4
+        rowSpacing: LithicTokens.space.s4
 
-    Panel {
-        visible: page.downloadKeys.length > 0
-        spacingInside: 0
-        Repeater {
-            model: page.downloadKeys
-            SettingRow {
-                id: dlRow
-                required property string modelData
-                required property int index
-                readonly property var progress: page.downloads[modelData] || ({})
-                readonly property bool active: progress.state === "running"
-                objectName: "download-" + modelData
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 58
+            Layout.alignment: Qt.AlignTop
+            spacing: Lithic.style.size.slabTitleGap
+
+            SectionTitle { text: Lithic.tr("Catalogs"); index: 1; total: 2 }
+
+            Panel {
+                visible: page.sources.length > 0
+                spacingInside: 0
+                Repeater {
+                    model: page.sources
+                    SettingRow {
+                        id: sourceRow
+                        required property var modelData
+                        required property int index
+                        readonly property string url: modelData.url
+                        readonly property bool working: !!page.busy[url]
+                        readonly property int count: modelData.game_count || 0
+                        objectName: "source-" + index
+                        Layout.fillWidth: true
+                        first: index === 0
+                        title: modelData.name || url
+                        detail: url + " · " + (count === 1 ? Lithic.tr("1 game") : Lithic.tr("%1 games").arg(count))
+                        Action {
+                            text: Lithic.tr("Refresh")
+                            kind: "tonal"
+                            glyph: "refresh"
+                            busy: sourceRow.working
+                            onClicked: page.refreshSource(sourceRow.url)
+                        }
+                        Action {
+                            text: Lithic.tr("Remove")
+                            kind: "quiet"
+                            enabled: !sourceRow.working
+                            onClicked: page.removeSource(sourceRow.url)
+                        }
+                    }
+                }
+            }
+
+            Slab {
+                visible: !page.loading && page.sources.length === 0
                 Layout.fillWidth: true
-                first: index === 0
-                title: progress.title || modelData
-                detail: page.progressText(progress)
-                Action {
-                    visible: !dlRow.active
-                    text: Lithic.tr("Dismiss")
-                    kind: "quiet"
-                    onClicked: page.dismiss(dlRow.modelData)
+                inset: LithicTokens.space.s4
+                Empty {
+                    width: parent.width
+                    glyph: "cloud_download"
+                    title: Lithic.tr("No download sources yet")
+                    body: Lithic.tr("Add a JSON catalog URL to search its games and download them here.")
+                }
+            }
+
+            SectionTitle {
+                visible: page.downloadKeys.length > 0
+                text: Lithic.tr("Downloads")
+                index: 3
+                total: 3
+            }
+            Panel {
+                visible: page.downloadKeys.length > 0
+                spacingInside: 0
+                Repeater {
+                    model: page.downloadKeys
+                    SettingRow {
+                        id: dlRow
+                        required property string modelData
+                        required property int index
+                        readonly property var progress: page.downloads[modelData] || ({})
+                        readonly property bool active: progress.state === "running"
+                        objectName: "download-" + modelData
+                        Layout.fillWidth: true
+                        first: index === 0
+                        title: progress.title || modelData
+                        detail: page.progressText(progress)
+                        Action {
+                            visible: !dlRow.active
+                            text: Lithic.tr("Dismiss")
+                            kind: "quiet"
+                            onClicked: page.dismiss(dlRow.modelData)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right 42%: Tight Add Catalog Intake Card
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 42
+            Layout.alignment: Qt.AlignTop
+            spacing: Lithic.style.size.slabTitleGap
+
+            SectionTitle { text: Lithic.tr("Add source"); index: 2; total: 2 }
+            Slab {
+                Layout.fillWidth: true
+                inset: LithicTokens.space.s3
+                ColumnLayout {
+                    width: parent.width
+                    spacing: LithicTokens.space.s3
+                    Field {
+                        id: urlField
+                        objectName: "sourceUrl"
+                        Layout.fillWidth: true
+                        label: Lithic.tr("Catalog URL")
+                        placeholderText: "https://example.test/catalog.json"
+                        onAccepted: page.addSource()
+                    }
+                    Field {
+                        id: nameField
+                        objectName: "sourceName"
+                        Layout.fillWidth: true
+                        label: Lithic.tr("Name (optional)")
+                        placeholderText: Lithic.tr("My catalog")
+                        onAccepted: page.addSource()
+                    }
+                    BodyText {
+                        muted: true
+                        text: Lithic.tr("A JSON catalog of games, each offering magnet or http(s) download options. Hikari fetches, extracts and adds the game to your library.")
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        Action {
+                            objectName: "sourceAdd"
+                            text: Lithic.tr("Add source")
+                            primary: true
+                            glyph: "add"
+                            busy: page.adding
+                            onClicked: page.addSource()
+                        }
+                    }
                 }
             }
         }

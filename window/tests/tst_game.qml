@@ -675,13 +675,14 @@ TestCase {
         search.text = ""
         tryVerify(() => panel.visibleOptions.length === 2)
 
-        // downloading carries the option's source URL and game id
+        // downloading carries the option's source URL, game id, and chosen mirror URI
         findChild(win.contentItem, "sourceOptionDownload-0").clicked()
         tryVerify(() => callsTo("sources.download").length === 1)
         const params = callsTo("sources.download")[0]
         compare(params.id, "shared-quest")
         compare(params.option, 0)
         compare(params.url, "https://beta.test/catalog.json")
+        compare(params.uri, "magnet:?xt=beta")
 
         nativeBridge.daemonEvent("sources.progress", JSON.stringify({
             id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
@@ -717,24 +718,84 @@ TestCase {
         tryVerify(() => findText(win.contentItem, "Shared Quest downloaded into your library"))
         tryVerify(() => progressLabel.text.indexOf("Downloaded") >= 0)
 
-        // the error path shows in the panel slab and can be dismissed
+        // the error path renders inline on the option row with Open in browser (no duplicate slab)
         findChild(win.contentItem, "sourceOptionDownload-1").clicked()
         tryVerify(() => callsTo("sources.download").length === 2)
         nativeBridge.daemonEvent("sources.progress", JSON.stringify({
             id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
             source: "AlphaRip", source_url: "https://alpha.test/catalog.json", option: 0,
-            state: "error", message: "hoster returned 404"
+            state: "error", message: "MegaDB: web page (Error - MegaDB); BuzzHeavier: HTTP 403",
+            browser_url: "https://bzzhr.to/demo"
         }))
-        tryVerify(() => findTextWith(win.contentItem, "hoster returned 404"))
-        const err = findChild(win.contentItem, "sourceOptionsError")
-        tryVerify(() => err && err.text.indexOf("hoster returned 404") >= 0)
-        findChild(win.contentItem, "sourceOptionsErrorDismiss").clicked()
-        tryCompare(err, "text", "")
+        tryVerify(() => findTextWith(win.contentItem, "Error - MegaDB"))
+        const errProg = findChild(win.contentItem, "sourceOptionProgress-1")
+        verify(errProg && errProg.text.indexOf("HTTP 403") >= 0)
+        verify(findChild(win.contentItem, "sourceOptionErrorOpen-1"))
+        verify(!shown(findChild(win.contentItem, "sourceOptionsError")))
 
         // catalog changes refresh the game's merged option list
         const before = callsTo("game.install_info").length
         nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "sources"}))
         tryVerify(() => callsTo("game.install_info").length > before)
+        win.close()
+    }
+
+    // Per-option mirror picker lets the user select a specific mirror inside
+    // a source release, switches browser-only mirrors to Open in browser, and
+    // filters releases by download method.
+    function test_sourceGameMirrorPickerAndBrowserOnly() {
+        fixture = {
+            store: "sources", id: "needy", title: "NEEDY STREAMER OVERLOAD",
+            platform: "Windows", runner: "none", installed: false,
+            source: "sources", can_run_offline: true, favorite: false
+        }
+        sourceOptions = [
+            {source_game_id: "needy", title: "NEEDY STREAMER OVERLOAD Free Download (v1.4.0)", size: "2.3 GB",
+             source: "SteamRip", source_url: "https://steamrip.test/s.json",
+             upload_date: "2025-02-17T10:26:56Z", option: 0,
+             uris: ["https://megadb.net/ucxmc5di8816", "https://bzzhr.to/9m3fwwef8vy2"],
+             mirrors: [
+                 {uri: "https://megadb.net/ucxmc5di8816", host: "megadb", label: "MegaDB", mode: "browser", auto: false},
+                 {uri: "https://bzzhr.to/9m3fwwef8vy2", host: "buzzheavier", label: "BuzzHeavier", mode: "browser", auto: false}
+             ]},
+            {source_game_id: "needy", title: "NEEDY STREAMER OVERLOAD [FitGirl Repack]", size: "684 MB",
+             source: "FitGirl", source_url: "https://fitgirl.test/f.json",
+             upload_date: "2025-01-22T22:00:18Z", option: 0,
+             uris: ["magnet:?xt=urn:btih:fitgirl1"],
+             mirrors: [
+                 {uri: "magnet:?xt=urn:btih:fitgirl1", host: "magnet", label: "Magnet", mode: "torrent", auto: true}
+             ]}
+        ]
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win, "sources", "needy")
+        tryVerify(() => !!page.game)
+        const panel = findChild(win.contentItem, "sourceOptionsPanel")
+        tryVerify(() => panel.visibleOptions.length === 2)
+
+        // Browser-only option shows Open in browser by default and lets user pick mirror 1 (BuzzHeavier)
+        const openBtn = findChild(win.contentItem, "sourceOptionOpen-0")
+        verify(openBtn && shown(openBtn))
+        const m1 = findChild(win.contentItem, "sourceOptionMirror-0-1")
+        verify(m1)
+        m1.clicked()
+        tryVerify(() => panel.selectedMirrorIndex(sourceOptions[0]) === 1)
+        compare(panel.selectedMirror(sourceOptions[0]).uri, "https://bzzhr.to/9m3fwwef8vy2")
+
+        // Clicking Try direct sends the specifically chosen BuzzHeavier mirror URI
+        findChild(win.contentItem, "sourceOptionDownload-0").clicked()
+        tryVerify(() => callsTo("sources.download").length === 1)
+        const dl = callsTo("sources.download")[0]
+        compare(dl.url, "https://steamrip.test/s.json")
+        compare(dl.uri, "https://bzzhr.to/9m3fwwef8vy2")
+
+        // Mode filter chip narrows down to torrent-only releases
+        const torrentChip = findChild(win.contentItem, "sourceModeFilter-torrent")
+        verify(torrentChip)
+        torrentChip.clicked()
+        tryVerify(() => panel.visibleOptions.length === 1)
+        compare(panel.visibleOptions[0].source, "FitGirl")
+        findChild(win.contentItem, "sourceModeFilter-all").clicked()
+        tryVerify(() => panel.visibleOptions.length === 2)
         win.close()
     }
 }

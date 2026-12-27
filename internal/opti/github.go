@@ -14,6 +14,7 @@ import (
 	"time"
 
 	hikariarchive "hikari/internal/archive"
+	"hikari/internal/ryoget"
 )
 
 const githubReleasesAPI = "https://api.github.com/repos/optiscaler/OptiScaler/releases"
@@ -77,6 +78,42 @@ func (c *GitHubClient) DownloadAsset(ctx context.Context, tag, destDir string, p
 		return "", err
 	}
 	dest := filepath.Join(destDir, asset.Name)
+
+	if ryoget.ShouldUse(c.client) {
+		if err := ryoget.DownloadFile(ctx, asset.URL, dest, 0, func(p ryoget.Progress) {
+			if progress != nil && p.Total > 0 {
+				pct := float64(p.Done) / float64(p.Total) * 90
+				progress(Progress{Phase: "downloading", Percent: &pct})
+			}
+		}); err == nil {
+			if want := digestOf(asset.Digest); want != "" {
+				f, oerr := os.Open(dest)
+				if oerr != nil {
+					os.Remove(dest)
+					return "", oerr
+				}
+				h := sha256.New()
+				_, cerr := io.Copy(h, f)
+				f.Close()
+				if cerr != nil {
+					os.Remove(dest)
+					return "", cerr
+				}
+				got := hex.EncodeToString(h.Sum(nil))
+				if !strings.EqualFold(got, want) {
+					os.Remove(dest)
+					return "", fmt.Errorf("checksum mismatch for %s: got %s, want %s", asset.Name, abbrevDigest(got), abbrevDigest(want))
+				}
+			}
+			if progress != nil {
+				pct := 90.0
+				progress(Progress{Phase: "downloading", Percent: &pct})
+			}
+			return dest, nil
+		} else if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.URL, nil)
 	if err != nil {

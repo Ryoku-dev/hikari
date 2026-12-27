@@ -20,13 +20,15 @@ type Settings struct {
 }
 
 // ScanSettings switches the read-only game sources on or off. Heroic keeps its
-// own import_heroic toggle; the rest live here. All default to on.
+// own import_heroic toggle; the rest live here. Standard sources default to on;
+// Hubcap defaults to off until enabled under Game sources > Advanced.
 type ScanSettings struct {
 	Steam     bool `toml:"steam"`
 	Legendary bool `toml:"legendary"`
 	TwinTail  bool `toml:"twintail"`
 	Lutris    bool `toml:"lutris"`
 	Bottles   bool `toml:"bottles"`
+	Hubcap    bool `toml:"hubcap"`
 }
 
 type ModsSettings struct {

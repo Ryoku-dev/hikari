@@ -81,9 +81,11 @@ refresh_runtime() {
 		copy_new "$f" "$runtime/usr/share/hikari/${f##*/}" || return 1
 	done
 	printf '%s\n' "$want" > "$runtime/version" || return 1
+	runtime_updated=1
 	return 0
 }
 
+runtime_updated=0
 if refresh_runtime; then
 	daemon_bin="$runtime/usr/bin/hikarid"
 	# The daemon reads its payload (mod filegraph extension, bundled store
@@ -125,6 +127,16 @@ start_daemon() {
 	fi
 	"$daemon_bin" >/dev/null 2>&1 &
 }
+
+# When this AppImage updated the runtime payload on disk, replace any stale
+# daemon from an earlier build so new RPCs and filegraph payloads take effect.
+if [ "$runtime_updated" = 1 ] && daemon_up; then
+	"$bin/hikari" shutdown >/dev/null 2>&1 || true
+	for _ in $(seq 1 30); do
+		if ! daemon_up; then break; fi
+		sleep 0.1
+	done
+fi
 
 if ! daemon_up; then
 	start_daemon

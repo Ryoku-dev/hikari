@@ -2,19 +2,15 @@ import QtQuick
 import QtQuick.Layouts
 import Lithic
 import ".."
+import "library"
 
-// Store sessions, import sources and the Nexus key. The source list is the
-// daemon's own (daemon.status, the shared copy About reads), so every source
-// the daemon reports shows here: stores with a sign-in as accounts, import
-// sources as found or not found on this PC. Sign-in tries the automatic
-// browser flow first and falls back to the manual code flow; both run through
-// the daemon, so a login that takes minutes never blocks another call.
+// Store sessions, import sources and the Nexus key: 2x2 Credential Matrix
+// for store accounts above a balanced side-by-side split for import sources
+// and Nexus modding credentials.
 PageView {
     id: page
 
     property var nexus: null
-    // Names for the sources we know; an unknown source still shows, named
-    // from its id, so new import sources need no change here.
     readonly property var sourceNames: ({epic: "Epic Games", gog: "GOG", amazon: "Amazon Games",
                                          heroic: "Heroic", steam: "Steam", local: Lithic.tr("Local games"),
                                          hubcap: "Hubcap+ SteaMoon"})
@@ -24,12 +20,10 @@ PageView {
         for (const s of sources) m[s.store] = s
         return m
     }
-    // The row models only change when the source set changes, so a status
-    // refresh never rebuilds a row mid-login and drops its code flow.
     property var accountIds: []
     property var importIds: []
     readonly property int linkedCount: accountIds.filter(s => sourceById[s]?.logged_in).length
-    // Only the capture harness sets this, to open the manual code flow.
+    readonly property bool twoCol: width >= 760
     readonly property string captureState: Lithic.environment("LITHIC_CAPTURE_PATH")
         ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
     property bool captureOpened: false
@@ -52,6 +46,8 @@ PageView {
     function importNote(store) {
         return store === "local" ? Lithic.tr("Games you added to Hikari yourself")
             : store === "hubcap" ? Lithic.tr("Games you installed from hubcapDB into slsteam-moon")
+            : store === "scan" ? Lithic.tr("Scans existing launchers on this PC")
+            : store === "sources" ? Lithic.tr("External JSON download catalogs")
             : Lithic.tr("Imports your %1 games").arg(sourceName(store))
     }
     function refresh() { Hikari.refreshStatus(); loadNexus() }
@@ -60,8 +56,6 @@ PageView {
     }
     Component.onCompleted: { Hikari.refreshStatus(); loadNexus() }
 
-    // The fake bridge in tests records this; the real bridge has no openUrl,
-    // so the desktop browser opens it instead.
     function openBrowser(url) {
         if (Hikari.bridge && Hikari.bridge.openUrl) Hikari.bridge.openUrl(url)
         else Hikari.openUrl(url)
@@ -71,168 +65,261 @@ PageView {
         target: Hikari
         function onEvent(name, data) {
             if (name === "auth.changed" || name === "library.changed") Hikari.refreshStatus()
-            // A reconnect re-reads the sessions, as the web link does: the
-            // first read may have failed while the daemon was still starting.
             else if (name === "daemon.state" && data.state === "live") { Hikari.refreshStatus(); loadNexus() }
         }
     }
 
     PageHeader {
         lead: Lithic.tr("Store sessions, import sources and modding keys.")
-        facts: [{label: Lithic.tr("Connected"), value: page.linkedCount + " / " + page.accountIds.length}]
+        facts: [
+            {label: Lithic.tr("Connected"), value: page.linkedCount + " / " + page.accountIds.length, lit: page.linkedCount > 0},
+            {label: Lithic.tr("Importers"), value: String(page.importIds.length)},
+            {label: "Nexus", value: page.nexus?.stored ? Lithic.tr("Connected") : Lithic.tr("Not linked")}
+        ]
+
+        // Segmented mineral connection pip bar
+        Row {
+            visible: page.accountIds.length > 0
+            spacing: 4
+            Layout.alignment: Qt.AlignVCenter
+            Repeater {
+                model: page.accountIds
+                delegate: CutRect {
+                    required property var modelData
+                    readonly property bool live: !!page.sourceById[modelData]?.logged_in
+                    width: 18
+                    height: 8
+                    part: "badge"
+                    fill: live ? Lithic.jade : Lithic.field
+                    strokeColor: live ? Lithic.jade : Lithic.vein
+                    strokeWidth: 1
+                    scale: live ? 1.0 : 0.88
+                    ChiselColorBehavior on fill { duration: Lithic.style.motion.select }
+                    ChiselColorBehavior on strokeColor { duration: Lithic.style.motion.select }
+                    ChiselNumberBehavior on scale { duration: Lithic.style.motion.select; mark: true }
+                }
+            }
+        }
     }
 
     SectionTitle { text: Lithic.tr("Store accounts"); index: 1; total: 3 }
-    Repeater {
-        id: storeRows
-        model: page.accountIds
-        Slab {
-            id: storeSlab
-            required property var modelData
-            required property int index
-            readonly property string store: modelData
-            readonly property var st: page.sourceById[store] || {logged_in: false}
-            property bool busy: false
-            property var flow: null
-            // A login that completes while the code slab is open (the auto
-            // flow finishing late) closes it; a stale flow must not outlive
-            // the connected session.
-            onStChanged: if (st.logged_in && flow) { flow = null; codeField.text = "" }
-            objectName: "store-" + store
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            tone: st.logged_in ? "alive" : flow ? "attention" : ""
 
-            function login() {
-                if (busy) return
-                busy = true
-                // The daemon waits up to five minutes for the person in the
-                // browser; give this call seven, like the web client did.
-                Hikari.call("auth.login.auto", {store}, () => {
-                    busy = false
-                    Hikari.refreshStatus()
-                    hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
-                }, () => {
-                    // Automatic Chromium login unavailable; fall back to the code flow.
-                    busy = false
-                    startManual(true)
-                }, 7 * 60 * 1000)
-            }
-            function startManual(openBrowser) {
-                busy = true
-                Hikari.call("auth.login", {store}, started => {
-                    busy = false
-                    if (started.state !== "pending") return
-                    flow = {url: started.url, hint: started.hint}
-                    if (openBrowser && started.url) page.openBrowser(started.url)
-                    hikari.notify(Lithic.tr("Finish in your browser, then paste the code"))
-                }, error => {
-                    busy = false
-                    hikari.notify(page.sourceName(store) + ": " + error)
-                })
-            }
-            function finish() {
-                const code = codeField.text.trim()
-                if (!code) {
-                    hikari.notify(Lithic.tr("Paste the authorization code first"))
-                    return
-                }
-                busy = true
-                Hikari.call("auth.login", {store, code}, () => {
-                    busy = false
-                    flow = null
-                    codeField.text = ""
-                    Hikari.refreshStatus()
-                    hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
-                }, error => {
-                    busy = false
-                    hikari.notify(page.sourceName(store) + ": " + error)
-                })
-            }
-            function signOut() {
-                busy = true
-                Hikari.call("auth.logout", {store}, () => {
-                    busy = false
-                    Hikari.refreshStatus()
-                    hikari.notify(Lithic.tr("Signed out of %1").arg(page.sourceName(store)))
-                }, error => {
-                    busy = false
-                    hikari.notify(page.sourceName(store) + ": " + error)
-                })
-            }
+    // 2x2 Credential Matrix on wide viewports; open code flow spans full width
+    GridLayout {
+        Layout.fillWidth: true
+        columns: page.twoCol ? 2 : 1
+        columnSpacing: LithicTokens.space.s3
+        rowSpacing: LithicTokens.space.s3
 
-            ColumnLayout {
-                width: parent.width
-                spacing: LithicTokens.space.s3
-                SettingRow {
-                    Layout.fillWidth: true
-                    first: true
-                    title: page.sourceName(storeSlab.store)
-                    detail: storeSlab.st.logged_in
-                        ? (storeSlab.st.user || Lithic.tr("Session active"))
-                        : storeSlab.busy && !storeSlab.flow ? Lithic.tr("Waiting for login window") : Lithic.tr("Not signed in")
-                    Claim {
-                        anchors.verticalCenter: parent.verticalCenter
-                        tone: storeSlab.st.logged_in ? "alive" : "idle"
-                        text: storeSlab.st.logged_in ? Lithic.tr("Connected") : Lithic.tr("Signed out")
-                    }
-                    Action {
-                        visible: storeSlab.st.logged_in
-                        text: Lithic.tr("Log out")
-                        kind: "line"
-                        busy: storeSlab.busy
-                        onClicked: storeSlab.signOut()
-                    }
-                    Action {
-                        visible: !storeSlab.st.logged_in && !storeSlab.flow
-                        text: Lithic.tr("Log in")
-                        primary: true
-                        busy: storeSlab.busy
-                        onClicked: storeSlab.login()
-                    }
+        Repeater {
+            id: storeRows
+            model: page.accountIds
+            SpecimenCard {
+                id: storeSlab
+                required property var modelData
+                required property int index
+                readonly property string store: modelData
+                readonly property var st: page.sourceById[store] || {logged_in: false}
+                property bool busy: false
+                property var flow: null
+                onStChanged: if (st.logged_in && flow) { flow = null; codeField.text = "" }
+                objectName: "store-" + store
+                Layout.fillWidth: true
+                Layout.columnSpan: page.twoCol && !!flow ? 2 : 1
+                Layout.alignment: Qt.AlignTop
+                accentTone: st.logged_in ? "alive" : flow ? "attention" : ""
+                accentEdge: "left"
+                showNotch: true
+                inset: LithicTokens.space.s3
+
+                function login() {
+                    if (busy) return
+                    busy = true
+                    Hikari.call("auth.login.auto", {store}, () => {
+                        busy = false
+                        Hikari.refreshStatus()
+                        hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
+                    }, () => {
+                        busy = false
+                        startManual(true)
+                    }, 7 * 60 * 1000)
                 }
-                Waiting {
-                    objectName: "waiting-" + storeSlab.store
-                    active: storeSlab.busy && !storeSlab.flow
-                    text: Lithic.tr("Waiting for login window")
+                function startManual(openBrowser) {
+                    busy = true
+                    Hikari.call("auth.login", {store}, started => {
+                        busy = false
+                        if (started.state !== "pending") return
+                        flow = {url: started.url, hint: started.hint}
+                        if (openBrowser && started.url) page.openBrowser(started.url)
+                        hikari.notify(Lithic.tr("Finish in your browser, then paste the code"))
+                    }, error => {
+                        busy = false
+                        hikari.notify(page.sourceName(store) + ": " + error)
+                    })
                 }
+                function finish() {
+                    const code = codeField.text.trim()
+                    if (!code) {
+                        hikari.notify(Lithic.tr("Paste the authorization code first"))
+                        return
+                    }
+                    busy = true
+                    Hikari.call("auth.login", {store, code}, () => {
+                        busy = false
+                        flow = null
+                        codeField.text = ""
+                        Hikari.refreshStatus()
+                        hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
+                    }, error => {
+                        busy = false
+                        hikari.notify(page.sourceName(store) + ": " + error)
+                    })
+                }
+                function signOut() {
+                    busy = true
+                    Hikari.call("auth.logout", {store}, () => {
+                        busy = false
+                        Hikari.refreshStatus()
+                        hikari.notify(Lithic.tr("Signed out of %1").arg(page.sourceName(store)))
+                    }, error => {
+                        busy = false
+                        hikari.notify(page.sourceName(store) + ": " + error)
+                    })
+                }
+
                 ColumnLayout {
-                    visible: !!storeSlab.flow
-                    Layout.fillWidth: true
+                    width: parent.width
                     spacing: LithicTokens.space.s3
-                    BodyText {
-                        muted: true
-                        text: [Lithic.tr("Complete authentication in your browser, then paste the returned code."),
-                               Hikari.say(storeSlab.flow?.hint)].filter(Boolean).join(" · ")
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: LithicTokens.space.s3
+
+                        CutRect {
+                            Layout.preferredWidth: 38
+                            Layout.preferredHeight: 38
+                            part: "button"
+                            fill: Lithic.style.look.engraved ? Lithic.stone1 : Lithic.paint("field")
+                            strokeColor: storeSlab.st.logged_in ? Lithic.jade : hikari.tone.guide
+                            strokeWidth: 1
+                            ChiselColorBehavior on strokeColor { duration: Lithic.style.motion.select }
+                            StoreMark {
+                                anchors.centerIn: parent
+                                store: storeSlab.store
+                                size: 18
+                                ink: storeSlab.st.logged_in ? Lithic.fg : Lithic.fg3
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                text: page.sourceName(storeSlab.store)
+                                typeRole: "title"
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: storeSlab.st.logged_in
+                                    ? (storeSlab.st.user || Lithic.tr("Session active"))
+                                    : storeSlab.busy && !storeSlab.flow ? Lithic.tr("Waiting for login window") : Lithic.tr("Not signed in")
+                                typeRole: "detail"
+                                inkRole: "fg2"
+                                maximumLineCount: 1
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Claim {
+                            Layout.alignment: Qt.AlignTop
+                            tone: storeSlab.st.logged_in ? "alive" : "idle"
+                            text: storeSlab.st.logged_in ? Lithic.tr("Connected") : Lithic.tr("Signed out")
+                        }
                     }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: hikari.tone.guide
+                    }
+
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: LithicTokens.space.s2
-                        Field {
-                            id: codeField
-                            objectName: "code-" + storeSlab.store
+                        Label {
                             Layout.fillWidth: true
-                            label: Lithic.tr("Authorization code")
-                            placeholderText: Lithic.tr("Paste code")
-                            mono: true
+                            text: storeSlab.st.logged_in
+                                ? Lithic.tr("Catalogue sync active")
+                                : Lithic.tr("Sign in to sync owned titles")
+                            typeRole: "caption"
+                            inkRole: "fg3"
+                            maximumLineCount: 1
+                            elide: Text.ElideRight
                         }
                         Action {
-                            text: Lithic.tr("Complete")
+                            visible: storeSlab.st.logged_in
+                            text: Lithic.tr("Log out")
+                            kind: "quiet"
+                            busy: storeSlab.busy
+                            onClicked: storeSlab.signOut()
+                        }
+                        Action {
+                            visible: !storeSlab.st.logged_in && !storeSlab.flow
+                            text: Lithic.tr("Log in")
                             primary: true
                             busy: storeSlab.busy
-                            onClicked: storeSlab.finish()
+                            onClicked: storeSlab.login()
                         }
-                        Action {
-                            visible: !!storeSlab.flow?.url
-                            text: Lithic.tr("Open browser")
-                            kind: "line"
-                            glyph: "open_in_new"
-                            onClicked: page.openBrowser(storeSlab.flow.url)
+                    }
+
+                    Waiting {
+                        objectName: "waiting-" + storeSlab.store
+                        active: storeSlab.busy && !storeSlab.flow
+                        text: Lithic.tr("Waiting for login window")
+                    }
+
+                    ColumnLayout {
+                        visible: !!storeSlab.flow
+                        Layout.fillWidth: true
+                        spacing: LithicTokens.space.s3
+                        BodyText {
+                            muted: true
+                            text: [Lithic.tr("Complete authentication in your browser, then paste the returned code."),
+                                   Hikari.say(storeSlab.flow?.hint)].filter(Boolean).join(" · ")
                         }
-                        Action {
-                            text: Lithic.tr("Cancel")
-                            kind: "quiet"
-                            onClicked: { storeSlab.flow = null; codeField.text = "" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: LithicTokens.space.s2
+                            Field {
+                                id: codeField
+                                objectName: "code-" + storeSlab.store
+                                Layout.fillWidth: true
+                                label: Lithic.tr("Authorization code")
+                                placeholderText: Lithic.tr("Paste code")
+                                mono: true
+                            }
+                            Action {
+                                text: Lithic.tr("Complete")
+                                primary: true
+                                busy: storeSlab.busy
+                                onClicked: storeSlab.finish()
+                            }
+                            Action {
+                                visible: !!storeSlab.flow?.url
+                                text: Lithic.tr("Open browser")
+                                kind: "tonal"
+                                glyph: "open_in_new"
+                                onClicked: page.openBrowser(storeSlab.flow.url)
+                            }
+                            Action {
+                                text: Lithic.tr("Cancel")
+                                kind: "quiet"
+                                onClicked: { storeSlab.flow = null; codeField.text = "" }
+                            }
                         }
                     }
                 }
@@ -246,100 +333,141 @@ PageView {
             : Lithic.tr("Store sign-ins appear once the daemon answers.")
     }
 
-    SectionTitle { text: Lithic.tr("Import sources"); index: 2; total: 3 }
-    Panel {
-        spacingInside: 0
-        Repeater {
-            model: page.importIds
-            SettingRow {
-                id: importRow
-                required property var modelData
-                required property int index
-                readonly property string store: modelData
-                readonly property var src: page.sourceById[store] || ({})
-                property bool busy: false
-                objectName: "import-" + store
-                Layout.fillWidth: true
-                first: index === 0
-                title: page.sourceName(store)
-                detail: page.importNote(store)
-                Claim {
-                    // A source that cannot say whether it is on this PC
-                    // gets no state claim rather than a guess.
-                    visible: importRow.src.found !== undefined
-                    anchors.verticalCenter: parent.verticalCenter
-                    tone: importRow.src.found ? "alive" : "idle"
-                    text: importRow.src.found ? Lithic.tr("Found") : Lithic.tr("Not found")
+    // Side-by-side lower split: Import sources (left) + Nexus Mods & note (right)
+    GridLayout {
+        Layout.fillWidth: true
+        columns: page.twoCol ? 2 : 1
+        columnSpacing: LithicTokens.space.s4
+        rowSpacing: LithicTokens.space.s4
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 58
+            Layout.alignment: Qt.AlignTop
+            spacing: Lithic.style.size.slabTitleGap
+
+            SectionTitle { text: Lithic.tr("Import sources"); index: 2; total: 3 }
+            Panel {
+                spacingInside: 0
+                Repeater {
+                    model: page.importIds
+                    SettingRow {
+                        id: importRow
+                        required property var modelData
+                        required property int index
+                        readonly property string store: modelData
+                        readonly property var src: page.sourceById[store] || ({})
+                        property bool busy: false
+                        objectName: "import-" + store
+                        Layout.fillWidth: true
+                        first: index === 0
+                        title: page.sourceName(store)
+                        detail: page.importNote(store)
+                        Claim {
+                            visible: importRow.src.found !== undefined
+                            anchors.verticalCenter: parent.verticalCenter
+                            tone: importRow.src.found ? "alive" : "idle"
+                            text: importRow.src.found ? Lithic.tr("Found") : Lithic.tr("Not found")
+                        }
+                        Action {
+                            visible: !!importRow.src.refresh
+                            text: Lithic.tr("Refresh")
+                            kind: "quiet"
+                            glyph: "refresh"
+                            busy: importRow.busy
+                            onClicked: {
+                                importRow.busy = true
+                                Hikari.call("library.refresh", {store: importRow.store}, result => {
+                                    importRow.busy = false
+                                    Hikari.refreshStatus()
+                                    const n = result.refreshed?.[importRow.store]
+                                    const name = page.sourceName(importRow.store)
+                                    hikari.notify(n === undefined ? Lithic.tr("%1 refreshed").arg(name)
+                                        : n === 1 ? Lithic.tr("%1 refreshed, 1 game").arg(name)
+                                        : Lithic.tr("%1 refreshed, %2 games").arg(name).arg(n))
+                                }, error => {
+                                    importRow.busy = false
+                                    hikari.notify(page.sourceName(importRow.store) + ": " + error)
+                                })
+                            }
+                        }
+                    }
                 }
-                Action {
-                    visible: !!importRow.src.refresh
-                    text: Lithic.tr("Refresh")
-                    kind: "quiet"
-                    glyph: "refresh"
-                    busy: importRow.busy
-                    onClicked: {
-                        importRow.busy = true
-                        Hikari.call("library.refresh", {store: importRow.store}, result => {
-                            importRow.busy = false
-                            Hikari.refreshStatus()
-                            const n = result.refreshed?.[importRow.store]
-                            const name = page.sourceName(importRow.store)
-                            hikari.notify(n === undefined ? Lithic.tr("%1 refreshed").arg(name)
-                                : n === 1 ? Lithic.tr("%1 refreshed, 1 game").arg(name)
-                                : Lithic.tr("%1 refreshed, %2 games").arg(name).arg(n))
-                        }, error => {
-                            importRow.busy = false
-                            hikari.notify(page.sourceName(importRow.store) + ": " + error)
-                        })
+                BodyText {
+                    visible: !page.importIds.length
+                    muted: true
+                    text: Lithic.tr("Import sources appear once the daemon answers.")
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 42
+            Layout.alignment: Qt.AlignTop
+            spacing: Lithic.style.size.slabTitleGap
+
+            SectionTitle { text: "Nexus Mods"; index: 3; total: 3 }
+            SpecimenCard {
+                accentTone: page.nexus?.stored ? "alive" : ""
+                accentEdge: "top"
+                inset: LithicTokens.space.s3
+                ColumnLayout {
+                    width: parent.width
+                    spacing: LithicTokens.space.s3
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: LithicTokens.space.s2
+                        Label {
+                            Layout.fillWidth: true
+                            text: Lithic.tr("Nexus session")
+                            typeRole: "title"
+                        }
+                        Claim {
+                            tone: page.nexus?.stored ? "alive" : "idle"
+                            text: page.nexus?.stored ? Lithic.tr("Connected") : Lithic.tr("Not linked")
+                        }
+                    }
+                    BodyText {
+                        muted: true
+                        text: page.nexus?.stored
+                            ? [page.nexus.user ? Lithic.tr("Signed in as %1").arg(page.nexus.user) : Lithic.tr("Stored locally"),
+                               page.nexus.premium ? Lithic.tr("Premium") : Lithic.tr("Free tier")].join(" · ")
+                            : Lithic.tr("Manage Nexus sign-in or personal API keys from the Mods workspace.")
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: LithicTokens.space.s2
+                        Action {
+                            text: Lithic.tr("Open Mods")
+                            kind: "tonal"
+                            glyph: "extension"
+                            onClicked: hikari.navigate("mods")
+                        }
+                        Action {
+                            visible: !!page.nexus?.stored
+                            text: Lithic.tr("Sign out")
+                            kind: "quiet"
+                            onClicked: {
+                                Hikari.call("mods.logout", {}, () => {
+                                    page.nexus = {stored: false, premium: false}
+                                    hikari.notify(Lithic.tr("Signed out of Nexus"))
+                                }, error => hikari.notify(Lithic.tr("Sign out failed: %1").arg(error)))
+                            }
+                        }
                     }
                 }
             }
-        }
-        BodyText {
-            visible: !page.importIds.length
-            muted: true
-            text: Lithic.tr("Import sources appear once the daemon answers.")
-        }
-    }
 
-    SectionTitle { text: "Nexus Mods"; index: 3; total: 3 }
-    Slab {
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        tone: page.nexus?.stored ? "alive" : ""
-        SettingRow {
-            Layout.fillWidth: true
-            first: true
-            title: Lithic.tr("Nexus session")
-            detail: page.nexus?.stored
-                ? [page.nexus.user ? Lithic.tr("Signed in as %1").arg(page.nexus.user) : Lithic.tr("Stored locally"),
-                   page.nexus.premium ? Lithic.tr("Premium") : Lithic.tr("Free tier")].join(" · ")
-                : Lithic.tr("Manage Nexus sign-in or personal API keys from the Mods workspace.")
-            Claim {
-                anchors.verticalCenter: parent.verticalCenter
-                tone: page.nexus?.stored ? "alive" : "idle"
-                text: page.nexus?.stored ? Lithic.tr("Connected") : Lithic.tr("Not linked")
-            }
-            Action {
-                visible: !!page.nexus?.stored
-                text: Lithic.tr("Sign out")
-                kind: "line"
-                onClicked: {
-                    Hikari.call("mods.logout", {}, () => {
-                        page.nexus = {stored: false, premium: false}
-                        hikari.notify(Lithic.tr("Signed out of Nexus"))
-                    }, error => hikari.notify(Lithic.tr("Sign out failed: %1").arg(error)))
+            Slab {
+                Layout.fillWidth: true
+                inset: LithicTokens.space.s3
+                BodyText {
+                    width: parent.width
+                    muted: true
+                    text: Lithic.tr("Automatic login uses a private Chromium window and captures only the authorization code from the final redirect URL. Without Chromium, Hikari opens your default browser.")
                 }
             }
-            Action {
-                text: Lithic.tr("Open Mods")
-                onClicked: hikari.navigate("mods")
-            }
         }
-    }
-
-    BodyText {
-        muted: true
-        text: Lithic.tr("Automatic login uses a private Chromium window and captures only the authorization code from the final redirect URL. Without Chromium, Hikari opens your default browser.")
     }
 }

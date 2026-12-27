@@ -22,6 +22,8 @@ QtObject {
     // The last daemon.status result, kept here so every page reads one copy.
     property var status: null
     property string version: ""
+    // HubcapDB is off by default; enabled under Settings > Game sources > Advanced.
+    readonly property bool hubcapEnabled: !!(status && status.hubcap_enabled)
     // The last app.update.check result, kept here so it survives navigation.
     property var updateInfo: null
     // The mods job in flight, for the sidebar's Mods notch while the page is closed.

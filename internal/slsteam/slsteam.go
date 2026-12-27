@@ -23,6 +23,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"hikari/internal/ryoget"
 )
 
 // DefaultManifestURL is the slsteam-moon release manifest.
@@ -430,6 +432,24 @@ func (c *Client) download(ctx context.Context, rel Release, dest string, onLine 
 	}
 	var lastErr error
 	for _, u := range urls {
+		if ryoget.ShouldUse(c.HTTP) {
+			if err := ryoget.DownloadFile(ctx, u, dest, 512<<20, nil); err == nil {
+				sum, serr := sha256File(dest)
+				if serr != nil {
+					return serr
+				}
+				if !strings.EqualFold(sum, rel.SHA256) {
+					_ = os.Remove(dest)
+					return fmt.Errorf("slsteam-moon payload sha256 mismatch: got %s, want %s", sum, rel.SHA256)
+				}
+				if onLine != nil {
+					onLine("Verified slsteam-moon sha256")
+				}
+				return nil
+			} else if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			lastErr = err

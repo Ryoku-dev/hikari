@@ -35,9 +35,18 @@ T.AbstractButton {
         Notch {
             anchors.left: parent.left
             anchors.top: parent.top
-            visible: !Lithic.style.look.layer || row.tone !== "idle"
+            visible: Lithic.style.look.engraved
             size: LithicTokens.cut.notch
             fill: row.tone === "idle" ? Lithic.stone1 : Lithic.stone(row.tone)
+        }
+        Rectangle {
+            visible: !Lithic.style.look.engraved && row.tone !== "idle"
+            x: 5
+            anchors.verticalCenter: parent.verticalCenter
+            width: 5
+            height: 5
+            radius: 2.5
+            color: Lithic.stone(row.tone)
         }
         Column {
             id: copy

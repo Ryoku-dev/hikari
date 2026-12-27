@@ -89,6 +89,7 @@ Panel {
     }
 
     SettingRow {
+        visible: Hikari.hubcapEnabled
         Layout.fillWidth: true
         stacked: true
         title: Lithic.tr("hubcapDB key")

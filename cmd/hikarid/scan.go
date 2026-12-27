@@ -27,6 +27,8 @@ func (d *daemon) sourceEnabled(source string) bool {
 		return d.settings.Scan.Lutris
 	case scan.SourceBottles:
 		return d.settings.Scan.Bottles
+	case "hubcap":
+		return d.settings.Scan.Hubcap
 	}
 	return true
 }
@@ -48,6 +50,8 @@ func (d *daemon) setSource(source string, enabled bool) error {
 		d.settings.Scan.Lutris = enabled
 	case scan.SourceBottles:
 		d.settings.Scan.Bottles = enabled
+	case "hubcap":
+		d.settings.Scan.Hubcap = enabled
 	default:
 		d.scanMu.Unlock()
 		return api.Errorf(api.CodeInvalidParams, "unknown source %q", source)
@@ -59,7 +63,10 @@ func (d *daemon) setSource(source string, enabled bool) error {
 
 func (d *daemon) registerScan(srv *api.Server) {
 	srv.Register("scan.sources", func(c context.Context, params json.RawMessage) (any, error) {
-		return map[string]any{"sources": d.scan.Sources()}, nil
+		return map[string]any{
+			"sources": d.scan.Sources(),
+			"hubcap":  d.sourceEnabled("hubcap"),
+		}, nil
 	})
 	srv.Register("scan.set", func(c context.Context, params json.RawMessage) (any, error) {
 		var p struct {

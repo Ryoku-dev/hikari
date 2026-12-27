@@ -7,7 +7,17 @@ import (
 	"testing"
 )
 
+func isolateFilegraphLookup(t *testing.T) {
+	t.Helper()
+	t.Setenv("HIKARI_FILEGRAPH", "")
+	t.Setenv("HIKARI_APPIMAGE_DIR", "")
+	prev := systemFilegraphDirs
+	systemFilegraphDirs = nil
+	t.Cleanup(func() { systemFilegraphDirs = prev })
+}
+
 func TestSetupAdoptsTheFilegraphExtension(t *testing.T) {
+	isolateFilegraphLookup(t)
 	root := t.TempDir()
 	checkout := t.TempDir()
 	native := filepath.Join(checkout, "native", "amethyst_filegraph", "target", "release")
@@ -33,6 +43,7 @@ func TestSetupAdoptsTheFilegraphExtension(t *testing.T) {
 }
 
 func TestSetupSaysWhenTheFilegraphIsMissing(t *testing.T) {
+	isolateFilegraphLookup(t)
 	b := New(Options{Root: t.TempDir(), Python: "/bin/sh"})
 	b.source = filepath.Join(t.TempDir(), "src")
 	err := b.adoptFilegraph()
@@ -42,7 +53,7 @@ func TestSetupSaysWhenTheFilegraphIsMissing(t *testing.T) {
 }
 
 func TestFirstFilegraphUsesTheSourceTree(t *testing.T) {
-	t.Setenv("HIKARI_FILEGRAPH", "")
+	isolateFilegraphLookup(t)
 	checkout := t.TempDir()
 	source := filepath.Join(checkout, "src")
 	native := filepath.Join(checkout, "native", "amethyst_filegraph", "target", "release")

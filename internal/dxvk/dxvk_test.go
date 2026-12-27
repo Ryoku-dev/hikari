@@ -34,6 +34,7 @@ func fakeExtract(t *testing.T, version, x86Dir string) func(context.Context, str
 }
 
 func TestEnsureDownloadsAndCaches(t *testing.T) {
+	t.Setenv("HIKARI_RYOGET", "0")
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)

@@ -27,6 +27,10 @@ var bridgeRequirements []byte
 
 var filegraphNames = []string{"amethyst_filegraph.abi3.so", "amethyst_filegraph.so"}
 
+// systemFilegraphDirs are host-installed locations checked last; tests may
+// clear this slice so a host package cannot mask missing-filegraph cases.
+var systemFilegraphDirs = []string{"/usr/lib/hikari", "/usr/share/hikari"}
+
 const (
 	probeTimeout = 90 * time.Second
 	// nexusTimeout covers one API round trip, thumbnails excluded.
@@ -117,6 +121,13 @@ func (b *Bridge) prepare() {
 				b.source = filepath.Join(backendRoot(b.root), backend.Src)
 			}
 			b.filegraph = firstFilegraph(b.root, b.filegraph, b.source)
+			// Persist a local copy next to the bridge whenever the module was
+			// found outside b.root (e.g. an AppImage FUSE mount or build dir).
+			if b.filegraph != "" && filepath.Dir(b.filegraph) != b.root {
+				if dst, err := copyFilegraphToRoot(b.root, b.filegraph); err == nil {
+					b.filegraph = dst
+				}
+			}
 			migrateState(b.root, b.home, b.log)
 		}
 	}
@@ -144,7 +155,13 @@ func asSourceDir(dir string) string {
 
 // filegraphDirs are the places a packaged or locally built module can sit.
 func filegraphDirs(root, source string) []string {
-	dirs := []string{root, filepath.Dir(root)}
+	dirs := []string{
+		root,
+		filepath.Dir(root),
+		// AppImage persistent runtime payload (survives FUSE unmount and works
+		// even when hikarid was started without HIKARI_APPIMAGE_DIR).
+		filepath.Join(filepath.Dir(root), "runtime", "usr", "share", "hikari"),
+	}
 	if source != "" {
 		dirs = append(dirs, filepath.Join(source, "..", "native", "amethyst_filegraph", "target", "release"))
 	}
@@ -160,7 +177,7 @@ func filegraphDirs(root, source string) []string {
 	if dir := os.Getenv("HIKARI_APPIMAGE_DIR"); dir != "" {
 		dirs = append(dirs, filepath.Join(dir, "usr", "share", "hikari"))
 	}
-	return append(dirs, "/usr/lib/hikari", "/usr/share/hikari")
+	return append(dirs, systemFilegraphDirs...)
 }
 
 // firstFilegraph picks the first native module on hand, keeping a configured one.
@@ -181,11 +198,37 @@ func firstFilegraph(root, configured, source string) string {
 	return ""
 }
 
+func copyFilegraphToRoot(root, src string) (string, error) {
+	dst := filepath.Join(root, filepath.Base(src))
+	if src == dst {
+		return dst, nil
+	}
+	content, err := os.ReadFile(src)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the filegraph module from %s: %v", src, err)
+	}
+	if err := writeIfChanged(dst, content); err != nil {
+		return "", fmt.Errorf("cannot install the filegraph module into %s: %v", root, err)
+	}
+	return dst, nil
+}
+
 // adoptFilegraph copies the native module next to the bridge when one is found
-// elsewhere, so the daemon keeps working after the source tree moves away.
+// elsewhere, so the daemon keeps working after the source tree or AppImage
+// mount moves away.
 func (b *Bridge) adoptFilegraph() error {
 	cfg := b.snapshot()
 	if cfg.filegraph != "" && isFile(cfg.filegraph) {
+		if filepath.Dir(cfg.filegraph) == b.root {
+			return nil
+		}
+		dst, err := copyFilegraphToRoot(b.root, cfg.filegraph)
+		if err != nil {
+			return err
+		}
+		b.mu.Lock()
+		b.filegraph = dst
+		b.mu.Unlock()
 		return nil
 	}
 	for _, dir := range append([]string{cfg.source}, filegraphDirs(b.root, cfg.source)...) {
@@ -194,15 +237,9 @@ func (b *Bridge) adoptFilegraph() error {
 			if !isFile(src) {
 				continue
 			}
-			dst := filepath.Join(b.root, name)
-			if src != dst {
-				content, err := os.ReadFile(src)
-				if err != nil {
-					return fmt.Errorf("cannot read the filegraph module from %s: %v", src, err)
-				}
-				if err := writeIfChanged(dst, content); err != nil {
-					return fmt.Errorf("cannot install the filegraph module into %s: %v", b.root, err)
-				}
+			dst, err := copyFilegraphToRoot(b.root, src)
+			if err != nil {
+				return err
 			}
 			b.mu.Lock()
 			b.filegraph = dst
@@ -793,6 +830,18 @@ func (b *Bridge) runWith(ctx context.Context, command string, args []string, sin
 	cfg := b.snapshot()
 	if cfg.blocked != "" {
 		return nil, &Error{Kind: KindUnavailable, Message: cfg.blocked}
+	}
+	// Self-heal if the filegraph was missing at boot or its previous mount vanished.
+	if cfg.filegraph == "" || !isFile(cfg.filegraph) {
+		if found := firstFilegraph(b.root, "", cfg.source); found != "" {
+			if dst, err := copyFilegraphToRoot(b.root, found); err == nil {
+				found = dst
+			}
+			b.mu.Lock()
+			b.filegraph = found
+			b.mu.Unlock()
+			cfg.filegraph = found
+		}
 	}
 	env := map[string]string{
 		"HIKARI_BACKEND_SRC":      cfg.source,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"hikari/internal/library"
 	"hikari/internal/sources"
@@ -44,6 +45,17 @@ func (p *sourcesProvider) Get(ctx context.Context, id string) (library.Game, err
 }
 
 func sourceLibraryGame(g sources.Game) library.Game {
+	sum := sources.SummarizeGame(g)
+	meta := map[string]string{
+		"download_options": strconv.Itoa(len(g.Options)),
+		"auto_options":     strconv.Itoa(sum.AutoCount),
+		"has_magnet":       strconv.FormatBool(sum.TorrentCount > 0),
+		"has_direct":       strconv.FormatBool(sum.DirectCount > 0),
+		"browser_only":     strconv.FormatBool(sum.BrowserOnly),
+	}
+	if len(sum.Hosts) > 0 {
+		meta["mirror_hosts"] = strings.Join(sum.Hosts, ",")
+	}
 	game := library.Game{
 		Store:         library.StoreSources,
 		ID:            g.ID,
@@ -53,7 +65,7 @@ func sourceLibraryGame(g sources.Game) library.Game {
 		Source:        library.SourceSources,
 		Installed:     false,
 		CanRunOffline: true,
-		Metadata:      map[string]string{"download_options": strconv.Itoa(len(g.Options))},
+		Metadata:      meta,
 	}
 	if g.Description != "" {
 		game.Metadata["description"] = g.Description
@@ -71,6 +83,16 @@ func (p *sourcesProvider) InstallInfo(ctx context.Context, id, platform string) 
 	}
 	info := library.InstallInfo{Title: g.Title}
 	for _, o := range g.Options {
+		srcMirrors := o.Mirrors
+		if len(srcMirrors) == 0 {
+			srcMirrors = sources.BuildMirrors(o.URIs, o.URIGroups)
+		}
+		mirrors := make([]library.InstallMirror, 0, len(srcMirrors))
+		for _, m := range srcMirrors {
+			mirrors = append(mirrors, library.InstallMirror{
+				URI: m.URI, Host: m.Host, Label: m.Label, Mode: m.Mode, Auto: m.Auto, Group: m.Group,
+			})
+		}
 		info.DownloadOptions = append(info.DownloadOptions, library.InstallOption{
 			SourceGameID: o.SourceGameID,
 			Title:        o.Title,
@@ -82,6 +104,7 @@ func (p *sourcesProvider) InstallInfo(ctx context.Context, id, platform string) 
 			Option:       o.OptionIndex,
 			URIs:         o.URIs,
 			URIGroups:    o.URIGroups,
+			Mirrors:      mirrors,
 		})
 	}
 	return info, nil

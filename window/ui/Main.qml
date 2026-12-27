@@ -116,6 +116,10 @@ Window {
     function confirm(title, description, done, requiredText) {
         question.show(title, description, done, requiredText || "")
     }
+    function openAddGame(opener, origin) {
+        if (question.visible) return
+        addGameDialog.openFor(opener, origin)
+    }
     function refresh() {
         if (typeof stage.item?.refresh === "function") stage.item.refresh()
         else Hikari.refreshStatus()
@@ -131,6 +135,12 @@ Window {
             }
         }, () => {})
     }
+    function flyCover(item, source, key) {
+        flights.queue(item, source, key)
+    }
+    function landCover(item, key, onLanded) {
+        return flights.land(item, key, onLanded)
+    }
     function navigate(link) {
         const slash = link.indexOf("/")
         const key = slash < 0 ? link : link.slice(0, slash)
@@ -141,6 +151,7 @@ Window {
         const section = slash < 0 ? "" : link.slice(slash + 1)
         const switching = key !== routeKey || !stage.item || (key === "game" && section !== subpage)
         if (switching) {
+            if (key !== "game") flights.cancelAll()
             detailTitle = ""
             stage.source = ""
             Hikari.generation++
@@ -249,9 +260,10 @@ Window {
             function play() {
                 stop()
                 if (Lithic.reduceMotion || style === "adwaita") return
+                const flying = hikari.routeKey === "game" && flights.hasPending
                 stage.opacity = 0
                 stageShift.y = style === "lithic" ? Lithic.style.size.workPaneRise : style === "fluent" ? 140 : 0
-                stage.scale = style === "material" ? 0.92 : 1
+                stage.scale = style === "material" && !flying ? 0.92 : 1
                 start()
             }
             onStopped: { stage.opacity = 1; stageShift.y = 0; stage.scale = 1 }
@@ -328,6 +340,9 @@ Window {
             Field { id: input; visible: !!question.requiredText }
         }
     }
+    AddGameDialog {
+        id: addGameDialog
+    }
     // Material draws each notice as its snackbar; the other styles as a slab.
     ColumnLayout {
         anchors.bottom: parent.bottom
@@ -379,10 +394,37 @@ Window {
                     running: !placard.sticky
                     onTriggered: hikari.dismissNotice(placard.id)
                 }
+                // Crisp ryofiles-style notice rise on mount
+                transform: Translate { id: placardShift; y: 0 }
+                Component.onCompleted: {
+                    if (Lithic.reduceMotion || hikari.capturing) return
+                    placard.opacity = 0
+                    placardShift.y = 14
+                    placardIn.start()
+                }
+                ParallelAnimation {
+                    id: placardIn
+                    NumberAnimation {
+                        target: placard; property: "opacity"; to: 1
+                        duration: Lithic.duration(180); easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: placardShift; property: "y"; to: 0
+                        duration: Lithic.duration(260)
+                        easing.type: Easing.BezierSpline; easing.bezierCurve: Lithic.curveMove
+                    }
+                }
                 // takes the tap itself: a passive tap also pressed the row under the notice
                 TapHandler { gesturePolicy: TapHandler.WithinBounds; onTapped: hikari.dismissNotice(placard.id) }
             }
         }
+    }
+
+    // Shared-element cover flights ride cleanly over the sidebar and pane
+    Flights {
+        id: flights
+        anchors.fill: parent
+        z: 50
     }
 
     // One PNG per run for scripts/capture-window.sh: wait for the page and

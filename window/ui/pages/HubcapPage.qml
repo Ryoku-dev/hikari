@@ -3,9 +3,8 @@ import QtQuick.Layouts
 import Lithic
 import ".."
 
-// hubcapDB page: runtime state, API key, and installed titles (sync/launch/remove).
-// Browsing and installing live in the Store's HubcapDB tab. everything here goes
-// through hubcap.* / settings.* RPCs; the daemon owns the key and all writes.
+// hubcapDB page: 2-Column Preflight Strip (Runtime + API key side-by-side)
+// above the Full-Width Installed Manifest Ledger.
 PageView {
     id: page
 
@@ -27,6 +26,7 @@ PageView {
     property string slsMessage: ""
     property bool syncing: false
 
+    readonly property bool twoCol: width >= 760
 
     function load() {
         loading = true
@@ -85,7 +85,7 @@ PageView {
         hikari.confirm("Install slsteam-moon?",
             "Hikari will download slsteam-moon from its release mirror, verify its checksum and run its setup. Steam will be closed during installation.", () => {
             slsBusy = true
-            slsMessage = "Starting slsteam-moon install…"
+            slsMessage = "Starting slsteam-moon install..."
             Hikari.call("slsteam.install", {}, () => {}, message => {
                 slsBusy = false
                 slsMessage = message
@@ -137,14 +137,27 @@ PageView {
     }
 
     PageHeader {
-        lead: "Steam manifests straight from hubcapDB — one API key, no Discord login."
+        lead: Lithic.tr("Steam manifests straight from hubcapDB. One API key, no Discord login.")
         facts: [
-            {label: "Installed", value: page.installed.length},
-            {label: "Runtime", value: page.slsInstalled ? (page.slsVersion || "Installed") : "Not installed"}
+            {label: Lithic.tr("Installed"), value: page.installed.length},
+            {label: Lithic.tr("Runtime"), value: page.slsInstalled ? (page.slsVersion || Lithic.tr("Installed")) : Lithic.tr("Not installed"), lit: page.slsInstalled},
+            {label: Lithic.tr("API key"), value: page.configured ? Lithic.tr("Key set") : Lithic.tr("No key"), lit: page.configured}
         ]
-    }
 
-    Waiting { active: page.loading; text: "Reading hubcapDB status"; Layout.fillWidth: true }
+        Action {
+            text: Lithic.tr("Refresh")
+            kind: "quiet"
+            glyph: "refresh"
+            busy: page.loading
+            onClicked: page.load()
+        }
+        Action {
+            text: Lithic.tr("Open Store")
+            kind: "tonal"
+            glyph: "storefront"
+            onClicked: hikari.navigate("store")
+        }
+    }
 
     Slab {
         visible: !!page.error
@@ -153,127 +166,182 @@ PageView {
         ColumnLayout {
             width: parent.width
             spacing: LithicTokens.space.s2
-            Label { text: "hubcapDB error"; typeRole: "row" }
+            Label { text: Lithic.tr("hubcapDB error"); typeRole: "row" }
             BodyText { objectName: "hubcapError"; text: page.error }
-            Action { text: "Dismiss"; kind: "quiet"; onClicked: page.error = "" }
+            Action { text: Lithic.tr("Dismiss"); kind: "quiet"; onClicked: page.error = "" }
         }
     }
 
-    SectionTitle { text: "Runtime"; index: 1; total: 3 }
-
-    Slab {
+    // Side-by-side 2-column Preflight Strip: Runtime (left) + API key (right)
+    GridLayout {
         Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        ColumnLayout {
-            width: parent.width
-            spacing: LithicTokens.space.s3
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: LithicTokens.space.s2
-                Claim {
-                    tone: page.slsInstalled ? "alive" : "idle"
-                    text: page.slsInstalled ? (page.slsVersion || "Installed") : "Not installed"
+        columns: page.twoCol ? 2 : 1
+        columnSpacing: LithicTokens.space.s4
+        rowSpacing: LithicTokens.space.s4
+
+        SpecimenCard {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            accentTone: page.slsInstalled ? "alive" : (!page.slsSteamFound ? "attention" : "")
+            accentEdge: "top"
+            showNotch: true
+            inset: LithicTokens.space.s3
+
+            ColumnLayout {
+                width: parent.width
+                spacing: LithicTokens.space.s3
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: LithicTokens.space.s2
+                    Label {
+                        visible: hikari.tone.engraved
+                        text: "01 / 03"
+                        typeRole: "monoSm"
+                        ink: hikari.tone.accent
+                        numeric: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: Lithic.tr("Runtime")
+                        typeRole: "title"
+                    }
+                    Claim {
+                        tone: page.slsInstalled ? "alive" : "idle"
+                        text: page.slsInstalled ? (page.slsVersion || Lithic.tr("Installed")) : Lithic.tr("Not installed")
+                    }
                 }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: hikari.tone.guide }
+
                 BodyText {
                     Layout.fillWidth: true
                     muted: true
                     text: page.slsSteamFound
-                        ? "slsteam-moon is installed automatically from its release mirror when you install a game from Store; no LuaTools, Lumen or Discord setup needed."
-                        : "Native Steam was not found. Install Steam first; slsteam-moon only works with native Steam."
+                        ? Lithic.tr("slsteam-moon is installed automatically from its release mirror when you install a game from Store; no LuaTools, Lumen or Discord setup needed.")
+                        : Lithic.tr("Native Steam was not found. Install Steam first; slsteam-moon only works with native Steam.")
                 }
-            }
-            BodyText {
-                visible: !!page.slsMessage
-                objectName: "slsMessage"
-                muted: true
-                text: page.slsMessage
-                wrapMode: Text.Wrap
-            }
-            RowLayout {
-                spacing: LithicTokens.space.s2
-                Action {
-                    objectName: "slsInstall"
-                    text: page.slsInstalled && page.slsUpdate ? "Update slsteam-moon" : "Install slsteam-moon"
-                    kind: "line"
-                    enabled: page.slsSteamFound && !page.slsBusy
-                    busy: page.slsBusy
-                    onClicked: page.installSlsteam()
+
+                BodyText {
+                    visible: !!page.slsMessage
+                    objectName: "slsMessage"
+                    muted: true
+                    text: page.slsMessage
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: LithicTokens.space.s2
+                    Action {
+                        objectName: "slsInstall"
+                        text: page.slsInstalled && page.slsUpdate ? Lithic.tr("Update slsteam-moon") : Lithic.tr("Install slsteam-moon")
+                        kind: "tonal"
+                        glyph: "download"
+                        enabled: page.slsSteamFound && !page.slsBusy
+                        busy: page.slsBusy
+                        onClicked: page.installSlsteam()
+                    }
                 }
             }
         }
-    }
 
-    SectionTitle { text: "API key"; index: 2; total: 3 }
+        SpecimenCard {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            accentTone: page.configured ? "alive" : ""
+            accentEdge: "top"
+            showNotch: true
+            inset: LithicTokens.space.s3
 
-    Slab {
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        ColumnLayout {
-            width: parent.width
-            spacing: LithicTokens.space.s3
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: LithicTokens.space.s2
-                Claim {
-                    tone: page.configured ? "alive" : "idle"
-                    text: page.configured ? "Key set" : "No key"
+            ColumnLayout {
+                width: parent.width
+                spacing: LithicTokens.space.s3
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: LithicTokens.space.s2
+                    Label {
+                        visible: hikari.tone.engraved
+                        text: "02 / 03"
+                        typeRole: "monoSm"
+                        ink: hikari.tone.accent
+                        numeric: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: Lithic.tr("API key")
+                        typeRole: "title"
+                    }
+                    Claim {
+                        tone: page.configured ? "alive" : "idle"
+                        text: page.configured ? Lithic.tr("Key set") : Lithic.tr("No key")
+                    }
                 }
+
+                Rectangle { Layout.fillWidth: true; height: 1; color: hikari.tone.guide }
+
                 BodyText {
                     muted: true
                     text: page.configured
                         ? ("Stored in " + (page.backend || "the system keyring") + ". Not required: Discord.")
-                        : "Paste an smm_ API key from hubcapmanifest.com. Stored in the system keyring and never read back to this window."
+                        : Lithic.tr("Paste an smm_ API key from hubcapmanifest.com. Stored in the system keyring and never read back to this window.")
                 }
-            }
-            Field {
-                id: keyField
-                objectName: "hubcapKey"
-                Layout.fillWidth: true
-                label: "API key"
-                secret: true
-                mono: true
-                placeholderText: page.configured ? "Replace the stored key" : "smm_..."
-                errorText: page.keyError
-            }
-            RowLayout {
-                spacing: LithicTokens.space.s2
-                Action {
-                    objectName: "hubcapStoreKey"
-                    text: "Store key"
-                    primary: true
-                    busy: page.savingKey
-                    enabled: keyField.text.trim() !== ""
-                    onClicked: page.saveKey()
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: LithicTokens.space.s2
+                    Field {
+                        id: keyField
+                        objectName: "hubcapKey"
+                        Layout.fillWidth: true
+                        label: Lithic.tr("API key")
+                        secret: true
+                        mono: true
+                        placeholderText: page.configured ? Lithic.tr("Replace the stored key") : "smm_..."
+                        errorText: page.keyError
+                    }
+                    Action {
+                        objectName: "hubcapStoreKey"
+                        Layout.alignment: Qt.AlignBottom
+                        text: Lithic.tr("Store key")
+                        kind: keyField.text.trim() !== "" ? "gold" : "tonal"
+                        busy: page.savingKey
+                        enabled: keyField.text.trim() !== ""
+                        onClicked: page.saveKey()
+                    }
                 }
-                Action {
+
+                RowLayout {
                     visible: page.configured
-                    text: "Forget key"
-                    danger: true
-                    onClicked: page.forgetKey()
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    Action {
+                        text: Lithic.tr("Forget key")
+                        danger: true
+                        onClicked: page.forgetKey()
+                    }
                 }
             }
         }
     }
 
-    SectionTitle {
-        text: "Installed"
-        index: 3
-        total: 3
-    }
-
+    // Full-Width Installed Manifest Ledger (immediately visible above the fold)
     RowLayout {
-        visible: page.installed.length > 0
         Layout.fillWidth: true
         spacing: LithicTokens.space.s2
-        BodyText {
+        SectionTitle {
             Layout.fillWidth: true
-            muted: true
-            text: "Browse and install more titles from the HubcapDB tab in Store. Manifests are synced automatically when they change."
+            text: Lithic.tr("Installed")
+            index: 3
+            total: 3
         }
         Action {
+            visible: page.installed.length > 0
             objectName: "hubcapSync"
-            text: "Sync updates"
-            kind: "line"
+            text: Lithic.tr("Sync updates")
+            kind: "tonal"
+            glyph: "refresh"
             enabled: !page.syncing
             busy: page.syncing
             onClicked: page.sync()
@@ -293,13 +361,38 @@ PageView {
                 title: modelData.title
                 detail: "App " + modelData.id + " · Steam manifest"
                 Action {
-                    text: "Launch"
-                    kind: "line"
+                    text: Lithic.tr("Launch")
+                    kind: "tonal"
+                    glyph: "play_arrow"
                     onClicked: Hikari.call("game.launch", {store: modelData.store, id: modelData.id},
                         () => hikari.notify("Launching " + modelData.title),
                         message => hikari.notify("Could not launch: " + message))
                 }
-                Action { text: "Remove"; kind: "quiet"; onClicked: page.uninstall(modelData.id, modelData.title) }
+                Action { text: Lithic.tr("Remove"); kind: "quiet"; onClicked: page.uninstall(modelData.id, modelData.title) }
+            }
+        }
+    }
+
+    Slab {
+        visible: page.installed.length === 0
+        Layout.fillWidth: true
+        inset: LithicTokens.space.s3
+        RowLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s3
+            BodyText {
+                Layout.fillWidth: true
+                muted: true
+                text: page.loading
+                    ? Lithic.tr("Checking hubcapDB status and installed manifests...")
+                    : Lithic.tr("No hubcapDB manifests installed yet. Browse and install titles from the HubcapDB tab in Store once your key is set.")
+            }
+            Action {
+                visible: !page.loading
+                text: Lithic.tr("Browse Store")
+                kind: "quiet"
+                glyph: "arrow_forward"
+                onClicked: hikari.navigate("store")
             }
         }
     }

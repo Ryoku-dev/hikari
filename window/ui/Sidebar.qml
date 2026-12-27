@@ -138,7 +138,7 @@ Rectangle {
                         glyph: branch.modelData.glyph
                         groupFirst: branch.index === 0
                         groupLast: branch.index === folders.count - 1 && !branch.expanded
-                        trailing: String(branch.modelData.pages.length)
+                        trailing: String(branch.modelData.pages.filter(i => Pages.pages[i].key !== "hubcap" || Hikari.hubcapEnabled).length)
                         onClicked: sidebar.expand(branch.index, !expanded)
                         onFolded: open => sidebar.expand(branch.index, open)
                         onStepped: direction => sidebar.step(headRow, direction)
@@ -163,7 +163,13 @@ Rectangle {
                             visible: sidebar.engraved
                             x: 16
                             width: 1
-                            readonly property var last: pages.itemAt(pages.count - 1)
+                            readonly property var last: {
+                                for (let i = pages.count - 1; i >= 0; --i) {
+                                    const item = pages.itemAt(i)
+                                    if (item && item.visible) return item
+                                }
+                                return null
+                            }
                             height: last ? last.y + last.lineHeight / 2 : 0
                             color: branch.current ? hikari.tone.guideLit : hikari.tone.guide
                         }
@@ -179,6 +185,7 @@ Rectangle {
                                     required property int index
                                     readonly property var entry: Pages.pages[modelData]
                                     readonly property real lineHeight: page.height
+                                    visible: entry.key !== "hubcap" || Hikari.hubcapEnabled
                                     width: leaves.width
                                     NavRow {
                                         id: page
@@ -230,7 +237,9 @@ Rectangle {
         visible: !!sidebar.query
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        property var matches: sidebar.query ? Pages.search(sidebar.query, s => Lithic.tr(s)) : []
+        property var matches: sidebar.query
+            ? Pages.search(sidebar.query, s => Lithic.tr(s)).filter(p => p.key !== "hubcap" || Hikari.hubcapEnabled)
+            : []
         onMatchesChanged: currentIndex = count ? 0 : -1
         model: matches
         delegate: NavRow {

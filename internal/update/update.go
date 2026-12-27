@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"hikari/internal/ryoget"
 )
 
 const defaultRepo = "Ryoku-dev/hikari"
@@ -469,13 +471,51 @@ func (c *Checker) Download(ctx context.Context, a Asset, sha, dest string, progr
 	if a.URL == "" {
 		return fmt.Errorf("the release has no file to download")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
-	if err != nil {
-		return err
-	}
 	client := c.Fetcher
 	if client == nil {
 		client = c.Client
+	}
+	if ryoget.ShouldUse(client) {
+		part := dest + ".part"
+		if err := ryoget.DownloadFile(ctx, a.URL, part, 0, func(p ryoget.Progress) {
+			if progress != nil {
+				progress(p.Done)
+			}
+		}); err == nil {
+			f, oerr := os.Open(part)
+			if oerr != nil {
+				os.Remove(part)
+				return oerr
+			}
+			hash := sha256.New()
+			done, cerr := io.Copy(hash, f)
+			f.Close()
+			if cerr != nil {
+				os.Remove(part)
+				return cerr
+			}
+			if a.Size > 0 && done != a.Size {
+				os.Remove(part)
+				return fmt.Errorf("%s is %d bytes, the release lists %d", a.Name, done, a.Size)
+			}
+			got := hex.EncodeToString(hash.Sum(nil))
+			if !strings.EqualFold(got, sha) {
+				os.Remove(part)
+				return fmt.Errorf("%s does not match its sha256", a.Name)
+			}
+			if err := os.Rename(part, dest); err != nil {
+				os.Remove(part)
+				return err
+			}
+			return nil
+		} else if ctx.Err() != nil {
+			os.Remove(part)
+			return ctx.Err()
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
+	if err != nil {
+		return err
 	}
 	resp, err := client.Do(req)
 	if err != nil {

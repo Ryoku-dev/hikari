@@ -43,6 +43,7 @@ type DownloadOption struct {
 	Size         string     `json:"size,omitempty"`
 	URIs         []string   `json:"uris"`
 	URIGroups    [][]string `json:"uri_groups,omitempty"`
+	Mirrors      []Mirror   `json:"mirrors,omitempty"`
 	UploadDate   string     `json:"upload_date,omitempty"`
 	Source       string     `json:"source,omitempty"`
 	SourceURL    string     `json:"source_url,omitempty"`
@@ -466,13 +467,25 @@ func (s *Store) Catalog() []Game {
 // to a query and/or a single source. It is what the Store tabs read: opening
 // a source tab asks for its first page instead of every game at once.
 func (s *Store) CatalogPage(query, sourceURL string, offset, limit int) ([]Game, int) {
+	page, total, _ := s.CatalogPageFiltered(query, sourceURL, "", offset, limit)
+	return page, total
+}
+
+// CatalogPageFiltered returns one page of the merged catalogue filtered by
+// query, optional sourceURL, and download mode ("", "all", "auto", "torrent",
+// "direct", "browser"), along with mode counts across the query+source scope.
+func (s *Store) CatalogPageFiltered(query, sourceURL, mode string, offset, limit int) ([]Game, int, map[string]int) {
 	cat := s.Catalog()
 	q := strings.ToLower(strings.TrimSpace(query))
+	mode = strings.ToLower(strings.TrimSpace(mode))
 	if offset < 0 {
 		offset = 0
 	}
 	if limit <= 0 {
 		limit = 60
+	}
+	counts := map[string]int{
+		"all": 0, "auto": 0, "torrent": 0, "direct": 0, "browser": 0,
 	}
 	page := make([]Game, 0, limit)
 	total := 0
@@ -484,12 +497,29 @@ func (s *Store) CatalogPage(query, sourceURL string, offset, limit int) ([]Game,
 			!strings.Contains(strings.ToLower(g.ID), q) {
 			continue
 		}
+		sum := SummarizeGame(g)
+		counts["all"]++
+		if sum.AutoCount > 0 {
+			counts["auto"]++
+		}
+		if sum.TorrentCount > 0 {
+			counts["torrent"]++
+		}
+		if sum.DirectCount > 0 {
+			counts["direct"]++
+		}
+		if sum.BrowserOnly {
+			counts["browser"]++
+		}
+		if !gameMatchesMode(g, mode) {
+			continue
+		}
 		if total >= offset && len(page) < limit {
 			page = append(page, g)
 		}
 		total++
 	}
-	return page, total
+	return page, total, counts
 }
 
 func gameHasSource(g Game, sourceURL string) bool {
@@ -555,7 +585,18 @@ func buildCatalog(srcs []Source, load func(Source) (Manifest, bool)) []Game {
 			}
 			for i, o := range g.Options {
 				opt := o
-				opt.URIs = append([]string(nil), o.URIs...)
+				opt.URIGroups = cleanGroups(o.URIGroups)
+				opt.URIs = cleanURIs(o.URIs)
+				if len(opt.URIs) == 0 {
+					for _, group := range opt.URIGroups {
+						opt.URIs = append(opt.URIs, group...)
+					}
+					opt.URIs = cleanURIs(opt.URIs)
+				}
+				if len(opt.URIs) == 0 {
+					continue
+				}
+				opt.Mirrors = BuildMirrors(opt.URIs, opt.URIGroups)
 				opt.Title = strings.TrimSpace(opt.Title)
 				if opt.Title == "" {
 					opt.Title = opt.Name
@@ -588,6 +629,9 @@ func buildCatalog(srcs []Source, load func(Source) (Manifest, bool)) []Game {
 	out := make([]Game, 0, len(keys))
 	for _, key := range keys {
 		g := *merged[key]
+		if len(g.Options) == 0 {
+			continue
+		}
 		id := Slug(key)
 		if id == "" {
 			id = "game"
@@ -763,6 +807,7 @@ func gamesFromHydraLinks(catalogName string, downloads []hydraDownload) []Game {
 			Size:       strings.TrimSpace(dl.FileSize),
 			URIs:       uris,
 			URIGroups:  groups,
+			Mirrors:    BuildMirrors(uris, groups),
 			UploadDate: strings.TrimSpace(dl.UploadDate),
 		}
 		if opt.Name == "" {
@@ -781,7 +826,7 @@ func cleanURIs(uris []string) []string {
 	var out []string
 	for _, u := range uris {
 		u = strings.TrimSpace(u)
-		if u == "" || seen[u] {
+		if !IsValidDownloadURI(u) || seen[u] {
 			continue
 		}
 		seen[u] = true
@@ -812,6 +857,26 @@ func normalizeGames(games []Game) []Game {
 	out := games[:0:0]
 	used := map[string]int{}
 	for i, g := range games {
+		validOpts := make([]DownloadOption, 0, len(g.Options))
+		for _, o := range g.Options {
+			o.URIGroups = cleanGroups(o.URIGroups)
+			o.URIs = cleanURIs(o.URIs)
+			if len(o.URIs) == 0 {
+				for _, grp := range o.URIGroups {
+					o.URIs = append(o.URIs, grp...)
+				}
+				o.URIs = cleanURIs(o.URIs)
+			}
+			if len(o.URIs) == 0 {
+				continue
+			}
+			o.Mirrors = BuildMirrors(o.URIs, o.URIGroups)
+			validOpts = append(validOpts, o)
+		}
+		if len(validOpts) == 0 {
+			continue
+		}
+		g.Options = validOpts
 		if g.Title == "" {
 			g.Title = g.ID
 		}
@@ -822,11 +887,6 @@ func normalizeGames(games []Game) []Game {
 			g.ID = fmt.Sprintf("%s#%d", g.ID, used[key]+1)
 		}
 		used[strings.ToLower(g.ID)]++
-		for j := range g.Options {
-			for k := range g.Options[j].URIs {
-				g.Options[j].URIs[k] = strings.TrimSpace(g.Options[j].URIs[k])
-			}
-		}
 		out = append(out, g)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

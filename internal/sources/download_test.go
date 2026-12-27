@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -172,6 +173,120 @@ func TestFindExecutableSkipsRedist(t *testing.T) {
 	}
 	if filepath.Base(exe) != "portal2.exe" {
 		t.Fatalf("picked %s", exe)
+	}
+}
+
+func TestDownloadRejectsHTMLPageAndFallsBackToNextMirror(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/7z"); err != nil {
+		t.Skip("7z not installed")
+	}
+	payload := makeZip(t, map[string]string{"Game.exe": "MZreal"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<!doctype html><html><head><title>Error - MegaDB</title></head><body>no</body></html>"))
+		case "/noext":
+			// Extensionless archive (common on file hosters)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	_, err := Download(context.Background(), dir,
+		Game{ID: "html", Title: "HTML Test"},
+		DownloadOption{URIs: []string{srv.URL + "/bad"}},
+		nil)
+	if err == nil || !strings.Contains(err.Error(), "Error - MegaDB") {
+		t.Fatalf("expected HTML page error with title, got %v", err)
+	}
+	// Bogus HTML file must be cleaned up.
+	if entries, _ := os.ReadDir(filepath.Join(dir, Slug("html-HTML Test"))); len(entries) != 0 {
+		t.Fatalf("expected bogus HTML file to be removed, found %v", entries)
+	}
+
+	// Multi-mirror option skips HTML page and extracts extensionless zip.
+	res, err := Download(context.Background(), dir,
+		Game{ID: "ok", Title: "OK"},
+		DownloadOption{URIs: []string{srv.URL + "/bad", srv.URL + "/noext"}},
+		nil)
+	if err != nil {
+		t.Fatalf("expected fallback mirror to succeed, got %v", err)
+	}
+	if !res.Extracted || filepath.Base(res.Executable) != "Game.exe" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestDownloadSelectedMirrorStrictAndMultiMirrorError(t *testing.T) {
+	t.Setenv("HIKARI_RYOGET", "0")
+	if _, err := os.Stat("/usr/bin/7z"); err != nil {
+		t.Skip("7z not installed")
+	}
+	payload := makeZip(t, map[string]string{"Good.exe": "MZok"})
+	var hits []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits = append(hits, r.URL.Path)
+		switch r.URL.Path {
+		case "/html":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><html><title>Error - MegaDB</title></html>"))
+		case "/forbid":
+			http.Error(w, "blocked", http.StatusForbidden)
+		case "/good.zip":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	// Selecting mirror 2 explicitly downloads it without hitting mirror 1.
+	res, err := DownloadWithOptions(context.Background(), dir,
+		Game{ID: "pick", Title: "Pick"},
+		DownloadOption{Name: "Multi", URIs: []string{srv.URL + "/html", srv.URL + "/good.zip"}},
+		DownloadParams{MirrorURI: srv.URL + "/good.zip", MirrorIndex: -1, Strict: true},
+		nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0] != "/good.zip" || filepath.Base(res.Executable) != "Good.exe" {
+		t.Fatalf("hits=%v res=%+v", hits, res)
+	}
+
+	// Strict mode on failing mirror 1 does NOT fall through to mirror 2.
+	hits = nil
+	_, err = DownloadWithOptions(context.Background(), dir,
+		Game{ID: "strict", Title: "Strict"},
+		DownloadOption{Name: "Multi", URIs: []string{srv.URL + "/forbid", srv.URL + "/good.zip"}},
+		DownloadParams{MirrorIndex: 0, Strict: true},
+		nil)
+	var dlErr *DownloadError
+	if !errors.As(err, &dlErr) || len(hits) != 1 || hits[0] != "/forbid" {
+		t.Fatalf("expected strict DownloadError hitting only /forbid, got hits=%v err=%v", hits, err)
+	}
+	if dlErr.BrowserURL != srv.URL+"/forbid" {
+		t.Fatalf("expected BrowserURL=%s, got %q", srv.URL+"/forbid", dlErr.BrowserURL)
+	}
+
+	// Non-strict fallback where ALL mirrors fail aggregates EVERY error.
+	_, err = Download(context.Background(), dir,
+		Game{ID: "allbad", Title: "All Bad"},
+		DownloadOption{Name: "Multi", URIs: []string{srv.URL + "/html", srv.URL + "/forbid"}},
+		nil)
+	if !errors.As(err, &dlErr) {
+		t.Fatalf("expected DownloadError, got %T: %v", err, err)
+	}
+	if !strings.Contains(dlErr.Message, "Error - MegaDB") || !strings.Contains(dlErr.Message, "HTTP 403") {
+		t.Fatalf("expected aggregated errors, got %q", dlErr.Message)
+	}
+	if dlErr.BrowserURL != srv.URL+"/html" {
+		t.Fatalf("expected BrowserURL from first HTTP mirror, got %q", dlErr.BrowserURL)
 	}
 }
 

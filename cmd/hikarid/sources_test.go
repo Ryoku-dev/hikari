@@ -999,3 +999,124 @@ func TestSourcesMergedStoreOptionsAndRouting(t *testing.T) {
 		t.Fatalf("sources store after remove = %+v", storeRes.Games)
 	}
 }
+
+func TestSourcesMirrorSelectionAndModeFilter(t *testing.T) {
+	if _, err := exec.LookPath("7z"); err != nil {
+		t.Skip("7z not installed; archive extraction needs it")
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fw, err := zw.Create("Picked/Picked.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("MZpicked"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := buf.Bytes()
+
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/catalog.json":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"Mixed","downloads":[
+				{"title":"Multi Game Free Download","uris":["%s/blocked","%s/good.zip"]},
+				{"title":"Browser Only Game","uris":["https://megadb.net/xyz","https://bzzhr.to/abc"]}
+			]}`, base, base)
+		case "/blocked":
+			http.Error(w, "nope", http.StatusForbidden)
+		case "/good.zip":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	base = srv.URL
+
+	_, client := startDaemon(t)
+	var addRes struct {
+		Fetched bool `json:"fetched"`
+	}
+	if err := client.Call("sources.add", map[string]any{"url": base + "/catalog.json"}, &addRes); err != nil || !addRes.Fetched {
+		t.Fatalf("sources.add = %+v err=%v", addRes, err)
+	}
+
+	// Catalog reports mode_counts and filters browser-only titles cleanly.
+	var catRes struct {
+		Games      []library.Game `json:"games"`
+		Total      int            `json:"total"`
+		ModeCounts map[string]int `json:"mode_counts"`
+	}
+	if err := client.Call("sources.catalog", map[string]any{"mode": "browser"}, &catRes); err != nil {
+		t.Fatal(err)
+	}
+	if catRes.Total != 1 || catRes.Games[0].Title != "Browser Only Game" || catRes.Games[0].Metadata["browser_only"] != "true" {
+		t.Fatalf("browser catalog = %+v", catRes)
+	}
+	if catRes.ModeCounts["all"] != 2 || catRes.ModeCounts["auto"] != 1 || catRes.ModeCounts["browser"] != 1 {
+		t.Fatalf("mode_counts = %+v", catRes.ModeCounts)
+	}
+
+	// Rejects unknown mirror URI.
+	if err := client.Call("sources.download", map[string]any{
+		"id": "multi-game", "option": 0, "uri": "https://evil.example/fake.zip",
+	}, &map[string]any{}); err == nil {
+		t.Fatal("expected unknown mirror URI to fail")
+	}
+
+	// Strict mirror 0 (/blocked) emits error with browser_url pointing at /blocked.
+	if err := client.Subscribe("sources.progress"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("sources.download", map[string]any{
+		"id": "multi-game", "option": 0, "uri": base + "/blocked", "add_game": false,
+	}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	gotErr := false
+	for time.Now().Before(deadline) {
+		raw, err := client.AwaitEvent("sources.progress", time.Until(deadline))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev map[string]any
+		_ = json.Unmarshal(raw, &ev)
+		if ev["state"] == "error" {
+			if ev["browser_url"] != base+"/blocked" || !strings.Contains(fmt.Sprint(ev["message"]), "403") {
+				t.Fatalf("unexpected error event = %+v", ev)
+			}
+			gotErr = true
+			break
+		}
+	}
+	if !gotErr {
+		t.Fatal("did not receive error event for blocked mirror")
+	}
+
+	// Selecting mirror 1 (/good.zip) succeeds directly.
+	if err := client.Call("sources.download", map[string]any{
+		"id": "multi-game", "option": 0, "mirror": 1, "add_game": false,
+	}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := client.AwaitEvent("sources.progress", time.Until(deadline))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev map[string]any
+		_ = json.Unmarshal(raw, &ev)
+		if ev["state"] == "error" {
+			t.Fatalf("mirror 1 failed: %+v", ev)
+		}
+		if ev["state"] == "done" {
+			return
+		}
+	}
+	t.Fatal("timed out waiting for mirror 1 download")
+}

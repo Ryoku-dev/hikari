@@ -108,12 +108,13 @@ func (d *daemon) registerSources(srv *api.Server) {
 		var p struct {
 			Query  string `json:"query"`
 			URL    string `json:"url"`
+			Mode   string `json:"mode"`
 			Offset int    `json:"offset"`
 			Limit  int    `json:"limit"`
 		}
 		if len(params) > 0 {
 			if err := json.Unmarshal(params, &p); err != nil {
-				return nil, api.Errorf(api.CodeInvalidParams, "params must be {query?, url?, offset?, limit?}")
+				return nil, api.Errorf(api.CodeInvalidParams, "params must be {query?, url?, mode?, offset?, limit?}")
 			}
 		}
 		if p.URL != "" {
@@ -130,7 +131,7 @@ func (d *daemon) registerSources(srv *api.Server) {
 		if p.Limit > 200 {
 			p.Limit = 200
 		}
-		raw, total := d.srcs.CatalogPage(p.Query, p.URL, p.Offset, p.Limit)
+		raw, total, modeCounts := d.srcs.CatalogPageFiltered(p.Query, p.URL, p.Mode, p.Offset, p.Limit)
 		games := make([]library.Game, 0, len(raw))
 		for _, g := range raw {
 			games = append(games, sourceLibraryGame(g))
@@ -139,6 +140,7 @@ func (d *daemon) registerSources(srv *api.Server) {
 		d.decorateState(games)
 		return map[string]any{
 			"games": games, "total": total, "offset": p.Offset, "limit": p.Limit,
+			"mode_counts": modeCounts,
 		}, nil
 	})
 
@@ -213,7 +215,7 @@ func (d *daemon) registerSources(srv *api.Server) {
 				}
 			}
 			for _, g := range sources.Search(mf, p.Query) {
-				hits = append(hits, hit{Source: src.Name, SourceURL: src.URL, Game: g})
+				hits = append(hits, hit{Source: src.Name, SourceURL: src.URL, Game: withMirrors(g)})
 			}
 		}
 		return map[string]any{"games": hits, "query": p.Query}, nil
@@ -255,7 +257,7 @@ func (d *daemon) registerSources(srv *api.Server) {
 			}
 			for _, g := range mf.Games {
 				if g.ID == p.ID || (p.Name != "" && strings.EqualFold(g.Title, p.Name)) {
-					return map[string]any{"source": src.Name, "game": g}, nil
+					return map[string]any{"source": src.Name, "game": withMirrors(g)}, nil
 				}
 			}
 		}
@@ -268,20 +270,47 @@ func (d *daemon) registerSources(srv *api.Server) {
 			URL      string `json:"url"`
 			Option   int    `json:"option"`    // index into the game's download_options
 			OptionBy string `json:"option_by"` // or match by name/title
+			URI      string `json:"uri"`       // optional explicit mirror URI
+			Mirror   *int   `json:"mirror"`    // optional 0-based mirror index
 			AddGame  *bool  `json:"add_game"`  // default true
 		}
 		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
-			return nil, api.Errorf(api.CodeInvalidParams, "params must be {id, url?, option?|option_by?, add_game?}")
+			return nil, api.Errorf(api.CodeInvalidParams, "params must be {id, url?, option?|option_by?, uri?, mirror?, add_game?}")
 		}
 		addGame := true
 		if p.AddGame != nil {
 			addGame = *p.AddGame
+		}
+		dlParams := sources.DownloadParams{MirrorIndex: -1}
+		if strings.TrimSpace(p.URI) != "" {
+			dlParams.MirrorURI = strings.TrimSpace(p.URI)
+			dlParams.Strict = true
+		} else if p.Mirror != nil {
+			dlParams.MirrorIndex = *p.Mirror
+			dlParams.Strict = true
 		}
 		res, err := d.resolveSourceDownload(c, p.ID, p.URL, p.Option, p.OptionBy)
 		if err != nil {
 			return nil, err
 		}
 		game, src, opt := res.game, res.src, res.opt
+		if dlParams.MirrorURI != "" || dlParams.MirrorIndex >= 0 {
+			mirrors := sources.BuildMirrors(opt.URIs, opt.URIGroups)
+			if dlParams.MirrorURI != "" {
+				found := false
+				for _, m := range mirrors {
+					if m.URI == dlParams.MirrorURI {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return nil, api.Errorf(api.CodeInvalidParams, "mirror %q is not offered by option %q", dlParams.MirrorURI, optionTitle(opt))
+				}
+			} else if dlParams.MirrorIndex < 0 || dlParams.MirrorIndex >= len(mirrors) {
+				return nil, api.Errorf(api.CodeInvalidParams, "mirror index %d out of range (0..%d)", dlParams.MirrorIndex, len(mirrors)-1)
+			}
+		}
 
 		key := "sources/" + src.URL + "/" + game.ID
 		if !d.beginJob(key) {
@@ -311,12 +340,19 @@ func (d *daemon) registerSources(srv *api.Server) {
 		}
 		go func() {
 			defer d.endJob(key)
-			result, err := sources.Download(jobCtx, dlDir, game, opt, func(pr sources.Progress) {
-				emit("running", map[string]any{
+			result, err := sources.DownloadWithOptions(jobCtx, dlDir, game, opt, dlParams, func(pr sources.Progress) {
+				extra := map[string]any{
 					"phase": pr.Phase, "percent": pr.Percent,
 					"bytes_done": pr.BytesDone, "bytes_total": pr.BytesTotal,
 					"message": pr.Message,
-				})
+				}
+				if pr.Speed > 0 {
+					extra["speed"] = pr.Speed
+				}
+				if pr.ETA >= 0 {
+					extra["eta"] = pr.ETA
+				}
+				emit("running", extra)
 			})
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
@@ -325,7 +361,20 @@ func (d *daemon) registerSources(srv *api.Server) {
 					return
 				}
 				d.log.Error("source download failed", "game", game.ID, "err", err)
-				emit("error", map[string]any{"message": err.Error()})
+				extra := map[string]any{"message": err.Error()}
+				var dlErr *sources.DownloadError
+				if errors.As(err, &dlErr) {
+					if dlErr.BrowserURL != "" {
+						extra["browser_url"] = dlErr.BrowserURL
+					}
+					if dlErr.Host != "" {
+						extra["host"] = dlErr.Host
+					}
+					if dlErr.MirrorURI != "" {
+						extra["mirror_uri"] = dlErr.MirrorURI
+					}
+				}
+				emit("error", extra)
 				return
 			}
 			emit("done", map[string]any{"percent": 100})
@@ -510,6 +559,19 @@ func (d *daemon) resolveSourceCover(srv *api.Server, id string) {
 		ev["retry"] = true
 	}
 	srv.Publish("sources.cover", ev)
+}
+
+func withMirrors(g sources.Game) sources.Game {
+	out := g
+	out.Options = make([]sources.DownloadOption, len(g.Options))
+	for i, o := range g.Options {
+		opt := o
+		if len(opt.Mirrors) == 0 {
+			opt.Mirrors = sources.BuildMirrors(opt.URIs, opt.URIGroups)
+		}
+		out.Options[i] = opt
+	}
+	return out
 }
 
 func optionTitle(o sources.DownloadOption) string {

@@ -42,6 +42,8 @@ PageView {
         const asked = Lithic.environment("LITHIC_GAME_TAB")
         return asked === "settings" ? 1 : asked === "logs" ? 2 : 0
     }
+    property int _prevTab: 0
+    property int _tabDir: 1
     property bool busyPlay: false
     property bool busyStop: false
     property bool busyUpdate: false
@@ -78,7 +80,17 @@ PageView {
         interval: 450
         onTriggered: page.contentY = Math.max(0, page.contentHeight - page.height)
     }
-    onTabChanged: if (tab === 1) loadWineList()
+    onTabChanged: {
+        _tabDir = tab >= _prevTab ? 1 : -1
+        _prevTab = tab
+        if (tab === 1) loadWineList()
+        if (!Lithic.reduceMotion && !hikari.capturing && Lithic.style.id !== "adwaita") {
+            tabGlide.stop()
+            tabBody.opacity = 0
+            tabShift.x = 12 * _tabDir
+            tabGlide.start()
+        }
+    }
     onGameChanged: {
         // The frame heading names the title once it loads, never the raw id.
         hikari.detailTitle = game?.title || ""
@@ -339,9 +351,53 @@ PageView {
         }
     }
 
-    PageHeader {
+    // Blueprint top navigation & identity strip (replaces the orphaned subtitle line)
+    RowLayout {
         objectName: "gameHeader"
-        lead: Lithic.tr("Launch, install and tune this title.")
+        readonly property string stateLine: ""
+        Layout.fillWidth: true
+        Layout.topMargin: LithicTokens.space.s1
+        spacing: LithicTokens.space.s2
+
+        Plaque {
+            kind: "quiet"
+            small: true
+            glyph: "arrow_back"
+            text: Lithic.tr("Library")
+            onClicked: hikari.navigate("library")
+        }
+        Rectangle {
+            visible: hikari.tone.engraved
+            width: 1
+            height: 14
+            color: hikari.tone.guideLit
+        }
+        StoreMark {
+            visible: !!page.game
+            store: page.store
+            size: 14
+            ink: Lithic.fg2
+        }
+        Label {
+            visible: !!page.game
+            text: LibraryData.storeLabel(page.store)
+            typeRole: "monoSm"
+            inkRole: "fg2"
+            stamp: true
+        }
+        Label {
+            visible: !!page.game && !!page.game.platform
+            text: "· " + (page.game?.platform || "")
+            typeRole: "monoSm"
+            inkRole: "fg3"
+            stamp: true
+        }
+        Item { Layout.fillWidth: true }
+        Claim {
+            visible: !!page.game
+            tone: page.tone
+            text: page.stateWord
+        }
     }
 
     Empty {
@@ -357,7 +413,7 @@ PageView {
         id: hero
         visible: !!page.game
         game: page.game
-        tone: page.tone === "idle" ? "" : page.tone
+        stateTone: page.tone === "idle" ? "" : page.tone
         stateWord: page.stateWord
         progress: page.installProgress
         running: page.running
@@ -393,14 +449,34 @@ PageView {
     }
     Binding { target: tabs; property: "currentIndex"; value: page.tab }
 
-    Loader {
-        id: overviewLoader
+    ColumnLayout {
+        id: tabBody
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        active: !!page.game && page.tab === 0
-        visible: active
-        source: "game/OverviewTab.qml"
-    }
+        spacing: 0
+        transform: Translate { id: tabShift; x: 0 }
+
+        ParallelAnimation {
+            id: tabGlide
+            onStopped: { tabBody.opacity = 1; tabShift.x = 0 }
+            NumberAnimation {
+                target: tabBody; property: "opacity"; to: 1
+                duration: Lithic.duration(160); easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: tabShift; property: "x"; to: 0
+                duration: Lithic.duration(200); easing.type: Easing.OutCubic
+            }
+        }
+
+        Loader {
+            id: overviewLoader
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            active: !!page.game && page.tab === 0
+            visible: active
+            source: "game/OverviewTab.qml"
+        }
     Binding { target: overviewLoader.item; property: "game"; value: page.game }
     Binding { target: overviewLoader.item; property: "installInfo"; value: page.installInfo }
     Binding { target: overviewLoader.item; property: "progress"; value: page.installProgress }
@@ -449,8 +525,9 @@ PageView {
     }
     Binding { target: logsLoader.item; property: "game"; value: page.game }
     Binding { target: logsLoader.item; property: "log"; value: page.log }
-    Connections {
-        target: logsLoader.item
-        function onRefreshLog() { page.reloadLog() }
+        Connections {
+            target: logsLoader.item
+            function onRefreshLog() { page.reloadLog() }
+        }
     }
 }

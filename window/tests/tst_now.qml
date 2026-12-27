@@ -158,7 +158,7 @@ TestCase {
         verify(findText(win.contentItem, "2/3 engines"))
         verify(findText(win.contentItem, "Installed 2"))
         verify(findText(win.contentItem, "Not installed 1"))
-        verify(findText(win.contentItem, "· Played 12 Jan 2026"))
+        verify(findText(win.contentItem, "12 Jan 2026"))
         win.close()
     }
 
@@ -379,7 +379,10 @@ TestCase {
         tryVerify(() => findText(win.contentItem, "Sushi Racer Ultra"))
         const add = findButton(win.contentItem, "Add local game")
         add.clicked()
-        compare(win.routeKey, "add-game")
+        tryVerify(() => {
+            const dlg = findChild(win, "addGameDialog")
+            return !!dlg && dlg.visible
+        })
         win.close()
     }
 

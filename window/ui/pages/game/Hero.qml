@@ -5,9 +5,10 @@ import "../.."
 import "../library"
 import "Format.js" as Format
 
-// The title's hero: cover, name, store line, install progress, the crash
-// note and the actions. The page owns the daemon calls; this draws state.
-Slab {
+// The title's Technical Specimen Blueprint Hero: 3-zone horizontal sheet on
+// neutral stone with a crisp mineral left rule, cover specimen, center command
+// deck, and a hairline-divided right telemetry rail on wide viewports.
+SpecimenCard {
     id: hero
 
     property var game: null
@@ -17,6 +18,7 @@ Slab {
     property string crashError: ""
     property string stateWord: ""
     property var busy: ({})
+    property string stateTone: ""
 
     signal play()
     signal stop()
@@ -29,8 +31,24 @@ Slab {
     signal viewLogs()
     signal prepareInstall()
 
-    Layout.fillWidth: true
-    Layout.minimumWidth: 0
+    property bool _landingChecked: false
+    property bool _coverReady: true
+    readonly property string _flightKey: game ? game.store + "/" + game.id : ""
+
+    function tryLandCover() {
+        if (_landingChecked || !game) return
+        const target = hikari.wide ? wideCover : narrowCover
+        if (!target || target.width <= 0) return
+        _landingChecked = true
+        const flying = hikari.landCover(target, _flightKey, () => { hero._coverReady = true })
+        hero._coverReady = !flying
+    }
+    onGameChanged: if (game && !_landingChecked) Qt.callLater(tryLandCover)
+
+    accentTone: stateTone
+    accentEdge: "left"
+    showNotch: true
+    inset: LithicTokens.space.s3
 
     ColumnLayout {
         width: parent.width
@@ -41,29 +59,103 @@ Slab {
             spacing: LithicTokens.space.s4
             visible: hikari.wide
 
-            GameArt { game: hero.game }
+            GameArt {
+                id: wideCover
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: 112
+                Layout.preferredHeight: Math.round(112 * 4 / 3)
+                game: hero.game
+                opacity: hero._coverReady ? 1 : 0
+                ChiselNumberBehavior on opacity { duration: Lithic.style.motion.hoverIn }
+            }
+
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+                Layout.alignment: Qt.AlignVCenter
                 spacing: LithicTokens.space.s2
                 HeroInfo { }
             }
+
+            // Engraved blueprint telemetry column on the right of the hero
+            CutRect {
+                Layout.preferredWidth: 236
+                Layout.fillHeight: true
+                Layout.alignment: Qt.AlignVCenter
+                part: "tile"
+                fill: Lithic.style.look.engraved ? Lithic.stone1 : Lithic.paint("field")
+                strokeColor: hikari.tone.guide
+                strokeWidth: 1
+                implicitHeight: telemetryCol.implicitHeight + LithicTokens.space.s3 * 2
+
+                Hatch {
+                    anchors.fill: parent
+                    visible: Lithic.style.look.engraved
+                    opacity: 0.45
+                }
+
+                ColumnLayout {
+                    id: telemetryCol
+                    anchors.fill: parent
+                    anchors.margins: LithicTokens.space.s3
+                    spacing: LithicTokens.space.s2
+
+                    SpecCell {
+                        Layout.fillWidth: true
+                        label: Lithic.tr("Status")
+                        value: hero.stateWord || "-"
+                        tone: hero.stateTone
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: hikari.tone.guide }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: LithicTokens.space.s3
+                        rowSpacing: LithicTokens.space.s2
+                        SpecCell {
+                            Layout.fillWidth: true
+                            label: Lithic.tr("On disk")
+                            value: hero.game?.install_size || "-"
+                            mono: true
+                        }
+                        SpecCell {
+                            Layout.fillWidth: true
+                            label: Lithic.tr("Version")
+                            value: hero.game?.version || "-"
+                            mono: true
+                        }
+                        SpecCell {
+                            Layout.fillWidth: true
+                            label: Lithic.tr("Runner")
+                            value: hero.game?.runner || "-"
+                        }
+                        SpecCell {
+                            Layout.fillWidth: true
+                            label: Lithic.tr("Last played")
+                            value: Format.day(hero.game?.last_played) || Lithic.tr("Never")
+                        }
+                    }
+                }
+            }
         }
+
         ColumnLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             spacing: LithicTokens.space.s2
             visible: !hikari.wide
             GameArt {
+                id: narrowCover
                 game: hero.game
+                width: 132
                 Layout.alignment: Qt.AlignHCenter
+                opacity: hero._coverReady ? 1 : 0
+                ChiselNumberBehavior on opacity { duration: Lithic.style.motion.hoverIn }
             }
             HeroInfo { }
         }
     }
 
-    // The name, meta line, progress, crash note and action row, shared by
-    // the wide and narrow arrangements.
     component HeroInfo: ColumnLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
@@ -133,6 +225,7 @@ Slab {
 
         Flow {
             Layout.fillWidth: true
+            Layout.topMargin: LithicTokens.space.s1
             spacing: LithicTokens.space.s2
 
             Plaque {
@@ -150,6 +243,7 @@ Slab {
             }
             Plaque {
                 visible: !!hero.game?.update_available
+                small: true
                 kind: "tonal"
                 glyph: "update"
                 text: Lithic.tr("Update")
@@ -159,7 +253,8 @@ Slab {
             }
             Plaque {
                 visible: !!hero.game?.installed && hero.game?.store !== "local" && hero.game?.store !== "hubcap"
-                kind: "line"
+                small: true
+                kind: "tonal"
                 glyph: "build"
                 text: Lithic.tr("Verify & repair")
                 busy: !!hero.busy.repair
@@ -168,6 +263,7 @@ Slab {
             }
             Plaque {
                 visible: !!hero.game?.installed && hero.game?.store !== "local"
+                small: true
                 kind: "dangerLine"
                 glyph: "delete"
                 text: Lithic.tr("Uninstall")
@@ -176,6 +272,7 @@ Slab {
             }
             Plaque {
                 visible: hero.game?.store === "local"
+                small: true
                 kind: "dangerLine"
                 glyph: "delete"
                 text: Lithic.tr("Remove")
@@ -183,8 +280,8 @@ Slab {
                 onClicked: hero.removeLocal()
             }
             Plaque {
-                kind: hero.game?.favorite ? "tonal" : "quiet"
                 small: true
+                kind: hero.game?.favorite ? "tonal" : "quiet"
                 glyph: "star"
                 text: hero.game?.favorite ? Lithic.tr("Favorited") : Lithic.tr("Favorite")
                 objectName: "heroFavorite"

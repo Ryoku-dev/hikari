@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"hikari/internal/ryoget"
 )
 
 type Version struct {
@@ -454,6 +456,55 @@ func (m *Manager) downloadVerified(ctx context.Context, rel Release, want string
 		return "", err
 	}
 	tmpPath := tmp.Name()
+
+	if ryoget.ShouldUse(m.client) {
+		_ = tmp.Close()
+		err := ryoget.DownloadFile(ctx, rel.download, tmpPath, 0, func(p ryoget.Progress) {
+			if progress == nil {
+				return
+			}
+			pct := p.Percent
+			if pct > 99 {
+				pct = 99
+			}
+			var ptr *float64
+			if p.Total > 0 {
+				ptr = &pct
+			}
+			progress(DownloadProgress{Phase: "downloading", Percent: ptr, Name: rel.Name, Done: false})
+		})
+		if err == nil {
+			if want != "" {
+				f, oerr := os.Open(tmpPath)
+				if oerr != nil {
+					os.Remove(tmpPath)
+					return "", oerr
+				}
+				hash := newSHA512()
+				_, cerr := io.Copy(hash, f)
+				f.Close()
+				if cerr != nil {
+					os.Remove(tmpPath)
+					return "", cerr
+				}
+				got := hash.hex()
+				if got != want {
+					os.Remove(tmpPath)
+					return "", fmt.Errorf("checksum mismatch for %s (got %s, want %s)", rel.Name, abbrevChecksum(got), abbrevChecksum(want))
+				}
+			}
+			return tmpPath, nil
+		}
+		if ctx.Err() != nil {
+			os.Remove(tmpPath)
+			return "", ctx.Err()
+		}
+		tmp, err = os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			os.Remove(tmpPath)
+			return "", err
+		}
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.download, nil)
 	if err != nil {

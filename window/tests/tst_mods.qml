@@ -26,6 +26,7 @@ TestCase {
         property bool premium: false
         property bool backendAvailable: true
         property bool gamesEmpty: false
+        property bool onlyUnconfigured: false
         property bool daemonDown: false
         property bool morePages: false
         property string failMethod: ""
@@ -80,7 +81,12 @@ TestCase {
                                              reason: backendAvailable ? "" : "Python is missing"}), "")
                 return
             case "mods.games":
-                response(id, JSON.stringify({games: gamesEmpty ? [] : gamesFixture}), "")
+                response(id, JSON.stringify({games: gamesEmpty ? []
+                    : onlyUnconfigured ? [
+                        {id: "7dtd", name: "7 Days to Die", configured: false, profiles: [], nexus_domain: "7daystodie", store: "steam", deploy_active: false},
+                        {id: "elden_ring", name: "Elden Ring", configured: false, profiles: [], nexus_domain: "eldenring", store: "steam", deploy_active: false}
+                    ]
+                    : gamesFixture}), "")
                 return
             case "mods.account":
                 response(id, JSON.stringify({stored: signedIn, premium: premium, user: signedIn ? "tester" : ""}), "")
@@ -183,6 +189,7 @@ TestCase {
         nativeBridge.premium = false
         nativeBridge.backendAvailable = true
         nativeBridge.gamesEmpty = false
+        nativeBridge.onlyUnconfigured = false
         nativeBridge.daemonDown = false
         nativeBridge.morePages = false
         nativeBridge.failMethod = ""
@@ -828,6 +835,34 @@ TestCase {
         row = findChild(browse, "browseRow")
         verify(findChild(row, "browseCopy").x > Lithic.style.size.tabletInsetLeft)
         delete nativeBridge.browseFixture[0].picture_url
+        win.close()
+    }
+
+    function test_unconfiguredGamesDoNotAutoSelectOrError() {
+        nativeBridge.onlyUnconfigured = true
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "Needs folder"), 5000)
+        const page = modsPage(win)
+        // Must NOT auto-select 7 Days to Die or call mods.installed
+        compare(page.selectedId, "")
+        compare(callCount("mods.installed"), 0)
+        compare(page.error, "")
+        verify(findText(win.contentItem, "Pick a game to manage mods"))
+
+        // Searching filters unconfigured games immediately and expands the list
+        const search = findChild(win.contentItem, "modGamesSearch")
+        verify(search)
+        search.text = "elden"
+        tryVerify(() => findText(win.contentItem, "Elden Ring"), 5000)
+        verify(!findText(win.contentItem, "7 Days to Die"))
+
+        // Opening an unconfigured game shows Set folder prompt, never errors or spins
+        findButton(win.contentItem, "Elden Ring").clicked()
+        tryVerify(() => findText(win.contentItem, "Game folder not set"), 5000)
+        compare(callCount("mods.installed"), 0)
+        compare(page.error, "")
+        const profileWaiting = findChild(win.contentItem, "profileWaiting")
+        verify(!profileWaiting || !profileWaiting.active, "unconfigured game must not spin Reading profile")
         win.close()
     }
 }

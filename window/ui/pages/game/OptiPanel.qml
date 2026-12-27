@@ -104,16 +104,18 @@ Panel {
 
     Flow {
         Layout.fillWidth: true
-        spacing: LithicTokens.space.s2
+        spacing: LithicTokens.space.s3
         Claim { tone: opti.on ? "alive" : "idle"; text: opti.on ? Lithic.tr("Installed") : Lithic.tr("Not installed") }
         Claim { visible: !!opti.status?.version; text: opti.status?.version || "" }
         Claim { visible: !!opti.status?.injection_dll; text: opti.status?.injection_dll || "" }
-        Label {
-            visible: opti.gpu !== ""
-            text: Lithic.tr("Detected GPU: %1").arg(opti.gpu)
-            typeRole: "caption"
-            inkRole: "fg3"
-        }
+    }
+    Label {
+        Layout.fillWidth: true
+        visible: opti.gpu !== ""
+        text: Lithic.tr("Detected GPU: %1").arg(opti.gpu)
+        typeRole: "monoSm"
+        inkRole: "fg3"
+        wrapMode: Text.Wrap
     }
 
     CutRect {

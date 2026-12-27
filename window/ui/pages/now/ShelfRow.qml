@@ -5,14 +5,14 @@ import Lithic
 import "../library"
 import "now.js" as Now
 
-// One quick-launch title on the house row plane. The library Tablet hides
-// its action until hover; Play and Stop must always show, so the row is
-// composed here from the same parts. The row opens the sheet, the plaque
-// plays or stops, and a running game inks its plaque in jade.
+// One quick-launch title in the framed ledger: mono index, cover thumb,
+// title/facts, and an always-visible Play/Stop plaque.
 T.AbstractButton {
     id: row
 
     property var game: null
+    property int orderIndex: 0
+    property bool featured: false
     property bool running: false
     property bool busy: false
     property bool first: true
@@ -20,6 +20,7 @@ T.AbstractButton {
 
     signal playStop()
 
+    readonly property bool engraved: Lithic.style.look.engraved
     readonly property real artSize: height - LithicTokens.space.s2 * 2
 
     implicitHeight: Lithic.style.size.tabletHeight
@@ -27,7 +28,11 @@ T.AbstractButton {
     focusPolicy: Qt.StrongFocus
     Accessible.name: game?.title || ""
     Accessible.description: game ? Now.facts(game, Hikari.storeName(game.store)) : ""
-    onClicked: if (game) hikari.navigate("game/" + game.store + "/" + encodeURIComponent(game.id))
+    onClicked: {
+        if (!game) return
+        hikari.flyCover(mark, mark.resolvedSource, game.store + "/" + game.id)
+        hikari.navigate("game/" + game.store + "/" + encodeURIComponent(game.id))
+    }
 
     background: RowPlane {
         first: row.first
@@ -39,11 +44,22 @@ T.AbstractButton {
     }
 
     contentItem: Item {
+        Label {
+            id: idx
+            visible: row.engraved && row.orderIndex > 0
+            x: LithicTokens.space.s2
+            width: 22
+            anchors.verticalCenter: parent.verticalCenter
+            text: String(row.orderIndex).padStart(2, "0")
+            typeRole: "monoSm"
+            numeric: true
+            ink: row.running ? Lithic.jade : row.featured ? Lithic.goldInk : Lithic.fg3
+        }
         GameArt {
             id: mark
             variant: "thumb"
             game: row.game
-            x: Lithic.style.size.tabletInsetLeft
+            x: idx.visible ? idx.x + idx.width + LithicTokens.space.s2 : Lithic.style.size.tabletInsetLeft
             anchors.verticalCenter: parent.verticalCenter
             width: row.artSize
         }
@@ -53,6 +69,7 @@ T.AbstractButton {
             anchors.right: action.left
             anchors.rightMargin: LithicTokens.space.s3
             anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
             Label {
                 width: parent.width
                 text: row.game?.title || ""

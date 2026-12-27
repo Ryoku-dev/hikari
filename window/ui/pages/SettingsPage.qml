@@ -4,19 +4,18 @@ import Lithic
 import ".."
 import "settings"
 
-// Daemon, appearance, Wine builds, engines, the artwork key and the log,
-// ported from the web Settings page. Every write goes through
-// the daemon's own RPCs; appearance only reads what Lithic follows already.
+// Daemon, appearance, Wine builds, engines, the artwork key and the log:
+// Compact Daemon Status Ribbon at top + 28/72 Drafting-Manual two-column
+// sections so real controls appear immediately without 950px-wide empty rows.
 PageView {
     id: page
 
-    // the shared result, so it survives navigation and the frame's own check
     readonly property var updateInfo: Hikari.updateInfo
     property bool checkingUpdate: false
     property bool applyingUpdate: false
-    // Only the capture harness sets this, to reach a state a click would reach.
     readonly property string captureState: Lithic.environment("LITHIC_CAPTURE_PATH")
         ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
+    readonly property bool wideGrid: width >= 760
 
     readonly property var engineOrder: ["legendary", "gogdl", "nile", "comet", "umu", "wine"]
     readonly property var enginePurpose: ({
@@ -38,9 +37,8 @@ PageView {
     Component.onCompleted: {
         Hikari.refreshStatus()
         if (captureState === "updates") checkUpdate()
-        // The capture harness scrolls to a section a grab at the top would miss.
-        if (captureState === "wine") Qt.callLater(() => jumpTo(2))
-        if (captureState === "logs") Qt.callLater(() => jumpTo(5))
+        if (captureState === "wine") Qt.callLater(() => jumpTo(3))
+        if (captureState === "logs") Qt.callLater(() => jumpTo(6))
     }
 
     function uptime(seconds) {
@@ -93,121 +91,220 @@ PageView {
 
     PageHeader {
         lead: Lithic.tr("Daemon, runners, artwork and logs.")
-    }
 
-    SectionTitle { id: daemonTitle; text: Lithic.tr("Daemon"); index: 1; total: 7 }
-    Panel {
-        spacingInside: 0
-        SettingRow {
-            Layout.fillWidth: true
-            first: true
-            title: Lithic.tr("Version")
-            Label { numeric: true; text: "hikari " + (Hikari.status?.version || Hikari.version || "dev") }
+        Action {
+            text: Lithic.tr("Check updates")
+            kind: "tonal"
+            glyph: "refresh"
+            busy: page.checkingUpdate
+            onClicked: page.checkUpdate()
         }
-        SettingRow {
-            Layout.fillWidth: true
-            title: Lithic.tr("Commit")
-            Label { numeric: true; text: Hikari.status?.commit || Lithic.tr("Not set") }
-        }
-        SettingRow {
-            Layout.fillWidth: true
-            title: Lithic.tr("Uptime")
-            Label { numeric: true; text: page.uptime(Hikari.status?.uptime_seconds) }
-        }
-        SettingRow {
-            Layout.fillWidth: true
-            title: Lithic.tr("Socket")
-            detail: Hikari.status?.socket || Lithic.tr("Not set")
-            IconButton {
-                accessibleName: Lithic.tr("Copy the socket path")
-                glyph: "content_copy"
-                enabled: !!Hikari.status?.socket
-                onClicked: { Hikari.copy(Hikari.status.socket); hikari.notify(Lithic.tr("Socket path copied")) }
-            }
-        }
-        SettingRow {
-            Layout.fillWidth: true
-            title: Lithic.tr("Updates")
-            detail: page.updateInfo
-                ? (page.updateInfo.available ? Lithic.tr("Version %1 is ready").arg(page.updateInfo.version || "") : Lithic.tr("Hikari is up to date"))
-                : Lithic.tr("Check whether a newer Hikari is available")
-            Action {
-                text: Lithic.tr("Check updates")
-                kind: "line"
-                glyph: "refresh"
-                busy: page.checkingUpdate
-                onClicked: page.checkUpdate()
-            }
-            Action {
-                visible: !!page.updateInfo?.available
-                text: Lithic.tr("Apply update")
-                primary: true
-                busy: page.applyingUpdate
-                onClicked: page.applyUpdate()
-            }
+        Action {
+            visible: !!page.updateInfo?.available
+            text: Lithic.tr("Apply update")
+            primary: true
+            busy: page.applyingUpdate
+            onClicked: page.applyUpdate()
         }
     }
 
-    SectionTitle { id: sourcesTitle; text: Lithic.tr("Game sources"); index: 2; total: 7 }
-    SourcesPanel { id: sourcesPanel }
+    // 01 / 07 Compact Daemon Status Ribbon (replaces the 300px 5-row vertical stack)
+    SpecimenCard {
+        id: daemonTitle
+        accentTone: page.updateInfo?.available ? "attention" : (Hikari.daemonState === "live" ? "alive" : "attention")
+        accentEdge: "left"
+        inset: LithicTokens.space.s3
 
-    SectionTitle { id: appearanceTitle; text: Lithic.tr("Appearance"); index: 3; total: 7 }
-    Panel {
-        Facts {
-            Layout.fillWidth: true
-            facts: [
-                {label: Lithic.tr("Style"), value: page.cap(Lithic.design), literal: true},
-                {label: Lithic.tr("Colours"), value: page.cap(Lithic.source), literal: true},
-                {label: Lithic.tr("Mode"), value: Lithic.dark ? Lithic.tr("Dark") : Lithic.tr("Light"), literal: true},
-                {label: Lithic.tr("Contrast"), value: page.cap(Lithic.contrast), literal: true},
-                {label: Lithic.tr("Tint"), value: page.cap(Lithic.tint), literal: true},
-                {label: Lithic.tr("Japanese gloss"), value: hikari.showGloss ? Lithic.tr("Shown") : Lithic.tr("Hidden")},
-                {label: Lithic.tr("Motion"), value: Lithic.reduceMotion ? Lithic.tr("Reduced") : Lithic.tr("Standard")}
-            ]
-        }
-        BodyText {
-            muted: true
-            text: Lithic.tr("Style, colour source, mode, contrast and motion follow Ryoku desktop settings automatically.")
-        }
-    }
+        ColumnLayout {
+            width: parent.width
+            spacing: LithicTokens.space.s2
 
-    SectionTitle { id: wineTitle; text: Lithic.tr("Wine & Proton"); index: 4; total: 7 }
-    WinePanel { id: winePanel }
-
-    SectionTitle { id: enginesTitle; text: Lithic.tr("Engines"); index: 5; total: 7 }
-    Panel {
-        spacingInside: 0
-        Repeater {
-            model: page.engineOrder
-            SettingRow {
-                id: engineRow
-                required property var modelData
-                required property int index
-                readonly property var engine: Hikari.status?.engines?.[modelData]
-                readonly property bool ready: !!engine?.available
+            GridLayout {
                 Layout.fillWidth: true
-                first: index === 0
-                title: modelData
-                detail: page.enginePurpose[modelData]
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: page.engineDetail(engineRow.engine)
-                    typeRole: "detail"
-                    numeric: true
-                    ink: engineRow.ready ? Lithic.fg3 : Lithic.jasper
+                columns: page.wideGrid ? 4 : 2
+                columnSpacing: LithicTokens.space.s4
+                rowSpacing: LithicTokens.space.s2
+
+                SpecCell {
+                    Layout.fillWidth: true
+                    label: Lithic.tr("Version")
+                    value: "hikari " + (Hikari.status?.version || Hikari.version || "dev")
+                    mono: true
                 }
-                Claim {
-                    anchors.verticalCenter: parent.verticalCenter
-                    tone: engineRow.ready ? "alive" : "failed"
-                    text: engineRow.ready ? Lithic.tr("Ready") : Lithic.tr("Missing")
+                SpecCell {
+                    Layout.fillWidth: true
+                    label: Lithic.tr("Commit")
+                    value: Hikari.status?.commit || Lithic.tr("Not set")
+                    mono: true
+                }
+                SpecCell {
+                    Layout.fillWidth: true
+                    label: Lithic.tr("Uptime")
+                    value: page.uptime(Hikari.status?.uptime_seconds)
+                    mono: true
+                }
+                SpecCell {
+                    Layout.fillWidth: true
+                    label: Lithic.tr("Updates")
+                    value: page.updateInfo
+                        ? (page.updateInfo.available ? Lithic.tr("Version %1 is ready").arg(page.updateInfo.version || "") : Lithic.tr("Hikari is up to date"))
+                        : Lithic.tr("Not checked")
+                    tone: page.updateInfo?.available ? "attention" : ""
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: hikari.tone.guide }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: LithicTokens.space.s2
+                Label {
+                    text: Lithic.tr("Socket")
+                    typeRole: "monoSm"
+                    inkRole: "fg3"
+                    stamp: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: Hikari.status?.socket || Lithic.tr("Not set")
+                    typeRole: "monoSm"
+                    inkRole: "fg2"
+                    elide: Text.ElideMiddle
+                    maximumLineCount: 1
+                }
+                IconButton {
+                    small: true
+                    accessibleName: Lithic.tr("Copy the socket path")
+                    glyph: "content_copy"
+                    enabled: !!Hikari.status?.socket
+                    onClicked: { Hikari.copy(Hikari.status.socket); hikari.notify(Lithic.tr("Socket path copied")) }
                 }
             }
         }
     }
 
-    SectionTitle { id: artworkTitle; text: Lithic.tr("Artwork"); index: 6; total: 7 }
-    SecretPanel { id: secretPanel }
+    // 02 / 07 Drafting-Manual 28/72 Split Sections
+    ManualSection {
+        id: sourcesTitle
+        index: 2
+        total: 7
+        title: Lithic.tr("Game sources")
+        detail: Lithic.tr("Games already installed in these launchers show up in the library. Turn a source off to hide its games.")
+        SourcesPanel { id: sourcesPanel }
+    }
 
-    SectionTitle { id: diagTitle; text: Lithic.tr("Diagnostics"); index: 7; total: 7 }
-    DiagnosticsPanel { id: diagPanel }
+    ManualSection {
+        id: appearanceTitle
+        index: 3
+        total: 7
+        title: Lithic.tr("Appearance")
+        detail: Lithic.tr("Style, colour source, mode, contrast and motion follow Ryoku desktop settings automatically.")
+        Slab {
+            Layout.fillWidth: true
+            inset: LithicTokens.space.s3
+            GridLayout {
+                width: parent.width
+                columns: page.wideGrid ? 4 : 2
+                columnSpacing: LithicTokens.space.s4
+                rowSpacing: LithicTokens.space.s3
+
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Style"); value: page.cap(Lithic.design); lit: true }
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Colours"); value: page.cap(Lithic.source) }
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Mode"); value: Lithic.dark ? Lithic.tr("Dark") : Lithic.tr("Light") }
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Contrast"); value: page.cap(Lithic.contrast) }
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Tint"); value: page.cap(Lithic.tint) }
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Japanese gloss"); value: hikari.showGloss ? Lithic.tr("Shown") : Lithic.tr("Hidden") }
+                SpecCell { Layout.fillWidth: true; label: Lithic.tr("Motion"); value: Lithic.reduceMotion ? Lithic.tr("Reduced") : Lithic.tr("Standard") }
+            }
+        }
+    }
+
+    ManualSection {
+        id: wineTitle
+        index: 4
+        total: 7
+        title: Lithic.tr("Wine & Proton")
+        detail: Lithic.tr("Installed compatibility layers and downloadable Proton builds managed by the daemon.")
+        WinePanel { id: winePanel }
+    }
+
+    ManualSection {
+        id: enginesTitle
+        index: 5
+        total: 7
+        title: Lithic.tr("Engines")
+        detail: Lithic.tr("Store backends and launch wrappers discovered on this machine.")
+
+        GridLayout {
+            Layout.fillWidth: true
+            columns: page.wideGrid ? 2 : 1
+            columnSpacing: LithicTokens.space.s3
+            rowSpacing: LithicTokens.space.s3
+
+            Repeater {
+                model: page.engineOrder
+                SpecimenCard {
+                    id: engineCard
+                    required property var modelData
+                    required property int index
+                    readonly property var engine: Hikari.status?.engines?.[modelData]
+                    readonly property bool ready: !!engine?.available
+                    accentTone: ready ? "alive" : "failed"
+                    accentEdge: "left"
+                    inset: LithicTokens.space.s3
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: LithicTokens.space.s1
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: LithicTokens.space.s2
+                            Label {
+                                Layout.fillWidth: true
+                                text: engineCard.modelData
+                                typeRole: "title"
+                            }
+                            Claim {
+                                tone: engineCard.ready ? "alive" : "failed"
+                                text: engineCard.ready ? Lithic.tr("Ready") : Lithic.tr("Missing")
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: page.enginePurpose[engineCard.modelData]
+                            typeRole: "caption"
+                            inkRole: "fg2"
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: page.engineDetail(engineCard.engine)
+                            typeRole: "monoSm"
+                            numeric: true
+                            ink: engineCard.ready ? Lithic.fg3 : Lithic.jasper
+                            elide: Text.ElideMiddle
+                            maximumLineCount: 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ManualSection {
+        id: artworkTitle
+        index: 6
+        total: 7
+        title: Lithic.tr("Artwork")
+        detail: Lithic.tr("Write-only API keys stored in the system keyring and never read back to this window.")
+        SecretPanel { id: secretPanel }
+    }
+
+    ManualSection {
+        id: diagTitle
+        index: 7
+        total: 7
+        title: Lithic.tr("Diagnostics")
+        detail: Lithic.tr("Live daemon log tail and credential-free bug report generator.")
+        DiagnosticsPanel { id: diagPanel }
+    }
 }

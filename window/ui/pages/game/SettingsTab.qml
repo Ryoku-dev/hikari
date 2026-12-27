@@ -41,6 +41,7 @@ ColumnLayout {
     signal getLatestProton()
     signal wineChanged()
 
+    readonly property bool split: width >= 820
     spacing: Lithic.style.size.slabTitleGap
 
     FileDialog {
@@ -102,10 +103,19 @@ ColumnLayout {
         }
     }
 
-    Panel {
+    GridLayout {
         visible: !!tab.settings
-        title: Lithic.tr("Executable and compatibility")
-        spacingInside: 0
+        Layout.fillWidth: true
+        columns: tab.split ? 2 : 1
+        columnSpacing: LithicTokens.space.s4
+        rowSpacing: LithicTokens.space.s4
+
+        Panel {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 54
+            Layout.alignment: Qt.AlignTop
+            title: Lithic.tr("Executable and compatibility")
+            spacingInside: 0
 
         SettingRow {
             Layout.fillWidth: true
@@ -166,7 +176,7 @@ ColumnLayout {
                 TextField {
                     id: exeField
                     objectName: "exeField"
-                    width: 320
+                    width: Math.min(300, parent.width)
                     mono: true
                     placeholderText: tab.game?.executable || Lithic.tr("Default game executable")
                     onTextEdited: tab.draftEdited("exe", text)
@@ -206,7 +216,7 @@ ColumnLayout {
                 TextField {
                     id: prefixField
                     objectName: "prefixField"
-                    width: 320
+                    width: Math.min(300, parent.width)
                     mono: true
                     placeholderText: Lithic.tr("One prefix per game")
                     onTextEdited: tab.draftEdited("prefix", text)
@@ -246,7 +256,7 @@ ColumnLayout {
                 TextField {
                     id: argsField
                     objectName: "argsField"
-                    width: 320
+                    width: Math.min(300, parent.width)
                     mono: true
                     placeholderText: "-fullscreen"
                     onTextEdited: tab.draftEdited("args", text)
@@ -278,7 +288,7 @@ ColumnLayout {
                 TextField {
                     id: savesField
                     objectName: "savesField"
-                    width: 320
+                    width: Math.min(300, parent.width)
                     mono: true
                     placeholderText: Lithic.tr("Save directory")
                     onTextEdited: tab.draftEdited("saves", text)
@@ -319,11 +329,14 @@ ColumnLayout {
         }
     }
 
-    SwitchPanel {
-        visible: !!tab.settings
-        settings: tab.settings
-        store: tab.game?.store || ""
-        onPatch: (change, description) => tab.patch(change, description)
+        SwitchPanel {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 46
+            Layout.alignment: Qt.AlignTop
+            settings: tab.settings
+            store: tab.game?.store || ""
+            onPatch: (change, description) => tab.patch(change, description)
+        }
     }
 
     SectionTitle { visible: !!tab.settings; text: Lithic.tr("Installed builds") }

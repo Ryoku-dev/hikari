@@ -34,6 +34,8 @@ Item {
     readonly property int hubcapPageSize: 30
     property var sourceList: []
     property string sourceTab: "" // "" store, sourceHubcap hubcapdb, sourceExternal merged sources
+    property string sourceModeFilter: "" // "", auto, torrent, direct, browser
+    property var sourceModeCounts: ({})
     property bool hubcapConfigured: false
     property var sourceGames: []
     property int sourceTotal: 0
@@ -55,7 +57,7 @@ Item {
     readonly property var sourceTabItems: {
         if (mode !== "store") return []
         const items = [{ value: "", label: Lithic.tr("Store") }]
-        if (hubcapConfigured) items.push({ value: sourceHubcap, label: "HubcapDB" })
+        if (hubcapConfigured && Hikari.status?.hubcap_enabled !== false) items.push({ value: sourceHubcap, label: "HubcapDB" })
         if (sourceList.length > 0) items.push({ value: sourceExternal, label: Lithic.tr("External Sources") })
         return items.length > 1 ? items : []
     }
@@ -178,12 +180,14 @@ Item {
             return
         }
         const params = { offset: offset, limit: size, query: query.trim() }
+        if (view.sourceModeFilter) params.mode = view.sourceModeFilter
         Hikari.call("sources.catalog", params, result => {
             if (req !== view.sourceRequest || !view.sourceActive()) return
             if (view.sourcePage !== page) return
             const got = (result && result.games) || []
             view.sourceGames = got
             view.sourceTotal = result.total || got.length
+            view.sourceModeCounts = (result && result.mode_counts) || ({})
             view.sourceLoading = false
             view.sourceLoaded = true
             view.sourceError = ""
@@ -243,11 +247,13 @@ Item {
             sourceError = ""
             sourceGames = []
             sourceTotal = 0
+            sourceModeCounts = ({})
             sourceLoaded = false
             sourcePage = 1
             view.syncVisible()
         }
     }
+    onSourceModeFilterChanged: if (view.sourceActive()) view.loadSourcePage()
     onHubcapConfiguredChanged: {
         if (!view.hubcapConfigured && view.sourceTab === view.sourceHubcap) view.sourceTab = ""
     }
@@ -322,6 +328,24 @@ Item {
     onSourceModeChanged: syncVisible()
     onHubcapModeChanged: syncVisible()
     onSourceGamesChanged: syncVisible()
+    readonly property var sourceModeItems: {
+        const c = sourceModeCounts || ({})
+        const items = [{ value: "", label: Lithic.tr("All"), count: c.all || 0 }]
+        if ((c.auto || 0) > 0 || sourceModeFilter === "auto")
+            items.push({ value: "auto", label: Lithic.tr("Instant"), count: c.auto || 0 })
+        if ((c.torrent || 0) > 0 || sourceModeFilter === "torrent")
+            items.push({ value: "torrent", label: Lithic.tr("Torrent"), count: c.torrent || 0 })
+        if ((c.direct || 0) > 0 || sourceModeFilter === "direct")
+            items.push({ value: "direct", label: Lithic.tr("Direct"), count: c.direct || 0 })
+        if ((c.browser || 0) > 0 || sourceModeFilter === "browser")
+            items.push({ value: "browser", label: Lithic.tr("Browser only"), count: c.browser || 0 })
+        return items
+    }
+    readonly property int sourceModeIndex: {
+        const i = sourceModeItems.findIndex(f => f.value === sourceModeFilter)
+        return i < 0 ? 0 : i
+    }
+
     readonly property var filterItems: {
         const base = [ { value: "all", label: Lithic.tr("All"), count: counts.all },
                        { value: "installed", label: Lithic.tr("Installed"), count: counts.installed } ]
@@ -404,21 +428,17 @@ Item {
         anchors.bottomMargin: 12
         spacing: Lithic.style.size.slabTitleGap
 
-        RowLayout {
+        PageHeader {
             Layout.fillWidth: true
-            spacing: LithicTokens.space.s3
-            PageHeader {
-                Layout.fillWidth: true
-                lead: view.hubcapMode ? Lithic.tr("HubcapDB titles, most popular first.")
-                    : view.sourceMode ? Lithic.tr("%1 releases, newest first.").arg(view.sourceTitle)
-                    : view.mode === "library" ? Lithic.tr("Installed titles, sorted and ready.")
-                    : Lithic.tr("Every title your stores report, installed or not.")
-                facts: [ { label: Lithic.tr("Showing"), value: view.catalogueMode
-                    ? visibleGames.length + " / " + view.sourceTotal
-                    : visibleGames.length + " / " + games.length } ]
-            }
+            lead: view.hubcapMode ? Lithic.tr("HubcapDB titles, most popular first.")
+                : view.sourceMode ? Lithic.tr("%1 releases, newest first.").arg(view.sourceTitle)
+                : view.mode === "library" ? Lithic.tr("Installed titles, sorted and ready.")
+                : Lithic.tr("Every title your stores report, installed or not.")
+            facts: [ { label: Lithic.tr("Showing"), value: view.catalogueMode
+                ? visibleGames.length + " / " + view.sourceTotal
+                : visibleGames.length + " / " + games.length } ]
+
             Action {
-                Layout.alignment: Qt.AlignTop
                 kind: "quiet"
                 glyph: "refresh"
                 text: Lithic.tr("Refresh")
@@ -426,17 +446,17 @@ Item {
                 onClicked: view.refresh()
             }
             Action {
-                Layout.alignment: Qt.AlignTop
-                kind: "line"
+                id: addGameBtn
+                kind: "tonal"
                 glyph: "add"
                 text: Lithic.tr("Add game")
-                onClicked: hikari.navigate("add-game/" + view.mode)
+                onClicked: hikari.openAddGame(addGameBtn, view.mode)
             }
         }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: LithicTokens.space.s3
+            spacing: LithicTokens.space.s2
             Search {
                 id: searchField
                 objectName: "librarySearch"
@@ -481,7 +501,7 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.HorizontalFlick
 
-            Filters {
+            FilterStrip {
                 id: sourceTabs
                 objectName: "sourceTabs"
                 width: implicitWidth
@@ -497,7 +517,21 @@ Item {
             Binding { target: sourceTabs; property: "currentIndex"; value: view.sourceTabIndex }
         }
 
-        Filters {
+        FilterStrip {
+            id: sourceModeFilters
+            objectName: "sourceModeFilters"
+            Layout.fillWidth: true
+            visible: view.sourceMode && (view.sourceModeCounts.all || 0) > 0
+            accessibleName: Lithic.tr("Download method filters")
+            model: view.sourceModeItems
+            onActivated: index => {
+                const item = view.sourceModeItems[index]
+                view.sourceModeFilter = item ? item.value : ""
+            }
+        }
+        Binding { target: sourceModeFilters; property: "currentIndex"; value: view.sourceModeIndex }
+
+        FilterStrip {
             id: scopeFilters
             objectName: "libraryFilters"
             Layout.fillWidth: true

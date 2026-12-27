@@ -4,8 +4,10 @@ import QtQuick.Dialogs
 import Lithic
 import "../.."
 
-// One game's mod work: the header with deploy and restore, the running job,
-// available updates, and the Installed / Browse Nexus tabs.
+// Active game staging sheet modeled on ryofiles' DrawerHead + hairline-ruled
+// workspace: crisp flat header (no heavy hero slab), quiet tool actions, thin
+// update strip, and clean tabs. Never calls mods.installed on unconfigured
+// games so they never show error banners or infinite spinners.
 ColumnLayout {
     id: view
 
@@ -35,18 +37,17 @@ ColumnLayout {
 
     Layout.fillWidth: true
     Layout.minimumWidth: 0
-    spacing: LithicTokens.space.s4
+    spacing: LithicTokens.space.s3
 
     function loadInstalled() {
-        if (!game) return
+        if (!game || !game.configured) { installed = null; return }
         Hikari.call("mods.installed", {game: game.id, profile: profile},
             result => installed = result,
             error => { installed = null; view.failed(error) })
     }
 
     function loadUpdates() {
-        if (!game) return
-        if (!game.configured) { updates = null; return }
+        if (!game || !game.configured) { updates = null; return }
         Hikari.call("mods.updates", {game: game.id, profile: profile},
             result => updates = result,
             () => updates = null)
@@ -59,9 +60,39 @@ ColumnLayout {
         ready = true
         if (captureState === "browse" || captureState === "files") tabIndex = 1
     }
-    // A finished job bumps the revision; the lists read before it are stale.
     onRevisionChanged: if (ready) load()
-    onTargetKeyChanged: if (ready) { installed = null; updates = null; load() }
+    onTargetKeyChanged: if (ready) {
+        installed = null
+        updates = null
+        load()
+        if (!Lithic.reduceMotion && !hikari.capturing && view.game) {
+            stagingIn.stop()
+            view.opacity = 0.2
+            stagingShift.y = 10
+            stagingIn.start()
+        }
+    }
+    onTabIndexChanged: {
+        if (!ready || Lithic.reduceMotion || hikari.capturing || Lithic.style.id === "adwaita") return
+        tabSlide.stop()
+        tabContent.opacity = 0
+        tabContentShift.x = tabIndex > 0 ? 18 : -18
+        tabSlide.start()
+    }
+
+    transform: Translate { id: stagingShift; y: 0 }
+    ParallelAnimation {
+        id: stagingIn
+        onStopped: { view.opacity = 1; stagingShift.y = 0 }
+        NumberAnimation {
+            target: view; property: "opacity"; to: 1
+            duration: Lithic.duration(160); easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: stagingShift; property: "y"; to: 0
+            duration: Lithic.duration(200); easing.type: Easing.OutCubic
+        }
+    }
 
     function deploy() {
         Hikari.call("mods.deploy", {game: game.id, profile: profile},
@@ -87,71 +118,69 @@ ColumnLayout {
         }
     }
 
-    Slab {
+    // ryofiles DrawerHead-inspired staging header: flat, sharp, hairline-ruled
+    ColumnLayout {
         Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        tone: view.job ? "becoming"
-            : view.game && view.game.deploy_active ? "alive"
-            : view.game && view.game.configured ? "" : "attention"
-        ColumnLayout {
-            width: parent.width
-            spacing: LithicTokens.space.s2
-            Label {
-                text: view.game ? view.game.name : ""
-                typeRole: "title"
+        spacing: LithicTokens.space.s2
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: LithicTokens.space.s3
+
+            ColumnLayout {
                 Layout.fillWidth: true
-            }
-            BodyText {
-                muted: true
-                text: view.game
-                    ? [view.game.nexus_domain ? "nexusmods.com/" + view.game.nexus_domain : Lithic.tr("No Nexus domain linked"),
-                       view.game.path || Lithic.tr("Folder not set")].filter(Boolean).join(" · ")
-                    : ""
-            }
-            Flow {
-                Layout.fillWidth: true
-                spacing: LithicTokens.space.s2
-                Claim { visible: !!(view.game && view.game.deploy_active); tone: "alive"; text: Lithic.tr("Deployed") }
-                Claim { visible: !!(view.game && !view.game.configured); tone: "attention"; text: Lithic.tr("Needs folder") }
-                Label { typeRole: "mono"; inkRole: "fg2"; text: view.profile || Lithic.tr("No profile") }
-            }
-            Flow {
-                Layout.fillWidth: true
-                spacing: LithicTokens.space.s2
-                Action {
-                    text: view.game && view.game.deploy_active ? Lithic.tr("Deploy again") : Lithic.tr("Deploy")
-                    primary: true
-                    glyph: "build"
-                    enabled: !view.busy && !!view.game && view.game.configured
-                    onClicked: view.deploy()
+                Layout.minimumWidth: 0
+                spacing: 2
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: LithicTokens.space.s2
+                    Label {
+                        text: view.game ? view.game.name : ""
+                        typeRole: "section"
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+                    Claim { visible: !!(view.game && view.game.deploy_active); tone: "alive"; text: Lithic.tr("Deployed") }
+                    Claim { visible: !!(view.game && !view.game.configured); tone: "attention"; text: Lithic.tr("Needs folder") }
+                    Item { Layout.fillWidth: true }
                 }
-                Action {
-                    text: Lithic.tr("Install archive")
-                    kind: "line"
-                    enabled: !view.busy && !!view.game && view.game.configured
-                    onClicked: archivePick.open()
-                }
-                Action {
-                    visible: !!view.game && !view.game.configured
-                    text: Lithic.tr("Set folder")
-                    onClicked: view.setFolderRequested()
-                }
-                Action {
-                    visible: !!view.game && view.game.deploy_active
-                    text: Lithic.tr("Restore")
-                    kind: "quiet"
-                    enabled: !view.busy
-                    onClicked: Hikari.call("mods.restore", {game: view.game.id}, null, error => view.failed(error))
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: LithicTokens.space.s2
+                    Label {
+                        visible: !!(view.game && view.game.configured)
+                        typeRole: "monoSm"
+                        ink: Lithic.goldInk
+                        stamp: true
+                        text: view.profile || Lithic.tr("No profile")
+                    }
+                    Rectangle {
+                        visible: !!(view.game && view.game.configured) && hikari.tone.engraved
+                        width: 1
+                        height: 10
+                        color: hikari.tone.guideLit
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        typeRole: "caption"
+                        inkRole: "fg3"
+                        elide: Text.ElideMiddle
+                        maximumLineCount: 1
+                        text: view.game
+                            ? [view.game.nexus_domain ? "nexusmods.com/" + view.game.nexus_domain : Lithic.tr("No Nexus domain linked"),
+                               view.game.path || Lithic.tr("Folder not set")].filter(Boolean).join(" · ")
+                            : ""
+                    }
                 }
             }
+
             RowLayout {
                 visible: !!(view.account && view.account.stored)
-                Layout.fillWidth: true
+                spacing: LithicTokens.space.s2
                 Label {
                     typeRole: "caption"
                     inkRole: "fg2"
                     text: view.account && view.account.user ? Lithic.tr("Nexus: %1").arg(view.account.user) : Lithic.tr("Nexus connected")
-                    Layout.fillWidth: true
                 }
                 Action {
                     text: Lithic.tr("Sign out")
@@ -159,6 +188,47 @@ ColumnLayout {
                     onClicked: Hikari.call("mods.logout", {}, () => view.signedOut(), error => view.failed(error))
                 }
             }
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: LithicTokens.space.s2
+            Action {
+                visible: !!(view.game && view.game.configured)
+                text: view.game && view.game.deploy_active ? Lithic.tr("Deploy again") : Lithic.tr("Deploy")
+                primary: true
+                glyph: "build"
+                enabled: !view.busy
+                onClicked: view.deploy()
+            }
+            Action {
+                visible: !!(view.game && !view.game.configured)
+                text: Lithic.tr("Set folder")
+                primary: true
+                glyph: "folder_open"
+                onClicked: view.setFolderRequested()
+            }
+            Action {
+                visible: !!(view.game && view.game.configured)
+                text: Lithic.tr("Install archive")
+                kind: "tonal"
+                glyph: "archive"
+                enabled: !view.busy
+                onClicked: archivePick.open()
+            }
+            Action {
+                visible: !!(view.game && view.game.deploy_active)
+                text: Lithic.tr("Restore")
+                kind: "quiet"
+                enabled: !view.busy
+                onClicked: Hikari.call("mods.restore", {game: view.game.id}, null, error => view.failed(error))
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: hikari.tone.guide
         }
     }
 
@@ -168,29 +238,44 @@ ColumnLayout {
         authUrl: view.authUrl
     }
 
-    Slab {
+    // Compact ruled updates strip (no heavy box or accent bar)
+    ColumnLayout {
         visible: !!view.updates && (view.updates.updates ?? []).length > 0
-        tone: "attention"
         Layout.fillWidth: true
-        ColumnLayout {
-            width: parent.width
+        spacing: LithicTokens.space.s1
+        RowLayout {
+            Layout.fillWidth: true
             spacing: LithicTokens.space.s2
-            Label { text: Lithic.tr("Mod updates available"); typeRole: "title" }
-            Repeater {
-                model: view.updates ? view.updates.updates ?? [] : []
-                delegate: SettingRow {
-                    required property var modelData
+            Glyph { name: "update"; size: 15; ink: Lithic.amber }
+            Label { text: Lithic.tr("Mod updates available"); typeRole: "label"; ink: Lithic.amber; Layout.fillWidth: true }
+            Claim { tone: "attention"; text: String((view.updates?.updates ?? []).length) }
+        }
+        Repeater {
+            model: view.updates ? view.updates.updates ?? [] : []
+            delegate: RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: LithicTokens.space.s2
+                Label {
                     Layout.fillWidth: true
-                    title: modelData.mod
-                    detail: modelData.installed_version + " -> " + modelData.latest_version
-                    Action {
-                        text: Lithic.tr("Update")
-                        enabled: !view.busy
-                        onClicked: view.update(modelData)
-                    }
+                    text: modelData.mod
+                    typeRole: "detail"
+                    elide: Text.ElideRight
+                }
+                Label {
+                    text: modelData.installed_version + " -> " + modelData.latest_version
+                    typeRole: "monoSm"
+                    inkRole: "fg3"
+                }
+                Action {
+                    text: Lithic.tr("Update")
+                    kind: "tonal"
+                    enabled: !view.busy
+                    onClicked: view.update(modelData)
                 }
             }
         }
+        Rectangle { Layout.fillWidth: true; height: 1; color: hikari.tone.guide }
     }
 
     Tabs {
@@ -201,27 +286,49 @@ ColumnLayout {
         onActivated: index => view.tabIndex = index
     }
 
-    InstalledTab {
-        visible: view.tabIndex === 0
-        game: view.game
-        profile: view.profile
-        installed: view.installed
-        busy: view.busy
-        onReloadRequested: view.loadInstalled()
-        onUpdatesLoaded: updates => view.updates = updates
-        onFailed: message => view.failed(message)
-        onNote: (text, action) => view.note(text, action)
-        onProfileSelected: profile => view.profileSelected(profile)
-    }
+    ColumnLayout {
+        id: tabContent
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        spacing: 0
+        transform: Translate { id: tabContentShift; x: 0 }
 
-    BrowseTab {
-        objectName: "browseTab"
-        visible: view.tabIndex === 1
-        game: view.game
-        account: view.account
-        autoOpenFirst: view.captureState === "files"
-        onOpenMod: mod => view.openMod(mod.mod_id, mod.name)
-        onApiKeyRequested: view.apiKeyRequested()
-        onFailed: message => view.failed(message)
+        ParallelAnimation {
+            id: tabSlide
+            onStopped: { tabContent.opacity = 1; tabContentShift.x = 0 }
+            NumberAnimation {
+                target: tabContent; property: "opacity"; to: 1
+                duration: Lithic.duration(150); easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: tabContentShift; property: "x"; to: 0
+                duration: Lithic.duration(190); easing.type: Easing.OutCubic
+            }
+        }
+
+        InstalledTab {
+            visible: view.tabIndex === 0
+            game: view.game
+            profile: view.profile
+            installed: view.installed
+            busy: view.busy
+            onReloadRequested: view.loadInstalled()
+            onUpdatesLoaded: updates => view.updates = updates
+            onFailed: message => view.failed(message)
+            onNote: (text, action) => view.note(text, action)
+            onProfileSelected: profile => view.profileSelected(profile)
+            onSetFolderRequested: view.setFolderRequested()
+        }
+
+        BrowseTab {
+            objectName: "browseTab"
+            visible: view.tabIndex === 1
+            game: view.game
+            account: view.account
+            autoOpenFirst: view.captureState === "files"
+            onOpenMod: mod => view.openMod(mod.mod_id, mod.name)
+            onApiKeyRequested: view.apiKeyRequested()
+            onFailed: message => view.failed(message)
+        }
     }
 }

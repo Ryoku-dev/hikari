@@ -3,11 +3,8 @@ import QtQuick.Templates as T
 import "../.."
 import Lithic
 
-// One game in the grid: cover, title, store and state, the whole tile a button.
-// Uninstalled hubcapDB titles install instead of opening a page.
-// Modeled on the library's DesignTile: one cut plane,
-// a stencil-clipped cover, a corner notch for the mineral state. It holds no
-// timer and draws no frame at rest; only a state change moves it.
+// One game in the contact-sheet grid: tight specimen cover frame, docked
+// install blade, hairline footer divider, title, store mark and mineral state.
 T.AbstractButton {
     id: tile
     objectName: "tile"
@@ -18,12 +15,10 @@ T.AbstractButton {
 
     readonly property string tone: LibraryData.toneFor(game || {}, install, running)
     readonly property string stateText: LibraryData.stateText(game || {}, install, running)
-    readonly property real artInset: 6
+    readonly property real artInset: 4
     readonly property real artHeight: Math.round((width - artInset * 2) * 4 / 3)
-    // a fixed slot for the install blade keeps every tile one height in the grid
-    readonly property real progressSlot: 12
-    readonly property real metaHeight: LithicTokens.space.s3 * 2
-        + Lithic.typeStyle("row").lineHeight * 2 + LithicTokens.space.s2
+    readonly property real metaHeight: LithicTokens.space.s2 * 2 + 4
+        + Lithic.typeStyle("row").lineHeight * 2 + LithicTokens.space.s1
         + Lithic.typeStyle("monoSm").lineHeight
 
     readonly property bool _hoverActive: enabled && (hovered || down)
@@ -32,7 +27,7 @@ T.AbstractButton {
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
     implicitWidth: 200
-    implicitHeight: artInset + artHeight + progressSlot + metaHeight
+    implicitHeight: artInset + artHeight + metaHeight
 
     Accessible.role: Accessible.Button
     Accessible.name: (game || {}).title || ""
@@ -42,7 +37,10 @@ T.AbstractButton {
         if (tile.game && tile.game.store === "sources") LibraryData.ensureCover(tile.game)
     }
     Component.onCompleted: requestCover()
-    onGameChanged: requestCover()
+    onGameChanged: {
+        requestCover()
+        _lifted = 0
+    }
 
     onClicked: {
         const g = tile.game || {}
@@ -50,8 +48,32 @@ T.AbstractButton {
             if (!tile.install || tile.install.state === "failed") LibraryData.installHubcap(g)
             return
         }
+        hikari.flyCover(tileArt, tileArt.resolvedSource, g.store + "/" + g.id)
         hikari.navigate("game/" + g.store + "/" + encodeURIComponent(g.id))
     }
+
+    // Crisp non-overshooting hover lift & press settle (zero jitter on reused delegates)
+    readonly property real _liftTarget: enabled && hovered && !down && !Lithic.reduceMotion ? 1 : 0
+    property real _lifted: 0
+    on_LiftTargetChanged: _lifted = _liftTarget
+    Behavior on _lifted {
+        NumberAnimation {
+            duration: Lithic.duration(140)
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    transform: [
+        Translate { y: -3 * tile._lifted },
+        Scale {
+            origin.x: tile.width / 2
+            origin.y: tile.height / 2
+            xScale: tile.down && !Lithic.reduceMotion ? 0.98 : 1
+            yScale: tile.down && !Lithic.reduceMotion ? 0.98 : 1
+            Behavior on xScale { NumberAnimation { duration: Lithic.duration(tile.down ? 70 : 140); easing.type: Easing.OutCubic } }
+            Behavior on yScale { NumberAnimation { duration: Lithic.duration(tile.down ? 70 : 140); easing.type: Easing.OutCubic } }
+        }
+    ]
 
     background: Item {
         FocusRing {
@@ -66,17 +88,30 @@ T.AbstractButton {
             id: plane
             anchors.fill: parent
             part: "tile"
+            lit: tile.hovered && Lithic.style.look.engraved
             pressSource: tile
             pressInk: Lithic.fg
             fill: tile.down ? Lithic.pressRow(tile._baseFill)
                 : tile.hovered ? Lithic.mix(tile._baseFill, Lithic.fg, Lithic.style.alpha.hoverPlane)
                 : tile._baseFill
-            strokeColor: Lithic.paint("cardStroke")
+            strokeColor: tile.hovered && Lithic.style.look.engraved ? hikari.tone.guideLit : Lithic.paint("cardStroke")
             strokeWidth: Lithic.style.size.hairline
             ChiselColorBehavior on fill {
                 duration: tile.hovered ? Lithic.style.motion.hoverIn : Lithic.style.motion.hoverOut
             }
+            ChiselColorBehavior on strokeColor {
+                duration: tile.hovered ? Lithic.style.motion.hoverIn : Lithic.style.motion.hoverOut
+            }
         }
+        GameArt {
+            id: tileArt
+            x: tile.artInset
+            y: tile.artInset
+            width: tile.width - tile.artInset * 2
+            game: tile.game
+            variant: "cover"
+        }
+        // Mineral corner pip sits cleanly over the top-right corner of the card
         Notch {
             anchors.right: parent.right
             anchors.top: parent.top
@@ -84,31 +119,32 @@ T.AbstractButton {
             corner: "topRight"
             fill: Lithic.stone(tile.tone)
         }
-
-        GameArt {
-            x: tile.artInset
-            y: tile.artInset
-            width: tile.width - tile.artInset * 2
-            game: tile.game
-            variant: "cover"
-        }
+        // Dock install progress along the foot of the cover so idle cards carry zero wasted gap
         BladeProgress {
-            x: tile.artInset
-            y: tile.artInset + tile.artHeight + 6
-            width: tile.width - tile.artInset * 2
+            x: tile.artInset + 4
+            y: tile.artInset + tile.artHeight - height - 4
+            width: tile.width - (tile.artInset + 4) * 2
             visible: !!tile.install && tile.install.state !== "failed"
             value: tile.install && typeof tile.install.percent === "number" ? tile.install.percent / 100 : 0
             indeterminate: !(tile.install && typeof tile.install.percent === "number")
             active: true
+        }
+        Rectangle {
+            visible: Lithic.style.look.engraved
+            x: LithicTokens.space.s2
+            y: tile.artInset + tile.artHeight + 4
+            width: tile.width - LithicTokens.space.s2 * 2
+            height: 1
+            color: hikari.tone.guide
         }
     }
 
     contentItem: Item {
         Column {
             x: LithicTokens.space.s3
-            y: tile.artInset + tile.artHeight + tile.progressSlot + LithicTokens.space.s3
+            y: tile.artInset + tile.artHeight + LithicTokens.space.s2 + 2
             width: tile.width - LithicTokens.space.s3 * 2
-            spacing: LithicTokens.space.s2
+            spacing: LithicTokens.space.s1
 
             Item {
                 width: parent.width
@@ -127,7 +163,7 @@ T.AbstractButton {
                     visible: !!(tile.game || {}).favorite
                     name: "star"
                     filled: true
-                    size: 16
+                    size: 15
                     ink: Lithic.gold
                 }
             }
@@ -138,7 +174,7 @@ T.AbstractButton {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 5
-                    StoreMark { store: (tile.game || {}).store || ""; size: 13; ink: Lithic.fg3 }
+                    StoreMark { store: (tile.game || {}).store || ""; size: 12; ink: Lithic.fg3 }
                     Label {
                         text: LibraryData.storeLabel((tile.game || {}).store || "")
                         typeRole: "monoSm"

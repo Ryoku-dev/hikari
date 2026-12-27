@@ -3,6 +3,7 @@ package sources
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"hikari/internal/archive"
+	"hikari/internal/ryoget"
 )
 
 // Progress is one progress update while downloading or extracting a game.
@@ -23,6 +25,8 @@ type Progress struct {
 	Percent    float64 `json:"percent"`
 	BytesDone  int64   `json:"bytes_done"`
 	BytesTotal int64   `json:"bytes_total"`
+	Speed      int64   `json:"speed,omitempty"` // bytes/sec
+	ETA        int64   `json:"eta,omitempty"`   // seconds, -1 unknown
 	Message    string  `json:"message,omitempty"`
 }
 
@@ -35,11 +39,38 @@ type Result struct {
 	Extracted  bool   `json:"extracted"`
 }
 
+// DownloadParams controls which mirror of a DownloadOption is attempted.
+type DownloadParams struct {
+	MirrorURI   string // explicit mirror URI chosen by the user
+	MirrorIndex int    // 0-based index into BuildMirrors, or -1 when unset
+	Strict      bool   // when true and a mirror is explicitly chosen, try only that mirror
+}
+
+// DownloadError summarizes one or more failed mirror attempts and surfaces a
+// browser fallback URL when a hoster returned 403, HTML, or requires a browser.
+type DownloadError struct {
+	Message    string
+	BrowserURL string
+	Host       string
+	MirrorURI  string
+	Errors     []error
+}
+
+func (e *DownloadError) Error() string { return e.Message }
+
 // Download fetches the chosen option's files into dir/<slug>/, extracts them
 // when they are an archive, and returns the path of the game's executable.
 func Download(ctx context.Context, downloadDir string, game Game, opt DownloadOption, onProgress ProgressFunc) (Result, error) {
-	if len(opt.URIs) == 0 {
-		return Result{}, fmt.Errorf("download option %q has no uris", opt.Name)
+	return DownloadWithOptions(ctx, downloadDir, game, opt, DownloadParams{MirrorIndex: -1}, onProgress)
+}
+
+// DownloadWithOptions fetches the chosen option (or a single user-selected
+// mirror) into dir/<slug>/, resolves supported public API hosters, rejects
+// HTML interstitial pages, extracts archives, and returns the game executable.
+func DownloadWithOptions(ctx context.Context, downloadDir string, game Game, opt DownloadOption, params DownloadParams, onProgress ProgressFunc) (Result, error) {
+	mirrors := BuildMirrors(opt.URIs, opt.URIGroups)
+	if len(mirrors) == 0 {
+		return Result{}, fmt.Errorf("download option %q has no valid uris", opt.Name)
 	}
 	slug := Slug(game.ID + "-" + game.Title)
 	if slug == "" {
@@ -50,44 +81,90 @@ func Download(ctx context.Context, downloadDir string, game Game, opt DownloadOp
 		return Result{}, err
 	}
 
-	httpURI, magnetURI := "", ""
-	for _, u := range opt.URIs {
-		switch {
-		case strings.HasPrefix(strings.ToLower(u), "magnet:"):
-			if magnetURI == "" {
-				magnetURI = u
-			}
-		case strings.HasPrefix(strings.ToLower(u), "http://"), strings.HasPrefix(strings.ToLower(u), "https://"):
-			if httpURI == "" {
-				httpURI = u
-			}
-		}
+	candidates, err := selectMirrorCandidates(mirrors, opt.Name, params)
+	if err != nil {
+		return Result{}, err
 	}
 
 	var files []string
-	switch {
-	case httpURI != "":
-		f, err := downloadHTTP(ctx, httpURI, dest, onProgress)
-		if err != nil {
-			return Result{}, err
+	var errs []error
+	client := &http.Client{}
+	for _, m := range candidates {
+		if m.Mode == ModeTorrent {
+			f, derr := downloadMagnet(ctx, m.URI, dest, onProgress)
+			if derr != nil {
+				if ctx.Err() != nil {
+					return Result{}, ctx.Err()
+				}
+				errs = append(errs, &MirrorError{URI: m.URI, Host: m.Host, Label: m.Label, Reason: derr.Error()})
+				continue
+			}
+			files = []string{f}
+			break
+		}
+		targetURL, headers, rerr := ResolveMirror(ctx, client, m.URI)
+		if rerr != nil {
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			var me *MirrorError
+			if errors.As(rerr, &me) {
+				errs = append(errs, me)
+			} else {
+				errs = append(errs, &MirrorError{URI: m.URI, Host: m.Host, Label: m.Label, Reason: rerr.Error(), BrowserURL: m.URI})
+			}
+			continue
+		}
+		f, derr := downloadHTTPWithHeaders(ctx, targetURL, m.URI, m, headers, dest, onProgress)
+		if derr != nil {
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			errs = append(errs, derr)
+			continue
+		}
+		if title, isHTML := htmlPageTitle(f); isHTML {
+			_ = os.Remove(f)
+			reason := "returned a web page instead of a game file (open in browser)"
+			if title != "" {
+				reason = fmt.Sprintf("web page (%s)", title)
+			}
+			errs = append(errs, &MirrorError{
+				URI: m.URI, Host: m.Host, Label: m.Label,
+				Reason: reason, BrowserURL: m.URI, IsHTML: true,
+			})
+			continue
 		}
 		files = []string{f}
-	case magnetURI != "":
-		f, err := downloadMagnet(ctx, magnetURI, dest, onProgress)
-		if err != nil {
-			return Result{}, err
+		break
+	}
+	if len(files) == 0 {
+		msg := FormatMirrorErrors(errs)
+		if msg == "" {
+			msg = fmt.Sprintf("no download mirror succeeded for option %q", opt.Name)
 		}
-		files = []string{f}
-	default:
-		return Result{}, fmt.Errorf("no http or magnet uri in option %q", opt.Name)
+		dlErr := &DownloadError{
+			Message:    msg,
+			BrowserURL: PrimaryBrowserURL(errs),
+			Errors:     errs,
+		}
+		if len(errs) == 1 {
+			var me *MirrorError
+			if errors.As(errs[0], &me) {
+				dlErr.Host = me.Label
+				dlErr.MirrorURI = me.URI
+			}
+		}
+		return Result{}, dlErr
 	}
 
 	// Extract archives into their own subdirectory so the download root keeps
-	// the original files alongside.
+	// the original files alongside. Detect archive magic bytes too, since
+	// hoster URLs often omit the file extension.
 	var gameDir string
 	extracted := false
 	for _, f := range files {
-		if IsArchive(f) {
+		if IsArchive(f) || isArchiveMagic(f) {
 			gameDir = filepath.Join(dest, "game")
 			if err := os.MkdirAll(gameDir, 0o755); err != nil {
 				return Result{}, err
@@ -116,7 +193,50 @@ func Download(ctx context.Context, downloadDir string, game Game, opt DownloadOp
 
 var percentRe = regexp.MustCompile(`\((\d+(?:\.\d+)?)%\)`)
 
-func downloadHTTP(ctx context.Context, rawURL, dest string, onProgress ProgressFunc) (string, error) {
+func selectMirrorCandidates(mirrors []Mirror, optName string, params DownloadParams) ([]Mirror, error) {
+	chosen := -1
+	if want := strings.TrimSpace(params.MirrorURI); want != "" {
+		for i, m := range mirrors {
+			if m.URI == want {
+				chosen = i
+				break
+			}
+		}
+		if chosen < 0 {
+			return nil, fmt.Errorf("mirror %q is not offered by option %q", want, optName)
+		}
+	} else if params.MirrorIndex >= 0 {
+		if params.MirrorIndex >= len(mirrors) {
+			return nil, fmt.Errorf("mirror index %d out of range (0..%d)", params.MirrorIndex, len(mirrors)-1)
+		}
+		chosen = params.MirrorIndex
+	}
+	if chosen >= 0 {
+		if params.Strict {
+			return []Mirror{mirrors[chosen]}, nil
+		}
+		out := make([]Mirror, 0, len(mirrors))
+		out = append(out, mirrors[chosen])
+		for i, m := range mirrors {
+			if i != chosen {
+				out = append(out, m)
+			}
+		}
+		return out, nil
+	}
+	// Default ordering: HTTP/API mirrors first, then magnet torrents.
+	var httpMirrors, magnetMirrors []Mirror
+	for _, m := range mirrors {
+		if m.Mode == ModeTorrent {
+			magnetMirrors = append(magnetMirrors, m)
+		} else {
+			httpMirrors = append(httpMirrors, m)
+		}
+	}
+	return append(httpMirrors, magnetMirrors...), nil
+}
+
+func downloadHTTPWithHeaders(ctx context.Context, rawURL, origURL string, mirror Mirror, headers map[string]string, dest string, onProgress ProgressFunc) (string, error) {
 	name := filepath.Base(strings.Split(rawURL, "?")[0])
 	if name == "" || name == "/" || name == "." {
 		name = "download"
@@ -129,16 +249,51 @@ func downloadHTTP(ctx context.Context, rawURL, dest string, onProgress ProgressF
 		existing = st.Size()
 	}
 
+	if existing == 0 && len(headers) == 0 && ryoget.Available() {
+		err := ryoget.DownloadFile(ctx, rawURL, target, 0, func(p ryoget.Progress) {
+			if onProgress != nil {
+				onProgress(Progress{
+					Phase:      "download",
+					Percent:    p.Percent,
+					BytesDone:  p.Done,
+					BytesTotal: p.Total,
+					Speed:      p.Speed,
+					ETA:        p.ETA,
+				})
+			}
+		})
+		if err == nil {
+			if onProgress != nil {
+				st, _ := os.Stat(target)
+				var sz int64
+				if st != nil {
+					sz = st.Size()
+				}
+				onProgress(Progress{Phase: "download", Percent: 100, BytesDone: sz, BytesTotal: sz})
+			}
+			return target, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	if existing > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existing))
 	}
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
-		return "", fmt.Errorf("downloading %s: %w", rawURL, err)
+		return "", &MirrorError{
+			URI: origURL, Host: mirror.Host, Label: mirror.Label,
+			Reason: err.Error(), BrowserURL: origURL,
+		}
 	}
 	defer resp.Body.Close()
 
@@ -154,7 +309,11 @@ func downloadHTTP(ctx context.Context, rawURL, dest string, onProgress ProgressF
 		existing = 0
 		total = resp.ContentLength
 	default:
-		return "", fmt.Errorf("downloading %s: status %d", rawURL, resp.StatusCode)
+		return "", &MirrorError{
+			URI: origURL, Host: mirror.Host, Label: mirror.Label,
+			Reason:     fmt.Sprintf("HTTP %d", resp.StatusCode),
+			BrowserURL: origURL, StatusCode: resp.StatusCode,
+		}
 	}
 
 	out, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
@@ -213,6 +372,30 @@ func parseRangeTotal(hdr string) int64 {
 }
 
 func downloadMagnet(ctx context.Context, magnet, dest string, onProgress ProgressFunc) (string, error) {
+	if ryoget.Available() {
+		if onProgress != nil {
+			onProgress(Progress{Phase: "download", Message: "starting torrent via ryoget"})
+		}
+		res, err := ryoget.DownloadToDir(ctx, magnet, dest, func(p ryoget.Progress) {
+			if onProgress != nil {
+				onProgress(Progress{
+					Phase:      "download",
+					Percent:    p.Percent,
+					BytesDone:  p.Done,
+					BytesTotal: p.Total,
+					Speed:      p.Speed,
+					ETA:        p.ETA,
+					Message:    p.State,
+				})
+			}
+		})
+		if err == nil && res.Path != "" {
+			return res.Path, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+	}
 	aria, err := exec.LookPath("aria2c")
 	if err != nil {
 		if _, terr := exec.LookPath("transmission-remote"); terr == nil {
@@ -322,6 +505,71 @@ func largestFile(dir string) string {
 }
 
 var archiveExts = []string{".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".zst"}
+
+var htmlTitleRe = regexp.MustCompile(`(?is)<title[^>]*>\s*(.*?)\s*</title>`)
+
+// htmlPageTitle reports whether path holds an HTML web page (such as a file
+// hoster's error/interstitial page) instead of a downloadable game payload.
+func htmlPageTitle(path string) (string, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	buf := make([]byte, 4096)
+	n, _ := io.ReadFull(f, buf)
+	if n == 0 {
+		return "", false
+	}
+	sample := buf[:n]
+	ct := http.DetectContentType(sample)
+	lower := strings.ToLower(strings.TrimSpace(string(sample)))
+	isHTML := strings.HasPrefix(ct, "text/html") ||
+		strings.HasPrefix(lower, "<!doctype html") ||
+		strings.HasPrefix(lower, "<html")
+	if !isHTML {
+		return "", false
+	}
+	if m := htmlTitleRe.FindSubmatch(sample); m != nil {
+		title := strings.Join(strings.Fields(string(m[1])), " ")
+		if len(title) > 80 {
+			title = title[:80] + "…"
+		}
+		return title, true
+	}
+	return "", true
+}
+
+// isArchiveMagic detects common archive formats by file header when a hoster
+// download URL omits the file extension.
+func isArchiveMagic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [8]byte
+	n, _ := io.ReadFull(f, head[:])
+	if n < 4 {
+		return false
+	}
+	b := head[:n]
+	switch {
+	case b[0] == 'P' && b[1] == 'K' && (b[2] == 3 || b[2] == 5 || b[2] == 7): // zip
+		return true
+	case n >= 6 && b[0] == 0x37 && b[1] == 0x7a && b[2] == 0xbc && b[3] == 0xaf && b[4] == 0x27 && b[5] == 0x1c: // 7z
+		return true
+	case n >= 7 && b[0] == 'R' && b[1] == 'a' && b[2] == 'r' && b[3] == '!' && b[4] == 0x1a && b[5] == 0x07: // rar
+		return true
+	case b[0] == 0x1f && b[1] == 0x8b: // gzip
+		return true
+	case n >= 6 && b[0] == 0xfd && b[1] == '7' && b[2] == 'z' && b[3] == 'X' && b[4] == 'Z' && b[5] == 0x00: // xz
+		return true
+	case b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd: // zstd
+		return true
+	}
+	return false
+}
 
 // IsArchive reports whether the file name looks like an archive archive.Extract
 // can handle.

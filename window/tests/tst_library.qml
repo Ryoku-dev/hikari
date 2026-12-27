@@ -313,7 +313,10 @@ TestCase {
         const add = findButton(win.contentItem, "Add game")
         verify(add)
         add.clicked()
-        compare(win.routeKey, "add-game")
+        tryVerify(() => {
+            const dlg = findChild(win, "addGameDialog")
+            return !!dlg && dlg.visible
+        })
         win.close()
     }
 

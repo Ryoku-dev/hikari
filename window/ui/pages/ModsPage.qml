@@ -5,9 +5,11 @@ import Lithic
 import ".."
 import "mods"
 
-// The mods page: the backend's games, one game's profiles and Nexus browse,
-// and the nxm:// link the desktop handed the window. The daemon owns every
-// write; this page only calls RPCs and follows the mods events.
+// The mods workspace modeled closely on ryofiles' Folio layout: a clean left
+// games sheet with instant search and quiet hover-washed rows separated by a
+// single hairline from the right staging sheet (DrawerHead + ruled mod table).
+// Only configured games auto-select on open so unowned titles never trigger
+// errors or infinite spinners.
 PageView {
     id: page
 
@@ -27,16 +29,20 @@ PageView {
     property bool loaded: false
     property bool captureLogin: false
 
+    // Expose the game list search so Ctrl+K, Ctrl+F and '/' focus it directly
+    readonly property alias pageSearch: gameList.searchField
+
     // a var so a test can watch the links that leave the window
     property var openExternal: url => Hikari.openUrl(url)
 
     readonly property var game: games.find(g => g.id === selectedId) ?? null
     readonly property bool busy: !!job
     readonly property int readyCount: games.filter(g => g.configured).length
+    readonly property bool splitPane: width >= 820
     // capture only: reach the browse, files dialog and key dialog states
     readonly property string captureState: hikari.capturing ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
 
-    sectionItems: [{name: Lithic.tr("Games"), item: gamesHead}].concat(game ? [{name: game.name, item: gameHead}] : [])
+    sectionItems: [{name: Lithic.tr("Games"), item: workspaceGrid}]
 
     function refresh() { refreshMods() }
 
@@ -54,6 +60,15 @@ PageView {
         if (!loaded) loading = true
         let left = 4
         let broken = false
+        let notified = false
+        const reportOnce = message => {
+            broken = true
+            error = Hikari.say(message)
+            if (!notified) {
+                notified = true
+                hikari.notify(Lithic.tr("Mods error: %1").arg(Hikari.say(message)))
+            }
+        }
         const settle = () => {
             if (--left > 0) return
             loading = false
@@ -61,15 +76,17 @@ PageView {
             if (!broken) error = ""
         }
         Hikari.call("mods.status", {}, result => { status = result; settle() },
-            message => { broken = true; fail(message); settle() })
+            message => { reportOnce(message); settle() })
         Hikari.call("mods.games", {}, result => {
             games = result.games ?? []
+            // Only auto-select a game that is actually configured; never pick
+            // an unowned title like games[0] ("7 Days to Die") and error on it.
             if (!selectedId && games.length > 0) {
-                const first = games.find(g => g.configured) ?? games[0]
-                selectedId = first.id
+                const first = games.find(g => g.configured)
+                if (first) selectedId = first.id
             }
             settle()
-        }, message => { broken = true; fail(message); settle() })
+        }, message => { reportOnce(message); settle() })
         Hikari.call("mods.account", {}, result => {
             account = result
             if ((captureState === "browse" || captureState === "files") && result && !result.stored && !captureLogin) {
@@ -77,11 +94,12 @@ PageView {
                 Hikari.call("mods.login", {})
             }
             settle()
-        }, message => { broken = true; fail(message); settle() })
-        // Covers for the game list; a failed read just leaves the glyphs.
+        }, message => { reportOnce(message); settle() })
+        // Covers and ownership matching for the game list; a failed read leaves glyphs.
         Hikari.call("library.list", {}, result => { library = result.games ?? []; settle() },
             () => settle())
     }
+
     // The query carries a short lived download key, so the url is never rebuilt from parts.
     function parseNxm(raw) {
         if (!raw.startsWith("nxm://")) return null
@@ -95,7 +113,6 @@ PageView {
         return {domain: domain, modId: modId, fileId: isFinite(fileId) ? fileId : 0, url: raw}
     }
 
-    // The job starts before the page shows, so the reader lands on what they asked for.
     function handleLink(raw) {
         const link = parseNxm(raw)
         if (!link) return
@@ -109,14 +126,11 @@ PageView {
             Hikari.call("mods.install", {game: match.id, url: link.url})
             refreshMods()
         }, message => {
-            // Keep the link for the next live transition instead of losing it.
             hikari.pendingLink = raw
             fail(message)
         })
     }
 
-    // A cold daemon can outlast the call retries, so the link is consumed
-    // only once the daemon is live, here or on the live event below.
     function consumeLink() {
         if (!hikari.pendingLink) return
         const link = hikari.pendingLink
@@ -133,7 +147,10 @@ PageView {
         if (!g || !path) return
         Hikari.call("mods.configure", {game: g.id, path: path}, result => {
             if (result.problems && result.problems.length > 0) fail(result.problems.map(p => Hikari.say(p)).join("; "))
-            else say(Lithic.tr("%1: Folder saved").arg(g.name))
+            else {
+                say(Lithic.tr("%1: Folder saved").arg(g.name))
+                error = ""
+            }
             refreshMods()
         }, message => fail(message))
     }
@@ -187,7 +204,6 @@ PageView {
         onTriggered: page.pollDownload()
     }
 
-    // capture only: the browse results and the modlist sit below the fold
     Timer {
         interval: 600
         running: (page.captureState === "browse" || page.captureState === "profile") && page.loaded
@@ -198,11 +214,11 @@ PageView {
         target: hikari
         function onSubpageChanged() {
             page.selectedId = decodeURIComponent(hikari.subpage)
-            // Back on the plain mods route, keep the first game open as the
-            // web list does, instead of dropping to the empty pane.
+            // Back on the plain mods route, select the first configured game
+            // if one exists; never jump to an unconfigured title.
             if (!page.selectedId && page.games.length > 0) {
-                const first = page.games.find(g => g.configured) ?? page.games[0]
-                page.selectedId = first.id
+                const first = page.games.find(g => g.configured)
+                if (first) page.selectedId = first.id
             }
         }
     }
@@ -243,9 +259,17 @@ PageView {
 
     PageHeader {
         lead: Lithic.tr("Stage files cleanly before deploy.")
-        stateLine: page.status
-            ? (page.status.available ? Lithic.tr("%1 ready").arg(page.readyCount) : Lithic.tr("Backend offline"))
-            : ""
+        facts: page.status ? [
+            {label: Lithic.tr("Backend"), value: page.status.available ? Lithic.tr("%1 ready").arg(page.readyCount) : Lithic.tr("Backend offline"), lit: page.status.available},
+            {label: "Nexus", value: page.account?.stored ? (page.account.user || Lithic.tr("Connected")) : Lithic.tr("Not linked")}
+        ] : []
+
+        Action {
+            text: Lithic.tr("Refresh")
+            kind: "quiet"
+            glyph: "refresh"
+            onClicked: page.refreshMods()
+        }
     }
 
     Slab {
@@ -287,9 +311,6 @@ PageView {
         }
     }
 
-    // A job can run with no game selected (the one-time backend setup), so
-    // its progress and Cancel stay reachable here too; the game view owns
-    // the panel once a game is open.
     JobPanel {
         objectName: "pageJobPanel"
         job: page.game ? null : page.job
@@ -310,59 +331,95 @@ PageView {
         }
     }
 
-    SectionTitle { id: gamesHead; text: Lithic.tr("Games"); index: 1; total: page.game ? 2 : 1 }
-
     Waiting { objectName: "modsLoading"; active: page.loading; text: Lithic.tr("Reading mods"); Layout.fillWidth: true }
 
-    GameList {
+    // Folio Split Workbench (ryofiles-inspired): borderless left games rail
+    // divided by a single 1px hairline from the right staging sheet.
+    Item {
+        id: workspaceGrid
         visible: !page.loading
-        games: page.games
-        library: page.library
-        status: page.status
-        selectedId: page.selectedId
-        onOpenGame: g => hikari.navigate("mods/" + encodeURIComponent(g.id))
-        onSetFolder: g => page.setFolder(g)
-    }
-
-    Empty {
-        visible: !page.loading && !page.game
         Layout.fillWidth: true
-        glyph: "extension"
-        title: Lithic.tr("Pick a game to manage mods")
-        body: Lithic.tr("Select a configured game above to deploy profiles or browse Nexus.")
-    }
+        Layout.minimumWidth: 0
+        implicitHeight: page.splitPane
+            ? Math.max(gameList.implicitHeight, rightPane.implicitHeight, Math.max(460, page.height - 200))
+            : gameList.implicitHeight + LithicTokens.space.s4 + rightPane.implicitHeight
 
-    SectionTitle {
-        id: gameHead
-        visible: !!page.game
-        text: page.game ? page.game.name : ""
-        index: 2
-        total: 2
-    }
-
-    GameView {
-        objectName: "gameView"
-        visible: !!page.game && !page.loading
-        game: page.game
-        profile: page.game ? page.profileOf(page.game) : ""
-        account: page.account
-        job: page.job
-        logLine: page.logLine
-        authUrl: page.authUrl
-        revision: page.revision
-        busy: page.busy
-        captureState: page.captureState
-        onNote: (text, action) => page.say(text, action)
-        onFailed: message => page.fail(message)
-        onOpenMod: (modId, name) => filesDialog.openFor(modId, name)
-        onApiKeyRequested: keyDialog.open()
-        onSetFolderRequested: page.setFolder(page.game)
-        onProfileSelected: profile => {
-            page.profiles = Object.assign({}, page.profiles, {[page.game.id]: profile})
+        GameList {
+            id: gameList
+            x: 0
+            y: 0
+            width: page.splitPane ? 316 : workspaceGrid.width
+            height: page.splitPane ? workspaceGrid.height : implicitHeight
+            games: page.games
+            library: page.library
+            status: page.status
+            selectedId: page.selectedId
+            onOpenGame: g => hikari.navigate("mods/" + encodeURIComponent(g.id))
+            onSetFolder: g => page.setFolder(g)
         }
-        onSignedOut: {
-            page.account = {stored: false, premium: false}
-            page.refreshMods()
+
+        // Single hairline divider between the two Folio sheets
+        Rectangle {
+            visible: page.splitPane
+            x: gameList.width + Math.round(LithicTokens.space.s3 / 2)
+            y: 0
+            width: 1
+            height: workspaceGrid.height
+            color: hikari.tone.guide
+        }
+
+        Rectangle {
+            visible: !page.splitPane
+            x: 0
+            y: gameList.height + Math.round(LithicTokens.space.s2)
+            width: workspaceGrid.width
+            height: 1
+            color: hikari.tone.guide
+        }
+
+        ColumnLayout {
+            id: rightPane
+            x: page.splitPane ? gameList.width + LithicTokens.space.s3 + 1 : 0
+            y: page.splitPane ? 0 : gameList.height + LithicTokens.space.s4
+            width: page.splitPane ? Math.max(0, workspaceGrid.width - x) : workspaceGrid.width
+            spacing: LithicTokens.space.s3
+
+            Empty {
+                visible: !page.game
+                Layout.fillWidth: true
+                Layout.topMargin: page.splitPane ? LithicTokens.space.s6 : LithicTokens.space.s2
+                glyph: "extension"
+                title: Lithic.tr("Pick a game to manage mods")
+                body: page.readyCount > 0
+                    ? Lithic.tr("Select a configured game from the list to deploy profiles or browse Nexus.")
+                    : Lithic.tr("Search the games list to find an installed title and link its game folder.")
+            }
+
+            GameView {
+                objectName: "gameView"
+                visible: !!page.game
+                game: page.game
+                profile: page.game ? page.profileOf(page.game) : ""
+                account: page.account
+                job: page.job
+                logLine: page.logLine
+                authUrl: page.authUrl
+                revision: page.revision
+                busy: page.busy
+                captureState: page.captureState
+                onNote: (text, action) => page.say(text, action)
+                onFailed: message => page.fail(message)
+                onOpenMod: (modId, name) => filesDialog.openFor(modId, name)
+                onApiKeyRequested: keyDialog.open()
+                onSetFolderRequested: page.setFolder(page.game)
+                onProfileSelected: profile => {
+                    page.profiles = Object.assign({}, page.profiles, {[page.game.id]: profile})
+                }
+                onSignedOut: {
+                    page.account = {stored: false, premium: false}
+                    page.refreshMods()
+                }
+            }
         }
     }
 

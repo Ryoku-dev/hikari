@@ -24,7 +24,7 @@ func TestParseManifestShapes(t *testing.T) {
 		t.Fatalf("bare array not parsed/sorted: %+v", mf.Games)
 	}
 
-	wrapped := []byte(`{"name": "Pack", "games": [{"title": "Only", "download_options": []}]}`)
+	wrapped := []byte(`{"name": "Pack", "games": [{"title": "Only", "download_options": [{"uris": ["https://x/only.zip"]}]}]}`)
 	mf, err = parseManifest(wrapped)
 	if err != nil {
 		t.Fatal(err)
@@ -34,8 +34,8 @@ func TestParseManifestShapes(t *testing.T) {
 	}
 
 	nested := []byte(`{"sources": [
-		{"name": "s1", "games": [{"id": "x", "title": "X"}]},
-		{"name": "s2", "games": [{"id": "y", "title": "Y"}]}
+		{"name": "s1", "games": [{"id": "x", "title": "X", "download_options": [{"uris": ["magnet:?xt=urn:btih:1"]}]}]},
+		{"name": "s2", "games": [{"id": "y", "title": "Y", "download_options": [{"uris": ["https://x/y.zip"]}]}]}
 	]}`)
 	mf, err = parseManifest(nested)
 	if err != nil {
@@ -60,9 +60,9 @@ func TestParseManifestShapes(t *testing.T) {
 
 func TestNormalizeGamesDedupesIDs(t *testing.T) {
 	mf, err := parseManifest([]byte(`[
-		{"id": "dup", "title": "One"},
-		{"id": "dup", "title": "Two"},
-		{"id": "DUP", "title": "Three"}
+		{"id": "dup", "title": "One", "download_options": [{"uris": ["magnet:?xt=urn:btih:1"]}]},
+		{"id": "dup", "title": "Two", "download_options": [{"uris": ["magnet:?xt=urn:btih:2"]}]},
+		{"id": "DUP", "title": "Three", "download_options": [{"uris": ["magnet:?xt=urn:btih:3"]}]}
 	]`))
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestFetchManifestHTTP(t *testing.T) {
 func TestStoreFetchCaches(t *testing.T) {
 	dir := t.TempDir()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"id": "c1", "title": "Cached"}]`))
+		_, _ = w.Write([]byte(`[{"id": "c1", "title": "Cached", "download_options": [{"uris": ["magnet:?xt=urn:btih:c1"]}]}]`))
 	}))
 	defer srv.Close()
 
@@ -562,7 +562,7 @@ func TestCoverNegativeCacheRetriesAfterTTLAndLegacy(t *testing.T) {
 func TestStoreLocalFileSource(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "local.json")
-	data, _ := json.Marshal([]Game{{ID: "l1", Title: "Local One"}})
+	data, _ := json.Marshal([]Game{{ID: "l1", Title: "Local One", Options: []DownloadOption{{URIs: []string{"https://x/l1.zip"}}}}})
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -572,5 +572,64 @@ func TestStoreLocalFileSource(t *testing.T) {
 	}
 	if len(mf.Games) != 1 {
 		t.Fatalf("local fetch failed: %+v", mf.Games)
+	}
+}
+
+func TestFiltersGamesWithoutValidDownloads(t *testing.T) {
+	raw := []byte(`{"games":[
+		{"id":"empty","title":"No Opts","download_options":[]},
+		{"id":"bad","title":"Bad URIs","download_options":[{"uris":["","javascript:alert(1)","ftp://x/a","magnet:"]}]},
+		{"id":"good","title":"Good","download_options":[
+			{"uris":["javascript:bad"]},
+			{"uris":["https://pixeldrain.com/u/abc123","https://bzzhr.to/xyz"]}
+		]}
+	]}`)
+	mf, err := parseManifest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mf.Games) != 1 || mf.Games[0].ID != "good" {
+		t.Fatalf("expected only valid game 'good', got %+v", mf.Games)
+	}
+	if len(mf.Games[0].Options) != 1 || len(mf.Games[0].Options[0].Mirrors) != 2 {
+		t.Fatalf("expected 1 valid option with 2 mirrors, got %+v", mf.Games[0].Options)
+	}
+
+	// Legacy cached manifests with empty games must also be filtered by buildCatalog.
+	cat := buildCatalog([]Source{{Name: "Legacy", URL: "https://legacy.test/c.json"}}, func(Source) (Manifest, bool) {
+		return Manifest{Games: []Game{
+			{ID: "ghost", Title: "Ghost Game"},
+			{ID: "real", Title: "Real Game", Options: []DownloadOption{{URIs: []string{"magnet:?xt=urn:btih:ok"}}}},
+		}}, true
+	})
+	if len(cat) != 1 || cat[0].Title != "Real Game" {
+		t.Fatalf("buildCatalog leaked empty game: %+v", cat)
+	}
+}
+
+func TestCatalogPageFilteredModes(t *testing.T) {
+	dir := t.TempDir()
+	path := writeCatalog(t, dir, "modes.json", `{"name":"Mix","downloads":[
+		{"title":"Torrent Game","uris":["magnet:?xt=urn:btih:1"]},
+		{"title":"API Game","uris":["https://gofile.io/d/abc"]},
+		{"title":"Browser Game","uris":["https://megadb.net/a","https://bzzhr.to/b"]},
+		{"title":"Hybrid Game","uris":["magnet:?xt=urn:btih:2","https://pixeldrain.com/u/p1"]}
+	]}`)
+	store := NewStore(filepath.Join(dir, "config"), filepath.Join(dir, "data"))
+	src, _ := store.Add("", path)
+	if _, err := store.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	_, total, counts := store.CatalogPageFiltered("", "", "all", 0, 60)
+	if total != 4 || counts["auto"] != 3 || counts["torrent"] != 2 || counts["direct"] != 2 || counts["browser"] != 1 {
+		t.Fatalf("mode counts mismatch: total=%d counts=%+v", total, counts)
+	}
+	browser, btotal, _ := store.CatalogPageFiltered("", "", "browser", 0, 60)
+	if btotal != 1 || browser[0].Title != "Browser Game" {
+		t.Fatalf("browser filter = %+v total %d", browser, btotal)
+	}
+	auto, atotal, _ := store.CatalogPageFiltered("", "", "auto", 0, 60)
+	if atotal != 3 || len(auto) != 3 {
+		t.Fatalf("auto filter = %+v total %d", auto, atotal)
 	}
 }

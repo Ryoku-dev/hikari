@@ -159,3 +159,49 @@ func TestScanGamePrefix(t *testing.T) {
 		t.Fatalf("scanned prefix not applied: %q", s.WinePrefix)
 	}
 }
+
+// HubcapDB is off by default and persisted when toggled via scan.set.
+func TestHubcapToggleDefaultsOffAndPersists(t *testing.T) {
+	d, client := startDaemon(t)
+	if d.sourceEnabled("hubcap") {
+		t.Fatal("hubcap should default to off")
+	}
+	var scanRes struct {
+		Hubcap bool `json:"hubcap"`
+	}
+	if err := client.Call("scan.sources", nil, &scanRes); err != nil {
+		t.Fatal(err)
+	}
+	if scanRes.Hubcap {
+		t.Fatal("scan.sources reported hubcap=true by default")
+	}
+	var statusRes struct {
+		HubcapEnabled bool `json:"hubcap_enabled"`
+	}
+	if err := client.Call("daemon.status", nil, &statusRes); err != nil {
+		t.Fatal(err)
+	}
+	if statusRes.HubcapEnabled {
+		t.Fatal("daemon.status reported hubcap_enabled=true by default")
+	}
+
+	if err := client.Call("scan.set", map[string]any{"source": "hubcap", "enabled": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !d.sourceEnabled("hubcap") {
+		t.Fatal("hubcap toggle was not applied")
+	}
+	b, err := os.ReadFile(d.paths.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "hubcap = true") {
+		t.Fatalf("hubcap toggle not persisted: %s", b)
+	}
+	if err := client.Call("daemon.status", nil, &statusRes); err != nil {
+		t.Fatal(err)
+	}
+	if !statusRes.HubcapEnabled {
+		t.Fatal("daemon.status did not reflect hubcap_enabled=true")
+	}
+}

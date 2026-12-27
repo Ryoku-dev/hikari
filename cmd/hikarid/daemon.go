@@ -411,6 +411,7 @@ func (d *daemon) handleStatus(c context.Context, params json.RawMessage) (any, e
 		"socket":         config.SocketPath(),
 		"stores":         stores,
 		"engines":        d.eng.Status(c),
+		"hubcap_enabled": d.sourceEnabled("hubcap"),
 	}, nil
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"hikari/internal/archive"
+	"hikari/internal/ryoget"
 )
 
 type Name string
@@ -125,6 +126,13 @@ func (i *Installer) lookup(ctx context.Context, name Name) (url, version string,
 }
 
 func (i *Installer) download(ctx context.Context, url, dest string) error {
+	if ryoget.ShouldUse(i.Client) {
+		if err := ryoget.DownloadFile(ctx, url, dest, 0, nil); err == nil {
+			return nil
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
