@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,6 +72,9 @@ func TestDownloadHTTPZipExtracts(t *testing.T) {
 }
 
 func TestDownloadPrefersHTTPOverMagnet(t *testing.T) {
+	if _, err := exec.LookPath("7z"); err != nil {
+		t.Skip("7z not installed; archive extraction needs it")
+	}
 	payload := makeZip(t, map[string]string{"Game.exe": "MZ"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)

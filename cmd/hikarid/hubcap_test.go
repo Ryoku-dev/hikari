@@ -71,6 +71,9 @@ setManifestid(1091501, "8257246828900712620", 100)
 	defer srv.Close()
 
 	keyringMock(t)
+	// library.list fetches covers in the background; with no cache folder to
+	// make, a late fetch cannot write while the test clears its home.
+	t.Setenv("XDG_CACHE_HOME", os.DevNull)
 	d, client, _ := startDaemonServer(t)
 	d.hubcapBaseURL = srv.URL
 	home, _ := os.UserHomeDir()
@@ -215,6 +218,7 @@ setManifestid(1091501, "8257246828900712620", 100)
 			}
 		case <-timeout:
 			timeout = nil
+		default: // only AwaitEvent reads the socket, so go back to it
 		}
 	}
 	if !done || !libraryChanged {

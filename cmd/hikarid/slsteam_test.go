@@ -115,7 +115,8 @@ func TestSlsteamAutoBootstrap(t *testing.T) {
 	var after slsteam.Status
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := client.Call("slsteam.status", nil, &after); err == nil && after.Installed {
+		// the setup writes its files one by one, the wrapper may come last
+		if err := client.Call("slsteam.status", nil, &after); err == nil && after.Installed && after.Version != "" && after.Wrapper != "" {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
