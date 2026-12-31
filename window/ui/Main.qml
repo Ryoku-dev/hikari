@@ -58,6 +58,146 @@ Window {
     // The nxm:// link the desktop handed this window, for the Mods page.
     property string pendingLink: initialLink
 
+    // Ryoni sidebar state, session token, and active plan drawn in this window.
+    property string windowToken: ""
+    property bool ryoniOpen: false
+    readonly property bool ryoniDocked: ryoniOpen && width >= 1040
+    readonly property int ryoniMinWidth: 320
+    readonly property int ryoniMaxWidth: Math.max(ryoniMinWidth, Math.min(760, Math.round(width * 0.56)))
+    // 0 means use the responsive default; dragging sets a preferred width.
+    property int ryoniCustomWidth: 0
+    readonly property int ryoniDefaultWidth: Math.min(440, Math.max(360, Math.round(width * 0.30)))
+    readonly property int ryoniWidth: Math.max(ryoniMinWidth, Math.min(ryoniMaxWidth,
+        ryoniCustomWidth > 0 ? ryoniCustomWidth : ryoniDefaultWidth))
+    // Smooth 0..1 reveal factor for docked/overlay open & close (instant under reduced motion).
+    property real ryoniReveal: ryoniOpen ? 1 : 0
+    Behavior on ryoniReveal {
+        enabled: !Lithic.reduceMotion
+        NumberAnimation {
+            duration: Lithic.duration(Lithic.style.motion.spatialFast)
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Lithic.curveMove
+        }
+    }
+    property var askPlan: null
+
+    function setRyoniWidth(desired) {
+        ryoniCustomWidth = Math.max(ryoniMinWidth, Math.min(ryoniMaxWidth, Math.round(desired)))
+    }
+    function resetRyoniWidth() {
+        ryoniCustomWidth = 0
+    }
+
+    function toggleRyoni() {
+        ryoniOpen = !ryoniOpen
+        if (ryoniOpen) {
+            drawerOpen = false
+            askPlan = null
+        }
+    }
+
+    function makeWindowToken() {
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        let out = ""
+        for (let i = 0; i < 12; ++i) out += chars.charAt(Math.floor(Math.random() * chars.length))
+        return out
+    }
+    function buildAskContext() {
+        const where = routeKey === "game"
+            ? (detailTitle || subpage)
+            : routeKey === "mods" && subpage
+                ? Lithic.tr("Mods") + " / " + subpage
+                : Lithic.tr(spec.name)
+        const data = {
+            window: windowToken,
+            page: routeKey,
+            subpage: subpage,
+            draws: true
+        }
+        if (routeKey === "game" && subpage.includes("/")) {
+            data.game = subpage
+            if (detailTitle) data.game_name = detailTitle
+        } else if (routeKey === "mods" && subpage) {
+            data.mods_game = subpage
+        }
+        const ctx = { where: where, data: data }
+        if (detailTitle && routeKey === "game") ctx.about = detailTitle
+        if (masthead && masthead.askButton) {
+            const pt = masthead.askButton.mapToItem(null, 0, 0)
+            ctx.button = {
+                x: Math.round(pt.x),
+                y: Math.round(pt.y),
+                w: Math.round(masthead.askButton.width),
+                h: Math.round(masthead.askButton.height)
+            }
+        }
+        return ctx
+    }
+    function syncAskContext() {
+        if (Hikari.daemonState !== "live" || !windowToken) return
+        Hikari.call("ask.context.set", buildAskContext(), () => {}, () => {})
+    }
+    function viewAskPlan(id) {
+        Hikari.call("ask.view", { id: id }, view => {
+            if (view && view.id) askPlan = view
+        }, () => {})
+    }
+    function applyAskPlan(id) {
+        if (askPlan && askPlan.id === id) {
+            askPlan = Object.assign({}, askPlan, { state: "running" })
+        }
+        Hikari.call("ask.apply", { id: id }, res => {
+            if (askPlan && askPlan.id === id) askPlan = null
+            if (!res) return
+            if (res.ok) {
+                if (res.undo) {
+                    const undoId = res.undo
+                    notify(Hikari.say(res.said || Lithic.tr("Done.")), Lithic.tr("Undo"), () => hikari.undoAskPlan(undoId))
+                } else {
+                    notify(Hikari.say(res.said || Lithic.tr("Done.")))
+                }
+                refresh()
+            } else {
+                notify(Hikari.say(res.said || Lithic.tr("Could not apply the plan.")), "", null, { tone: "attention" })
+            }
+        }, err => {
+            if (askPlan && askPlan.id === id) askPlan = null
+            notify(err, "", null, { tone: "attention" })
+        }, 600000)
+    }
+    function undoAskPlan(id) {
+        Hikari.call("ask.undo", { id: id }, res => {
+            if (!res) return
+            if (res.ok) {
+                notify(Hikari.say(res.said || Lithic.tr("Undone.")), Lithic.tr("Redo"), () => hikari.redoAskPlan(id))
+                refresh()
+            } else {
+                notify(Hikari.say(res.said || Lithic.tr("Could not undo that change.")), "", null, { tone: "attention" })
+            }
+        }, err => notify(err, "", null, { tone: "attention" }), 600000)
+    }
+    function redoAskPlan(id) {
+        Hikari.call("ask.again", { id: id }, res => {
+            if (!res) return
+            if (res.ok) {
+                if (res.undo) {
+                    const nextId = res.undo
+                    notify(Hikari.say(res.said || Lithic.tr("Done.")), Lithic.tr("Undo"), () => hikari.undoAskPlan(nextId))
+                } else {
+                    notify(Hikari.say(res.said || Lithic.tr("Done.")))
+                }
+                refresh()
+            } else {
+                notify(Hikari.say(res.said || Lithic.tr("Could not redo that change.")), "", null, { tone: "attention" })
+            }
+        }, err => notify(err, "", null, { tone: "attention" }), 600000)
+    }
+    function dismissAskPlan(id) {
+        if (askPlan && askPlan.id === id) askPlan = null
+        Hikari.call("ask.drop", { id: id }, () => {}, () => {})
+    }
+    onDetailTitleChanged: syncAskContext()
+
     function chooseSection(index) {
         if (!outline[index]) return
         if (stage.item?.sectionItems?.length) {
@@ -162,6 +302,7 @@ Window {
         else if (scrollView && !section) scrollView.contentY = scrollView.originY
         sidebar.follow()
         focusPage()
+        syncAskContext()
     }
 
     Connections {
@@ -169,9 +310,48 @@ Window {
         function onNotice(text) { hikari.notify(text) }
         function onDaemonStateChanged() {
             if (Hikari.daemonState === "live" && !hikari.capturing) hikari.checkForUpdate()
+            if (Hikari.daemonState === "live") hikari.syncAskContext()
+        }
+        function onEvent(name, data) {
+            if (name === "ask.navigate" && data && data.target) {
+                hikari.navigate(data.target)
+                return
+            }
+            if (name === "ask.activity") {
+                ryoniSidebar.handleActivity(data)
+                return
+            }
+            if (name === "ask.stream") {
+                ryoniSidebar.handleStream(data)
+                return
+            }
+            if (name === "ask.chat.active") {
+                ryoniSidebar.handleActiveTurnsEvent(data)
+                return
+            }
+            if (name === "ask.job" && data && data.job) {
+                if (data.window && hikari.windowToken && data.window !== hikari.windowToken) return
+                ryoniSidebar.handleJobEvent(data)
+                if (hikari.ryoniOpen) {
+                    if (hikari.askPlan && hikari.askPlan.id === data.job) hikari.askPlan = null
+                    return
+                }
+                if (data.state === "planned") {
+                    hikari.viewAskPlan(data.job)
+                } else if (data.state === "running") {
+                    if (hikari.askPlan && hikari.askPlan.id === data.job) {
+                        hikari.askPlan = Object.assign({}, hikari.askPlan, { state: "running" })
+                    } else {
+                        hikari.viewAskPlan(data.job)
+                    }
+                } else if (data.state === "done" || data.state === "back" || data.state === "gone") {
+                    if (hikari.askPlan && hikari.askPlan.id === data.job) hikari.askPlan = null
+                }
+            }
         }
     }
     Component.onCompleted: {
+        windowToken = makeWindowToken()
         // the desktop's catalog, from the host; empty in English and absent under the tests
         if (typeof translations !== "undefined") {
             const table = JSON.parse(translations)
@@ -187,13 +367,34 @@ Window {
 
     Shortcut { sequence: "Ctrl+K"; onActivated: hikari.focusSearch() }
     Shortcut { sequence: "Ctrl+F"; onActivated: hikari.focusSearch() }
+    Shortcut { sequence: "Ctrl+Shift+A"; enabled: !question.visible; onActivated: hikari.toggleRyoni() }
     // '/' mirrors Ctrl+K but never steals the slash from a field being typed in
     Shortcut { sequence: "/"; enabled: !hikari.typingFocus; onActivated: hikari.focusSearch() }
-    Shortcut { sequence: "Escape"; enabled: hikari.drawerOpen; onActivated: hikari.focusPage() }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !!hikari.askPlan && hikari.askPlan.state === "planned" && !question.visible
+        onActivated: hikari.dismissAskPlan(hikari.askPlan.id)
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: hikari.ryoniOpen && !hikari.typingFocus && !question.visible
+            && !(hikari.askPlan && hikari.askPlan.state === "planned")
+        onActivated: {
+            if (ryoniSidebar.modelsOpen) ryoniSidebar.modelsOpen = false
+            else if (ryoniSidebar.historyOpen) ryoniSidebar.historyOpen = false
+            else hikari.ryoniOpen = false
+        }
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: hikari.drawerOpen && !question.visible && !(hikari.askPlan && hikari.askPlan.state === "planned")
+        onActivated: hikari.focusPage()
+    }
     // Escape unwinds a detail route back to its list, as the web hotkey does
     Shortcut {
         sequence: "Escape"
-        enabled: !hikari.drawerOpen && !question.visible && !hikari.typingFocus
+        enabled: !hikari.drawerOpen && !hikari.ryoniOpen && !question.visible && !hikari.typingFocus
+            && !(hikari.askPlan && hikari.askPlan.state === "planned")
             && (hikari.routeKey === "game" || hikari.routeKey === "add-game")
         onActivated: hikari.navigate(stage.item?.backRoute || "library")
     }
@@ -210,7 +411,9 @@ Window {
         id: pane
         x: hikari.wide ? sidebar.width : 8
         y: 8
-        width: parent.width - x - 8
+        width: parent.width - x - (hikari.width >= 1040 && hikari.ryoniReveal > 0.001
+            ? Math.round((hikari.ryoniWidth + 8) * hikari.ryoniReveal) + 8
+            : 8)
         height: parent.height - 16
         part: "pane"
         fill: hikari.tone.pane
@@ -286,10 +489,17 @@ Window {
 
     Rectangle {
         anchors.fill: parent
-        // the round designs dim the window with the style's scrim under the modal sidebar
+        // the round designs dim the window with the style's scrim under modal sidebars
         color: hikari.tone.engraved ? Lithic.alpha(Lithic.ground, 0.7) : Lithic.scrim
-        visible: hikari.drawerOpen
-        MouseArea { anchors.fill: parent; onClicked: hikari.focusPage() }
+        visible: hikari.drawerOpen || (hikari.ryoniOpen && !hikari.ryoniDocked)
+        z: hikari.ryoniOpen && !hikari.ryoniDocked ? 19 : 0
+        MouseArea {
+            anchors.fill: parent
+            onClicked: {
+                if (hikari.drawerOpen) hikari.focusPage()
+                else hikari.ryoniOpen = false
+            }
+        }
     }
     Sidebar {
         id: sidebar
@@ -298,6 +508,67 @@ Window {
         height: parent.height
         visible: hikari.wide || hikari.drawerOpen
         onVisibleChanged: if (visible) follow()
+    }
+    AskSidebar {
+        id: ryoniSidebar
+        objectName: "ryoniSidebar"
+        open: hikari.ryoniOpen
+        overlay: !hikari.ryoniDocked
+        visible: hikari.ryoniOpen || hikari.ryoniReveal > 0.01
+        opacity: hikari.ryoniReveal
+        x: Math.round(parent.width - width - 8 + (1 - hikari.ryoniReveal) * 28)
+        y: 8
+        width: hikari.ryoniWidth
+        height: parent.height - 16
+        z: hikari.ryoniDocked ? 1 : 20
+        onGamePage: hikari.routeKey === "game"
+        contextGame: hikari.routeKey === "game" && hikari.subpage.includes("/") ? hikari.subpage : ""
+        contextLabel: hikari.routeKey === "game"
+            ? hikari.detailTitle
+            : hikari.routeKey === "mods" && hikari.subpage
+                ? Lithic.tr("Mods") + " · " + hikari.subpage
+                : Lithic.tr(hikari.spec.name)
+        onCloseRequested: hikari.ryoniOpen = false
+    }
+    // Resizable drag handle sitting cleanly between the main pane and Ryoni sidebar.
+    Item {
+        id: ryoniResizer
+        objectName: "ryoniResizer"
+        visible: hikari.ryoniOpen
+        x: ryoniSidebar.x - width / 2 - 4
+        y: 16
+        width: 12
+        height: parent.height - 32
+        z: ryoniSidebar.z + 1
+
+        readonly property bool hot: ryoniResizeArea.containsMouse || ryoniResizeArea.pressed
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: 2
+            height: ryoniResizer.hot ? Math.max(48, parent.height - 16) : 44
+            radius: Lithic.style.shape === "round" ? 1 : 0
+            color: ryoniResizer.hot ? hikari.tone.accent : hikari.tone.guide
+            opacity: ryoniResizer.hot ? 0.95 : 0.65
+            ChiselNumberBehavior on height { duration: Lithic.style.motion.hoverIn }
+            ChiselColorBehavior on color { duration: Lithic.style.motion.hoverIn }
+            ChiselNumberBehavior on opacity { duration: Lithic.style.motion.hoverIn }
+        }
+
+        MouseArea {
+            id: ryoniResizeArea
+            anchors.fill: parent
+            hoverEnabled: true
+            preventStealing: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.SizeHorCursor
+            onPositionChanged: mouse => {
+                if (!pressed) return
+                const winPos = ryoniResizeArea.mapToItem(hikari.contentItem, mouse.x, mouse.y)
+                hikari.setRyoniWidth(hikari.width - 8 - winPos.x)
+            }
+            onDoubleClicked: hikari.resetRyoniWidth()
+        }
     }
 
     Instantiator {
@@ -343,8 +614,21 @@ Window {
     AddGameDialog {
         id: addGameDialog
     }
+    // Ryoni plan review sheet floats above notices at the foot of the pane.
+    AskPlanBar {
+        id: askPlanBar
+        objectName: "askPlanBar"
+        plan: hikari.askPlan
+        width: Math.min(pane.width - 48, 560)
+        anchors.horizontalCenter: pane.horizontalCenter
+        anchors.bottom: noticeModel.count > 0 ? noticeColumn.top : parent.bottom
+        anchors.bottomMargin: noticeModel.count > 0 ? LithicTokens.space.s2 : 22
+        onApplyRequested: id => hikari.applyAskPlan(id)
+        onDismissRequested: id => hikari.dismissAskPlan(id)
+    }
     // Material draws each notice as its snackbar; the other styles as a slab.
     ColumnLayout {
+        id: noticeColumn
         anchors.bottom: parent.bottom
         anchors.horizontalCenter: pane.horizontalCenter
         anchors.bottomMargin: Lithic.style.id === "material" ? 12 : 22

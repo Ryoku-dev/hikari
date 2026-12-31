@@ -15,15 +15,16 @@ import (
 )
 
 type Plan struct {
-	Argv     []string                        `json:"argv"`
-	Env      map[string]string               `json:"env"`
-	Cwd      string                          `json:"cwd,omitempty"`
-	Exe      string                          `json:"exe,omitempty"`
-	Engine   string                          `json:"engine"`
-	WineType string                          `json:"wine_type"`
-	Prepare  func(ctx context.Context) error `json:"-"`
-	Prefix   string                          `json:"-"`
-	Sidecars []Sidecar                       `json:"sidecars,omitempty"`
+	Argv       []string                        `json:"argv"`
+	Env        map[string]string               `json:"env"`
+	Cwd        string                          `json:"cwd,omitempty"`
+	Exe        string                          `json:"exe,omitempty"`
+	Engine     string                          `json:"engine"`
+	WineType   string                          `json:"wine_type"`
+	Diagnostic bool                            `json:"diagnostic,omitempty"`
+	Prepare    func(ctx context.Context) error `json:"-"`
+	Prefix     string                          `json:"-"`
+	Sidecars   []Sidecar                       `json:"sidecars,omitempty"`
 }
 
 type Sidecar struct {
@@ -49,13 +50,14 @@ type Options struct {
 	Args          []string
 	UmuID         string
 	AppIDOverride string
+	Diagnostic    bool
 	// ModOverrides are Wine DLL overrides the installed mods need (proxy DLLs
 	// such as version.dll or winmm.dll only load when forced to native).
 	ModOverrides map[string]string
 }
 
 func Build(game library.Game, settings config.GameSettings, paths config.Paths, eng *engine.Manager, opts Options) (*Plan, error) {
-	plan := &Plan{Engine: game.Runner}
+	plan := &Plan{Engine: game.Runner, Diagnostic: opts.Diagnostic}
 
 	native := isNative(game)
 	if native {
@@ -108,6 +110,18 @@ func Build(game library.Game, settings config.GameSettings, paths config.Paths, 
 		for k, v := range engine.EnvFor(e, paths) {
 			env[k] = v
 		}
+	}
+	if opts.Diagnostic {
+		// One-shot error/warn-only diagnostic channels — never set on normal launches.
+		for k, v := range DiagnosticEnv(plan.WineType) {
+			if cur := strings.TrimSpace(env[k]); cur == "" || (k == "WINEDEBUG" && cur == "-all") {
+				env[k] = v
+			}
+		}
+	}
+	// Attach isolated per-game LOCPATH only to this game process when requested.
+	if paths.DataDir != "" {
+		ApplyGameLocaleEnv(context.Background(), env, UserLocalesDir(paths.DataDir))
 	}
 	plan.Env = env
 

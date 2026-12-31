@@ -53,6 +53,8 @@ Usage:
   hikari wine releases                   downloadable Proton builds
   hikari wine install <tag> [--follow]   download + verify + extract a build
   hikari wine remove <name>              delete a Hikari-installed build
+  hikari wine prefix <subcmd>            list|inspect|init|repair|reset|stop|overrides|extras|winetricks
+  hikari --ask <verb>                    Ryoni / Oni Helper interface (mcp|context|call|show|apply|drop|undo|open)
   hikari mods status                     is the modding backend ready?
   hikari mods setup                      install the Python packages mods need
   hikari mods configure <game> --path DIR point a game at its folder
@@ -161,6 +163,9 @@ func main() {
 	if cmd == "version" || cmd == "--version" || cmd == "-v" {
 		fmt.Println(versionLine())
 		return
+	}
+	if cmd == "--ask" || cmd == "ask" {
+		os.Exit(runAsk(args, os.Stdin, os.Stdout, os.Stderr))
 	}
 	if err := dispatch(cmd, args); err != nil {
 		if re, ok := err.(*api.Error); ok {
@@ -1489,10 +1494,12 @@ func waitSourcesDone(client *api.Client) error {
 
 func wineCmd(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: hikari wine releases|install <tag>|remove <name>")
+		return fmt.Errorf("usage: hikari wine releases|install <tag>|remove <name>|prefix ...")
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
+	case "prefix":
+		return winePrefixCmd(rest)
 	case "releases":
 		fs := flag.NewFlagSet("wine releases", flag.ExitOnError)
 		c := addCommon(fs)

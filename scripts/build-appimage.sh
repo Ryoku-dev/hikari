@@ -12,7 +12,8 @@ if [ -z "$tool" ]; then
 fi
 dist="$here/dist"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+tmp_out=""
+trap 'rm -rf "$work" "${tmp_out:-}"' EXIT
 appdir="$work/Hikari.AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/hikari" "$appdir/usr/share/applications" \
 	"$appdir/usr/share/icons/hicolor/scalable/apps" "$appdir/usr/share/icons/hicolor/256x256/apps" \
@@ -116,12 +117,14 @@ install -m644 "$here/LICENSE" "$here/NOTICE" "$appdir/usr/share/licenses/hikari/
 
 mkdir -p "$dist"
 out="$dist/hikari-v$version-$arch.AppImage"
+tmp_out="$dist/.hikari-v$version-$arch.AppImage.new.$$"
 runner=()
 case "$tool" in
 	*.AppImage) runner=(--appimage-extract-and-run) ;;
 esac
-ARCH="$arch" "$tool" "${runner[@]}" --no-appstream "$appdir" "$out"
-chmod 755 "$out"
+ARCH="$arch" "$tool" "${runner[@]}" --no-appstream "$appdir" "$tmp_out"
+chmod 755 "$tmp_out"
+mv -f "$tmp_out" "$out"
 (cd "$dist" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
 echo "appimage $version:"
 echo "  $out"

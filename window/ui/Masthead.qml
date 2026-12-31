@@ -19,7 +19,8 @@ Item {
         ? Hikari.storeName(hikari.subpage.split("/")[0]).toUpperCase() + " · " + (hikari.detailTitle || Lithic.tr(hikari.spec.name))
         : root.category + "  /  " + Lithic.tr(hikari.spec.name)
     readonly property real progress: hikari.readProgress
-    readonly property int endRoom: 72
+    readonly property alias askButton: askBtn
+    readonly property int endRoom: rightActions.implicitWidth + 14
     implicitHeight: engraved ? 40 : 46
 
     IconButton {
@@ -94,9 +95,21 @@ Item {
         }
     }
     Row {
+        id: rightActions
         anchors.right: parent.right
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
+        spacing: 2
+        Plaque {
+            id: askBtn
+            objectName: "askButton"
+            kind: hikari.ryoniOpen ? "tonal" : "quiet"
+            small: true
+            glyph: "chat_bubble"
+            text: Lithic.tr("Ryoni")
+            accessibleName: Lithic.tr("Toggle Ryoni sidebar")
+            onClicked: hikari.toggleRyoni()
+        }
         IconButton { glyph: "refresh"; accessibleName: Lithic.tr("Refresh this page"); onClicked: hikari.refresh() }
         IconButton { glyph: "close"; accessibleName: Lithic.tr("Close Hikari"); onClicked: hikari.close() }
     }

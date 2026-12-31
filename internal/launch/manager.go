@@ -2,17 +2,20 @@ package launch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"hikari/internal/atomicfile"
 	"hikari/internal/config"
 	"hikari/internal/engine"
 	"hikari/internal/providers/common"
@@ -23,31 +26,56 @@ const (
 	StatePlaying   = "playing"
 	StateStopped   = "stopped"
 	StateCrashed   = "crashed"
+
+	PhasePrepare = "prepare"
+	PhaseLaunch  = "launch"
+	PhaseRuntime = "runtime"
 )
 
 type Manager struct {
-	log    *slog.Logger
-	runner *engine.Runner
+	log      *slog.Logger
+	runner   *engine.Runner
+	crashDir string
 
-	mu      sync.Mutex
-	running map[string]*runningGame
-	last    map[string]*RunLog
+	mu        sync.Mutex
+	running   map[string]*runningGame
+	last      map[string]*RunLog
+	errorSeen map[string]map[string]struct{}
+}
+
+func (m *Manager) SetCrashLogDir(dir string) {
+	m.mu.Lock()
+	m.crashDir = dir
+	m.mu.Unlock()
 }
 
 type RunLog struct {
-	Store     string    `json:"store"`
-	ID        string    `json:"id"`
-	Running   bool      `json:"running"`
-	State     string    `json:"state"`
-	ExitCode  int       `json:"exit_code"`
-	Canceled  bool      `json:"canceled,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	StartedAt time.Time `json:"started_at"`
-	EndedAt   time.Time `json:"ended_at,omitempty"`
-	Lines     []string  `json:"lines"`
+	Store        string    `json:"store"`
+	ID           string    `json:"id"`
+	Running      bool      `json:"running"`
+	State        string    `json:"state"`
+	Phase        string    `json:"phase,omitempty"`
+	Diagnostic   bool      `json:"diagnostic,omitempty"`
+	Persisted    bool      `json:"persisted,omitempty"`
+	ExitCode     int       `json:"exit_code"`
+	Canceled     bool      `json:"canceled,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
+	EndedAt      time.Time `json:"ended_at,omitempty"`
+	DurationMs   int64     `json:"duration_ms,omitempty"`
+	TotalLines   int       `json:"total_lines,omitempty"`
+	DroppedLines int       `json:"dropped_lines,omitempty"`
+	HeadLines    []string  `json:"head_lines,omitempty"`
+	ErrorLines   []string  `json:"error_lines,omitempty"`
+	Lines        []string  `json:"lines"`
 }
 
-const maxRunLines = 200
+const (
+	maxRunLines   = 200
+	maxHeadLines  = 40
+	maxErrorLines = 60
+	maxLineChars  = 400
+)
 
 type RunningGame struct {
 	Store     string    `json:"store"`
@@ -73,7 +101,13 @@ func NewManager(log *slog.Logger, runner *engine.Runner) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Manager{log: log, runner: runner, running: map[string]*runningGame{}, last: map[string]*RunLog{}}
+	return &Manager{
+		log:       log,
+		runner:    runner,
+		running:   map[string]*runningGame{},
+		last:      map[string]*RunLog{},
+		errorSeen: map[string]map[string]struct{}{},
+	}
 }
 
 func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onState func(state string, pid int)) error {
@@ -91,8 +125,17 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 		store: store, id: id, state: StateLaunching,
 		started: time.Now(), cancel: cancel, stopped: make(chan struct{}),
 	}
-	rec := &RunLog{Store: store, ID: id, Running: true, State: StateLaunching, StartedAt: time.Now()}
+	rec := &RunLog{
+		Store:      store,
+		ID:         id,
+		Running:    true,
+		State:      StateLaunching,
+		Phase:      PhasePrepare,
+		Diagnostic: plan.Diagnostic,
+		StartedAt:  time.Now(),
+	}
 	m.last[key] = rec
+	m.errorSeen[key] = map[string]struct{}{}
 	m.running[key] = rg
 	m.mu.Unlock()
 
@@ -122,6 +165,11 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 			}
 			return
 		}
+		m.mu.Lock()
+		if rec := m.last[key]; rec != nil {
+			rec.Phase = PhaseLaunch
+		}
+		m.mu.Unlock()
 		for _, sc := range plan.Sidecars {
 			if len(sc.Argv) == 0 {
 				continue
@@ -143,19 +191,15 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 			Env: plan.Env,
 			Dir: plan.Cwd,
 			OnLine: func(line string) {
-				m.mu.Lock()
-				if rec := m.last[key]; rec != nil {
-					rec.Lines = append(rec.Lines, line)
-					if len(rec.Lines) > maxRunLines {
-						rec.Lines = rec.Lines[len(rec.Lines)-maxRunLines:]
-					}
-				}
-				m.mu.Unlock()
+				m.recordLine(key, line)
 			},
 			OnStart: func(pid int) {
 				m.mu.Lock()
 				rg.pid = pid
 				rg.state = StatePlaying
+				if rec := m.last[key]; rec != nil {
+					rec.Phase = PhaseRuntime
+				}
 				m.mu.Unlock()
 				if onState != nil {
 					onState(StatePlaying, pid)
@@ -204,12 +248,50 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 	return nil
 }
 
-func (m *Manager) finish(key, state string, code int, canceled bool, err error) {
+func (m *Manager) recordLine(key, raw string) {
+	line := raw
+	if len(line) > maxLineChars {
+		line = line[:maxLineChars-1] + "…"
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.running, key)
 	rec := m.last[key]
 	if rec == nil {
+		return
+	}
+	rec.TotalLines++
+	if len(rec.HeadLines) < maxHeadLines {
+		rec.HeadLines = append(rec.HeadLines, line)
+	}
+	// stop scanning once we hit the cap or noisy games burn CPU for nothing
+	if len(rec.ErrorLines) < maxErrorLines && IsNotableLine(line) {
+		seen := m.errorSeen[key]
+		if seen == nil {
+			seen = map[string]struct{}{}
+			m.errorSeen[key] = seen
+		}
+		if _, dup := seen[line]; !dup {
+			seen[line] = struct{}{}
+			rec.ErrorLines = append(rec.ErrorLines, line)
+		}
+	}
+	if len(rec.Lines) < maxRunLines {
+		rec.Lines = append(rec.Lines, line)
+	} else {
+		// Shift in place to avoid retaining an ever-growing backing array.
+		copy(rec.Lines, rec.Lines[1:])
+		rec.Lines[maxRunLines-1] = line
+		rec.DroppedLines++
+	}
+}
+
+func (m *Manager) finish(key, state string, code int, canceled bool, err error) {
+	m.mu.Lock()
+	delete(m.running, key)
+	delete(m.errorSeen, key)
+	rec := m.last[key]
+	if rec == nil {
+		m.mu.Unlock()
 		return
 	}
 	rec.Running = false
@@ -217,21 +299,82 @@ func (m *Manager) finish(key, state string, code int, canceled bool, err error) 
 	rec.ExitCode = code
 	rec.Canceled = canceled
 	rec.EndedAt = time.Now()
+	if !rec.StartedAt.IsZero() {
+		rec.DurationMs = rec.EndedAt.Sub(rec.StartedAt).Milliseconds()
+	}
 	if err != nil {
 		rec.Error = err.Error()
 	}
+	var persistSnap *RunLog
+	var removeCrashPath string
+	crashDir := m.crashDir
+	if crashDir != "" && !canceled {
+		if state == StateCrashed || code != 0 {
+			cp := cloneRunLog(*rec)
+			cp.Persisted = true
+			persistSnap = &cp
+		} else if state == StateStopped && code == 0 {
+			removeCrashPath = crashLogPath(crashDir, rec.Store, rec.ID)
+		}
+	}
+	m.mu.Unlock()
+
+	// don't leave a stale crash file behind after a clean run
+	if persistSnap != nil {
+		if path := crashLogPath(crashDir, persistSnap.Store, persistSnap.ID); path != "" {
+			if raw, mErr := json.Marshal(persistSnap); mErr == nil {
+				_ = atomicfile.Write(path, raw)
+			}
+		}
+	} else if removeCrashPath != "" {
+		_ = os.Remove(removeCrashPath)
+	}
+}
+
+func cloneRunLog(rec RunLog) RunLog {
+	cp := rec
+	cp.Lines = append([]string(nil), rec.Lines...)
+	cp.HeadLines = append([]string(nil), rec.HeadLines...)
+	cp.ErrorLines = append([]string(nil), rec.ErrorLines...)
+	return cp
+}
+
+var safeCrashIDRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+func crashLogPath(dir, store, id string) string {
+	if dir == "" || store == "" || id == "" {
+		return ""
+	}
+	s := safeCrashIDRe.ReplaceAllString(store, "_")
+	i := safeCrashIDRe.ReplaceAllString(id, "_")
+	return filepath.Join(dir, s+"__"+i+".json")
 }
 
 func (m *Manager) LastRun(store, id string) (RunLog, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	rec, ok := m.last[store+"/"+id]
-	if !ok {
-		return RunLog{}, false
+	crashDir := m.crashDir
+	if ok {
+		cp := cloneRunLog(*rec)
+		m.mu.Unlock()
+		return cp, true
 	}
-	cp := *rec
-	cp.Lines = append([]string(nil), rec.Lines...)
-	return cp, true
+	m.mu.Unlock()
+
+	// Fall back to the last persisted crash log from a prior daemon session.
+	if crashDir != "" {
+		if path := crashLogPath(crashDir, store, id); path != "" {
+			if raw, err := os.ReadFile(path); err == nil && len(raw) <= 256*1024 {
+				var loaded RunLog
+				if json.Unmarshal(raw, &loaded) == nil {
+					loaded.Running = false
+					loaded.Persisted = true
+					return loaded, true
+				}
+			}
+		}
+	}
+	return RunLog{}, false
 }
 
 const prefixPollInterval = 2 * time.Second

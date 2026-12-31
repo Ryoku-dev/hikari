@@ -47,6 +47,17 @@ func (s *Server) Register(method string, h Handler) {
 	s.methods[method] = h
 }
 
+// Invoke calls a registered RPC handler directly in-process.
+func (s *Server) Invoke(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	s.mu.Lock()
+	h := s.methods[method]
+	s.mu.Unlock()
+	if h == nil {
+		return nil, Errorf(CodeMethodNotFound, "unknown method: %s", method)
+	}
+	return h(ctx, params)
+}
+
 // Listen claims the socket path: an exclusive advisory lock on path+".lock"
 // makes the claim atomic, so only one daemon may remove a stale socket file and
 // bind. The lock is held for the daemon's lifetime and the kernel drops it if

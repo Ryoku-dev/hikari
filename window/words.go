@@ -143,6 +143,25 @@ var words = []string{
 	// updates
 	T("demo mode does not update"), T("an update is already running"),
 	T("release check: status %d"), T("commit check: status %d"), T("commit check: %s has no commits"),
+
+	// Ryoni / Ask and Wine prefix management
+	T("Oni Helper is not installed"),
+	T("Oni Helper did not answer"),
+	T("Oni Helper could not be opened"),
+	T("Oni Helper does not support Hikari yet. Update Ryoni, then restart Oni Helper"),
+	T("This plan is no longer available. Ask again"),
+	T("This plan was already applied"),
+	T("This plan can no longer be applied. Ask again"),
+	T("This plan expired after 15 minutes. Ask again"),
+	T("There is nothing to put back"),
+	T("Nothing changed, it was already undone"),
+	T("This change cannot be undone automatically"),
+	T("There is nothing to redo"),
+	T("this is a native Linux game and has no Wine prefix"),
+	T("Ryoni is already working on a request"),
+	T("Ryoni engine (ryoku-ryoni-engine) is not installed"),
+	T("could not read Ryoni models"),
+	T("Ryoni could not finish this request"),
 }
 
 var verb = regexp.MustCompile(`%[sdqw]`)

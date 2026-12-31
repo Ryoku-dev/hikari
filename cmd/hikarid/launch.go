@@ -19,11 +19,12 @@ import (
 func (d *daemon) registerLaunch(srv *api.Server) {
 	srv.Register("game.launch", func(c context.Context, params json.RawMessage) (any, error) {
 		var p struct {
-			Store  string                `json:"store"`
-			ID     string                `json:"id"`
-			Args   []string              `json:"args"`
-			DryRun bool                  `json:"dry_run"`
-			Option *library.LaunchOption `json:"option"`
+			Store      string                `json:"store"`
+			ID         string                `json:"id"`
+			Args       []string              `json:"args"`
+			DryRun     bool                  `json:"dry_run"`
+			Diagnostic bool                  `json:"diagnostic"`
+			Option     *library.LaunchOption `json:"option"`
 		}
 		if err := json.Unmarshal(params, &p); err != nil || p.Store == "" || p.ID == "" {
 			return nil, api.Errorf(api.CodeInvalidParams, "params must be {store, id, args?, dry_run?}")
@@ -123,6 +124,7 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 			}
 		}
 		launchOpts.UmuID = umuID
+		launchOpts.Diagnostic = p.Diagnostic
 		launchOpts.ModOverrides = d.modOverrides(c, g)
 		plan, err := launch.Build(g, settings, d.paths, d.eng, launchOpts)
 		if err != nil {
@@ -300,16 +302,20 @@ func (d *daemon) cometSidecar(ctx context.Context) *launch.Sidecar {
 }
 
 func (d *daemon) gameExePath(g library.Game) string {
-	if g.Executable == "" {
+	exe := strings.TrimSpace(d.settingsFor(g).TargetExe)
+	if exe == "" {
+		exe = g.Executable
+	}
+	if exe == "" {
 		return ""
 	}
-	if filepath.IsAbs(g.Executable) {
-		return g.Executable
+	if filepath.IsAbs(exe) {
+		return exe
 	}
 	if g.InstallPath == "" {
 		return ""
 	}
-	return filepath.Join(g.InstallPath, g.Executable)
+	return filepath.Join(g.InstallPath, exe)
 }
 
 func lastLines(lines []string, n int) []string {

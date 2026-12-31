@@ -10,9 +10,19 @@ here="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
 # nothing writes that folder; hikarid removes a leftover one at startup.
 bin="$here/usr/bin"
 
+if [ -n "${APPIMAGE:-}" ]; then
+	HIKARI_APPIMAGE="$APPIMAGE"
+	export HIKARI_APPIMAGE
+fi
+HIKARI_APPIMAGE_DIR="$here"
+export HIKARI_APPIMAGE_DIR
+
 case "${1:-}" in
 	--hikari-version)
 		exec "$bin/hikarid" --version
+		;;
+	--ask)
+		exec "$bin/hikari" "$@"
 		;;
 esac
 
@@ -20,13 +30,6 @@ if [ ! -x "$bin/hikari-ui" ]; then
 	echo "hikari: the window is missing from this AppImage" >&2
 	exit 1
 fi
-
-if [ -n "${APPIMAGE:-}" ]; then
-	HIKARI_APPIMAGE="$APPIMAGE"
-	export HIKARI_APPIMAGE
-fi
-HIKARI_APPIMAGE_DIR="$here"
-export HIKARI_APPIMAGE_DIR
 
 daemon_up() { "$bin/hikari" status >/dev/null 2>&1; }
 

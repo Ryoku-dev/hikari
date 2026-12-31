@@ -15,6 +15,7 @@ import (
 	"hikari/internal/api"
 	"hikari/internal/art"
 	"hikari/internal/artwork"
+	"hikari/internal/ask"
 	"hikari/internal/config"
 	"hikari/internal/dxvk"
 	"hikari/internal/engine"
@@ -121,6 +122,15 @@ type daemon struct {
 	modsSettingsAt time.Time
 	modsSetupTried bool
 
+	// Ryoni / Oni Helper plan store, chat history, live window context, and concurrent sidebar turns.
+	askStore   *ask.Store
+	askHistory *ask.HistoryStore
+	askCtxMu   sync.Mutex
+	askCtx     ask.AskContext
+	askServer  *api.Server
+	askChatMu  sync.Mutex
+	askTurns   map[string]*askTurn
+
 	// secretsLoaded is closed once the startup keyring read finishes. A locked
 	// keyring parks that read on an unlock prompt, so secrets calls check this
 	// and fail with a clear error instead of queueing behind the same prompt.
@@ -192,6 +202,9 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 
 	store := secrets.New(filepath.Join(paths.DataDir, "secrets.json"))
 
+	gamesMgr := launch.NewManager(log, runner)
+	gamesMgr.SetCrashLogDir(filepath.Join(paths.DataDir, "crash-logs"))
+
 	d := &daemon{
 		log:      log,
 		paths:    paths,
@@ -200,7 +213,7 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		state:    state,
 		eng:      eng,
 		run:      runner,
-		games:    launch.NewManager(log, runner),
+		games:    gamesMgr,
 		umu:      umuresolver.NewResolver(filepath.Join(paths.DataDir, "umu_ids.json")),
 		art:      art.New(filepath.Join(cacheDir(), "hikari", "art")),
 		artwork:  artwork.New(""),
@@ -218,6 +231,9 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		hubcapRegistry: hubcap.NewRegistry(filepath.Join(paths.DataDir, "hubcap.json")),
 		coverPending:   map[string]bool{},
 		coverSem:       make(chan struct{}, 32),
+		askStore:       ask.NewStore(""),
+		askHistory:     ask.NewHistoryStore(""),
+		askTurns:       map[string]*askTurn{},
 
 		secretsLoaded: make(chan struct{}),
 	}
@@ -317,6 +333,7 @@ func (d *daemon) register(srv *api.Server, ctx context.Context) {
 	})
 	srv.Register("library.refresh", d.handleRefresh)
 	d.registerWine(srv)
+	d.registerAsk(srv)
 	d.watchStateFiles(ctx, srv)
 	if len(d.demo) > 0 {
 		if err := d.demo[library.StoreEpic].SeedArtwork(d.art); err != nil {

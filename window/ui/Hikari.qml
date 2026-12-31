@@ -48,8 +48,9 @@ QtObject {
             return
         }
         const id = ++serial
-        // frame-owned reads answer shared state, so they outlive the page
+        // frame-owned reads and Ryoni plan actions outlive the current page
         const frameOwned = method === "daemon.status" || method === "app.update.check"
+            || method.startsWith("ask.")
         pending.set(id, {done, failed, owner: frameOwned ? -1 : generation})
         bridge.call(id, method, JSON.stringify(params === undefined ? {} : params), timeoutMs || 0)
     }

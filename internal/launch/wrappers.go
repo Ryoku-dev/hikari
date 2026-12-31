@@ -67,11 +67,11 @@ func gamescopeArgs(g *config.GamescopeSettings) ([]string, bool) {
 		case "stretch":
 			argv = append(argv, "-S", "stretch")
 		}
-		if g.WindowType == "fullscreen" {
-			argv = append(argv, "-f")
-		} else if g.WindowType == "borderless" {
-			argv = append(argv, "-b")
-		}
+	}
+	if g.WindowType == "fullscreen" {
+		argv = append(argv, "-f")
+	} else if g.WindowType == "borderless" {
+		argv = append(argv, "-b")
 	}
 	if g.EnableLimiter {
 		if g.FpsLimiter != "" {
