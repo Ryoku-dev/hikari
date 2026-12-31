@@ -52,20 +52,20 @@ type modsChangePayload struct {
 }
 
 type prefixChangePayload struct {
-	Action     string             `json:"action"`
-	Target     prefixTargetParams `json:"target"`
-	Overrides  map[string]string  `json:"overrides,omitempty"`
-	Font       string             `json:"font,omitempty"`
-	Locale     string             `json:"locale,omitempty"`
-	WinVersion string             `json:"win_version,omitempty"`
+	Action      string             `json:"action"`
+	Target      prefixTargetParams `json:"target"`
+	Overrides   map[string]string  `json:"overrides,omitempty"`
+	Font        string             `json:"font,omitempty"`
+	Locale      string             `json:"locale,omitempty"`
+	WinVersion  string             `json:"win_version,omitempty"`
 	Resolution  string             `json:"resolution,omitempty"`
 	DesktopName string             `json:"desktop_name,omitempty"`
-	RegSection string             `json:"reg_section,omitempty"`
-	RegValues  map[string]string  `json:"reg_values,omitempty"`
-	Tools      []string           `json:"tools,omitempty"`
-	Verbs      []string           `json:"verbs,omitempty"`
-	Backup     string             `json:"backup,omitempty"`
-	Prefix     string             `json:"prefix,omitempty"`
+	RegSection  string             `json:"reg_section,omitempty"`
+	RegValues   map[string]string  `json:"reg_values,omitempty"`
+	Tools       []string           `json:"tools,omitempty"`
+	Verbs       []string           `json:"verbs,omitempty"`
+	Backup      string             `json:"backup,omitempty"`
+	Prefix      string             `json:"prefix,omitempty"`
 }
 
 type wineBuildPayload struct {

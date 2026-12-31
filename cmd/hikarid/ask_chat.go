@@ -128,12 +128,12 @@ type askTurn struct {
 	startedAt int64
 	cancel    context.CancelFunc
 
-	saveMu     sync.Mutex // serializes snapshot + disk writes per turn
-	mu         sync.Mutex
-	deleted    bool
-	rec        *ask.ChatRecord
-	model      AskModel
-	entries    []map[string]any
+	saveMu         sync.Mutex // serializes snapshot + disk writes per turn
+	mu             sync.Mutex
+	deleted        bool
+	rec            *ask.ChatRecord
+	model          AskModel
+	entries        []map[string]any
 	assistant      string   // full joined assistant reply across all segments in this turn
 	assistantParts []string // sealed text segments emitted before later tool calls/cards
 	assistantSeg   string   // text accumulating inside the active trailing segment

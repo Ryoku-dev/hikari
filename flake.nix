@@ -7,7 +7,7 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
-      version = "0.10.5";
+      version = "0.10.6";
     in
     {
       packages = forAllSystems (system:

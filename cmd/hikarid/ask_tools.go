@@ -2355,13 +2355,13 @@ func (d *daemon) toolPrefixPlan(ctx context.Context, askCtx ask.AskContext, raw 
 
 func (d *daemon) toolGameAction(ctx context.Context, askCtx ask.AskContext, raw json.RawMessage) (ask.ToolAnswer, error) {
 	var p struct {
-		Action    string   `json:"action"`
-		Game      string   `json:"game"`
-		Args      []string `json:"args"`
-		Path      string   `json:"path"`
-		Title     string   `json:"title"`
-		Platform  string   `json:"platform"`
-		Direction string   `json:"direction"`
+		Action          string   `json:"action"`
+		Game            string   `json:"game"`
+		Args            []string `json:"args"`
+		Path            string   `json:"path"`
+		Title           string   `json:"title"`
+		Platform        string   `json:"platform"`
+		Direction       string   `json:"direction"`
 		Favorite        *bool    `json:"favorite"`
 		KeepFiles       bool     `json:"keep_files"`
 		ApplyNow        *bool    `json:"apply_now"`
@@ -2601,10 +2601,10 @@ func (d *daemon) toolGameAction(ctx context.Context, askCtx ask.AskContext, raw 
 
 func (d *daemon) toolAppAction(ctx context.Context, askCtx ask.AskContext, raw json.RawMessage) (ask.ToolAnswer, error) {
 	var p struct {
-		Action  string `json:"action"`
-		Store   string `json:"store"`
-		Source  string `json:"source"`
-		Enabled *bool  `json:"enabled"`
+		Action   string `json:"action"`
+		Store    string `json:"store"`
+		Source   string `json:"source"`
+		Enabled  *bool  `json:"enabled"`
 		Name     string `json:"name"`
 		Page     string `json:"page"`
 		ApplyNow *bool  `json:"apply_now"`

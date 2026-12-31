@@ -50,22 +50,22 @@ type GamingTools struct {
 // Linux game optimizations to ANY hardware (handheld, iGPU, hybrid laptop,
 // mid-range, or high-end desktop).
 type HardwareProfile struct {
-	CPUModel      string        `json:"cpu_model,omitempty"`
-	CPUCores      int           `json:"cpu_cores,omitempty"`
-	CPUThreads    int           `json:"cpu_threads,omitempty"`
-	IsX3D         bool          `json:"is_x3d,omitempty"`
-	IsHybridCPU   bool          `json:"is_hybrid_cpu,omitempty"`
-	RAMTotalMB    int           `json:"ram_total_mb,omitempty"`
-	RAMAvailMB    int           `json:"ram_avail_mb,omitempty"`
-	GPUs          []GPUInfo     `json:"gpus,omitempty"`
-	PrimaryGPU    *GPUInfo      `json:"primary_gpu,omitempty"`
-	HybridGPU     bool          `json:"hybrid_gpu,omitempty"`
-	DisplayServer string        `json:"display_server,omitempty"` // wayland | x11 | unknown
-	Desktop       string        `json:"desktop,omitempty"`
-	Displays      []DisplayInfo `json:"displays,omitempty"`
-	FormFactor    string        `json:"form_factor,omitempty"` // handheld | laptop | desktop
-	DeviceModel   string        `json:"device_model,omitempty"`
-	OnBattery     bool          `json:"on_battery,omitempty"`
+	CPUModel          string        `json:"cpu_model,omitempty"`
+	CPUCores          int           `json:"cpu_cores,omitempty"`
+	CPUThreads        int           `json:"cpu_threads,omitempty"`
+	IsX3D             bool          `json:"is_x3d,omitempty"`
+	IsHybridCPU       bool          `json:"is_hybrid_cpu,omitempty"`
+	RAMTotalMB        int           `json:"ram_total_mb,omitempty"`
+	RAMAvailMB        int           `json:"ram_avail_mb,omitempty"`
+	GPUs              []GPUInfo     `json:"gpus,omitempty"`
+	PrimaryGPU        *GPUInfo      `json:"primary_gpu,omitempty"`
+	HybridGPU         bool          `json:"hybrid_gpu,omitempty"`
+	DisplayServer     string        `json:"display_server,omitempty"` // wayland | x11 | unknown
+	Desktop           string        `json:"desktop,omitempty"`
+	Displays          []DisplayInfo `json:"displays,omitempty"`
+	FormFactor        string        `json:"form_factor,omitempty"` // handheld | laptop | desktop
+	DeviceModel       string        `json:"device_model,omitempty"`
+	OnBattery         bool          `json:"on_battery,omitempty"`
 	Kernel            string        `json:"kernel,omitempty"`
 	HasNTSync         bool          `json:"has_ntsync,omitempty"`
 	MaxMapCount       int           `json:"max_map_count,omitempty"`
