@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -380,6 +381,11 @@ func TestAskOpenOniHelperStatuses(t *testing.T) {
 	binDir := t.TempDir()
 	helper := filepath.Join(binDir, "oni-helper")
 	gotFile := filepath.Join(binDir, "got.json")
+	// looked up before PATH is narrowed: a build sandbox has no /bin/cat
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", binDir)
 
 	// 1. Missing oni-helper
@@ -388,7 +394,7 @@ func TestAskOpenOniHelperStatuses(t *testing.T) {
 	}
 
 	// 2. Working oni-helper (exit 0) receives context JSON on stdin
-	script := "#!/bin/sh\n[ \"$1 $2\" = \"ask hikari\" ] || exit 9\n/bin/cat > " + gotFile + "\nexit 0\n"
+	script := "#!/bin/sh\n[ \"$1 $2\" = \"ask hikari\" ] || exit 9\n" + cat + " > " + gotFile + "\nexit 0\n"
 	if err := os.WriteFile(helper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
