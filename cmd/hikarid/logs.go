@@ -74,7 +74,11 @@ func wantsStopNote(rec launch.RunLog, now time.Time) bool {
 	if rec.Running || rec.Canceled {
 		return false
 	}
-	return now.Sub(rec.StartedAt) <= shortRun
+	end := rec.EndedAt
+	if end.IsZero() {
+		end = now
+	}
+	return end.Sub(rec.StartedAt) <= shortRun
 }
 
 // stopNote reads the loader logs of a launch that ended at once, so the answer

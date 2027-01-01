@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,16 +24,29 @@ type Getter interface {
 	Do(req *http.Request) (resp *http.Response, err error)
 }
 
+type cacheEntry struct {
+	path     string
+	size     int64
+	modTime  time.Time
+	verified bool // scaled file already decoded once cleanly
+}
+
 type Cache struct {
 	dir           string
 	client        Getter
 	maxImageBytes int64
 	maxTotalBytes int64
+
+	mu          sync.Mutex
+	indexLoaded bool
+	index       map[string]cacheEntry
+	narrow      map[string]map[int]bool // path -> widths where source is already <= width
+	totalBytes  int64
 }
 
 const (
 	DefaultMaxImage = 5 << 20
-	DefaultMaxTotal = 200 << 20
+	DefaultMaxTotal = 512 << 20
 )
 
 func New(dir string) *Cache {
@@ -64,21 +78,117 @@ func (c *Cache) PathFor(url string) string {
 	return filepath.Join(c.dir, hex.EncodeToString(sum[:16])+extOf(url))
 }
 
+func (c *Cache) ensureIndexLocked() {
+	if c.indexLoaded {
+		return
+	}
+	c.indexLoaded = true
+	c.index = map[string]cacheEntry{}
+	c.totalBytes = 0
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".fetch-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(c.dir, e.Name())
+		c.index[p] = cacheEntry{
+			path:    p,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		}
+		c.totalBytes += info.Size()
+	}
+}
+
+func (c *Cache) recordLocked(path string, size int64, modTime time.Time, verified bool) {
+	c.ensureIndexLocked()
+	if prev, ok := c.index[path]; ok {
+		c.totalBytes -= prev.size
+	}
+	c.index[path] = cacheEntry{
+		path:     path,
+		size:     size,
+		modTime:  modTime,
+		verified: verified,
+	}
+	c.totalBytes += size
+}
+
+func (c *Cache) recordPath(path string, size int64, modTime time.Time, verified bool) {
+	c.mu.Lock()
+	c.recordLocked(path, size, modTime, verified)
+	c.mu.Unlock()
+}
+
+func (c *Cache) hasPath(path string) bool {
+	if path == "" {
+		return false
+	}
+	c.mu.Lock()
+	c.ensureIndexLocked()
+	_, ok := c.index[path]
+	c.mu.Unlock()
+	return ok
+}
+
+// HasPath reports whether a cached file path is present in the in-memory index
+// without issuing an os.Stat syscall on warm lookups.
+func (c *Cache) HasPath(path string) bool {
+	return c.hasPath(path)
+}
+
+// LocalPath returns the cached path for a remote URL if it is in the index,
+// or "" if missing, without issuing an os.Stat syscall on warm lookups.
+func (c *Cache) LocalPath(url string) string {
+	p := c.PathFor(url)
+	if p == "" || !c.hasPath(p) {
+		return ""
+	}
+	return p
+}
+
+// LocalFilePath returns the cache path for a local source image if it has
+// already been seeded into the cache index, avoiding os.Stat/os.Open.
+func (c *Cache) LocalFilePath(source string) string {
+	if source == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(source))
+	p := filepath.Join(c.dir, hex.EncodeToString(sum[:16])+extOf(source))
+	if !c.hasPath(p) {
+		return ""
+	}
+	return p
+}
+
 func (c *Cache) Seed(url string, r io.Reader) error {
 	p := c.PathFor(url)
 	if p == "" {
 		return fmt.Errorf("not an http(s) artwork URL")
 	}
-	if _, err := os.Stat(p); err == nil {
+	if c.hasPath(p) {
 		return nil
 	}
 	if err := os.MkdirAll(c.dir, 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(p, func(w io.Writer) error {
+	if err := writeFileAtomic(p, func(w io.Writer) error {
 		_, err := io.Copy(w, r)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if info, err := os.Stat(p); err == nil {
+		c.recordPath(p, info.Size(), info.ModTime(), false)
+	}
+	return nil
 }
 
 // writeFileAtomic writes through a temp file in the target's directory and
@@ -118,7 +228,7 @@ func (c *Cache) SeedFile(source string, r io.Reader) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(source))
 	p := filepath.Join(c.dir, hex.EncodeToString(sum[:16])+extOf(source))
-	if _, err := os.Stat(p); err == nil {
+	if c.hasPath(p) {
 		return p, nil
 	}
 	if err := os.MkdirAll(c.dir, 0o755); err != nil {
@@ -130,16 +240,14 @@ func (c *Cache) SeedFile(source string, r io.Reader) (string, error) {
 	}); err != nil {
 		return "", err
 	}
+	if info, err := os.Stat(p); err == nil {
+		c.recordPath(p, info.Size(), info.ModTime(), false)
+	}
 	return p, nil
 }
 
 func (c *Cache) Has(url string) bool {
-	p := c.PathFor(url)
-	if p == "" {
-		return false
-	}
-	_, err := os.Stat(p)
-	return err == nil
+	return c.LocalPath(url) != ""
 }
 
 func (c *Cache) Fetch(ctx context.Context, url string) (string, error) {
@@ -147,7 +255,7 @@ func (c *Cache) Fetch(ctx context.Context, url string) (string, error) {
 	if p == "" {
 		return "", fmt.Errorf("not an http(s) artwork URL")
 	}
-	if _, err := os.Stat(p); err == nil {
+	if c.hasPath(p) {
 		return p, nil
 	}
 	if err := os.MkdirAll(c.dir, 0o755); err != nil {
@@ -191,43 +299,60 @@ func (c *Cache) Fetch(ctx context.Context, url string) (string, error) {
 		os.Remove(tmpName)
 		return "", err
 	}
-	c.evictIfNeeded()
+	modTime := time.Now()
+	if info, err := os.Stat(p); err == nil {
+		n = info.Size()
+		modTime = info.ModTime()
+	}
+	c.mu.Lock()
+	c.recordLocked(p, n, modTime, false)
+	c.evictIfNeededLocked()
+	c.mu.Unlock()
 	return p, nil
 }
 
 func (c *Cache) evictIfNeeded() {
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
+	c.mu.Lock()
+	c.evictIfNeededLocked()
+	c.mu.Unlock()
+}
+
+func (c *Cache) evictIfNeededLocked() {
+	c.ensureIndexLocked()
+	if c.totalBytes <= c.maxTotalBytes {
 		return
 	}
-	type file struct {
-		path    string
-		size    int64
-		modTime time.Time
-	}
-	var files []file
+	// Refresh on-disk mtimes/sizes only on the rare eviction path so callers
+	// (and tests) that updated mtimes externally are ordered accurately.
+	files := make([]cacheEntry, 0, len(c.index))
 	var total int64
-	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), ".fetch-") {
-			continue
-		}
-		info, err := e.Info()
+	for p, entry := range c.index {
+		info, err := os.Stat(p)
 		if err != nil {
+			delete(c.index, p)
+			delete(c.narrow, p)
 			continue
 		}
-		files = append(files, file{filepath.Join(c.dir, e.Name()), info.Size(), info.ModTime()})
-		total += info.Size()
+		entry.size = info.Size()
+		entry.modTime = info.ModTime()
+		c.index[p] = entry
+		files = append(files, entry)
+		total += entry.size
 	}
-	if total <= c.maxTotalBytes {
+	c.totalBytes = total
+	if c.totalBytes <= c.maxTotalBytes {
 		return
 	}
+	target := c.maxTotalBytes * 85 / 100
 	sort.Slice(files, func(i, j int) bool { return files[i].modTime.Before(files[j].modTime) })
 	for _, f := range files {
-		if total <= c.maxTotalBytes {
+		if c.totalBytes <= target {
 			break
 		}
 		if os.Remove(f.path) == nil {
-			total -= f.size
+			delete(c.index, f.path)
+			delete(c.narrow, f.path)
+			c.totalBytes -= f.size
 		}
 	}
 }

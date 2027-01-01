@@ -163,3 +163,89 @@ func TestAdoptionPrefersTheGameExecutable(t *testing.T) {
 		t.Fatalf("fallback adopted %d, want %d", pid, game)
 	}
 }
+
+func TestPrefixProcessesCanonicalizesSymlinksAndDotDot(t *testing.T) {
+	realPrefix := t.TempDir()
+	linkDir := t.TempDir()
+	linkPrefix := filepath.Join(linkDir, "pfx-link")
+	if err := os.Symlink(realPrefix, linkPrefix); err != nil {
+		t.Fatal(err)
+	}
+	pid := startWithPrefix(t, "WINEPREFIX", linkPrefix+"/sub/..")
+	pids := PrefixProcesses(realPrefix)
+	if !containsPID(pids, pid) {
+		t.Fatalf("expected symlinked/uncleaned prefix pid %d in %v", pid, pids)
+	}
+}
+
+func TestLaunchPIDSkipsWineInfraDaemonsAndStopKillsAdopted(t *testing.T) {
+	prefix := t.TempDir()
+	daemonDir := t.TempDir()
+	fakeWS := filepath.Join(daemonDir, "wineserver")
+	sleepBin, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sleepBin, fakeWS); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now()
+	cmd := exec.Command(fakeWS, "30")
+	cmd.Env = append(os.Environ(), "WINEPREFIX="+prefix)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	if pid, ok := launchPID(prefix, "", since); ok {
+		t.Fatalf("launchPID must skip wineserver infra daemon, got pid %d", pid)
+	}
+
+	// Verify Stop terminates an adopted surviving game PID.
+	pidFile := filepath.Join(t.TempDir(), "game.pid")
+	bin := filepath.Join(t.TempDir(), "fake-engine")
+	script := "#!/bin/sh\nsleep 30 & echo $! > " + pidFile + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(slog.New(slog.DiscardHandler), engine.NewRunner(slog.New(slog.DiscardHandler)))
+	playing := make(chan int, 4)
+	plan := &Plan{Argv: []string{bin}, Env: map[string]string{"WINEPREFIX": prefix}, Prefix: prefix}
+	if err := m.Launch(context.Background(), "epic", "adopt-stop", plan, func(state string, pid int) {
+		if state == StatePlaying && pid > 0 {
+			playing <- pid
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gamePID := waitForPIDFile(t, pidFile)
+	t.Cleanup(func() {
+		_ = syscall.Kill(gamePID, syscall.SIGKILL)
+	})
+	// Wait until adoptPrefix reports the surviving gamePID.
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case p := <-playing:
+			if p == gamePID {
+				goto adopted
+			}
+		case <-deadline:
+			t.Fatal("surviving game PID was never adopted")
+		}
+	}
+adopted:
+	if err := m.Stop("epic/adopt-stop"); err != nil {
+		t.Fatalf("Stop adopted game: %v", err)
+	}
+	waitDead := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitDead) {
+		if err := syscall.Kill(gamePID, 0); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("adopted game PID %d survived Manager.Stop", gamePID)
+}

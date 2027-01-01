@@ -77,3 +77,29 @@ func TestAnalyzeDependenciesVNEnginesAndAntiCheat(t *testing.T) {
 		t.Fatalf("expected Japanese locale/codec hints for VN engines, got none")
 	}
 }
+
+func TestAnalyzeDependenciesIgnoresNVNGXAndChecksNativeOverride(t *testing.T) {
+	gameDir := t.TempDir()
+	for _, f := range []string{"nvngx_dlss.dll", "nvngx.dll", "version.dll", "winmm.dll", "dxgi.dll"} {
+		if err := os.WriteFile(filepath.Join(gameDir, f), []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ov := map[string]string{
+		"version": "builtin",
+		"winmm":   "disabled",
+		"dxgi":    "native,builtin",
+	}
+	rep := AnalyzeDependencies("", gameDir, "", WinePlain, ov)
+	for _, dlss := range []string{"nvngx_dlss.dll", "nvngx.dll"} {
+		if slices.Contains(rep.ProxyDLLsFound, dlss) || slices.Contains(rep.UnregisteredProxyDLL, dlss) {
+			t.Fatalf("%s must not be flagged as a proxy DLL: found=%v unreg=%v", dlss, rep.ProxyDLLsFound, rep.UnregisteredProxyDLL)
+		}
+	}
+	if !slices.Contains(rep.UnregisteredProxyDLL, "version.dll") || !slices.Contains(rep.UnregisteredProxyDLL, "winmm.dll") {
+		t.Fatalf("builtin/disabled overrides must stay unregistered: %v", rep.UnregisteredProxyDLL)
+	}
+	if slices.Contains(rep.UnregisteredProxyDLL, "dxgi.dll") {
+		t.Fatalf("native,builtin dxgi.dll should be considered registered: %v", rep.UnregisteredProxyDLL)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -68,9 +69,22 @@ func (m *LocalManager) primaryGPU(ctx context.Context) (GPU, error) {
 	return gpus[0], nil
 }
 
+func validTag(tag string) bool {
+	if tag == "" || tag == "." || tag == ".." {
+		return false
+	}
+	if strings.ContainsAny(tag, `/\`) {
+		return false
+	}
+	return filepath.IsLocal(tag) && filepath.Base(tag) == tag
+}
+
 func (m *LocalManager) Download(ctx context.Context, tag string, progress func(Progress)) error {
 	if tag == "" {
 		return fmt.Errorf("a version tag is required")
+	}
+	if !validTag(tag) {
+		return fmt.Errorf("%q is not a valid version tag", tag)
 	}
 	if _, err := os.Stat(filepath.Join(m.versionPath(tag), "OptiScaler.dll")); err == nil {
 		if progress != nil {
@@ -82,33 +96,35 @@ func (m *LocalManager) Download(ctx context.Context, tag string, progress func(P
 	if err := os.MkdirAll(m.storeDir, 0o755); err != nil {
 		return err
 	}
-	archive, err := m.gh.DownloadAsset(ctx, tag, m.storeDir, progress)
+	dlDir, err := os.MkdirTemp(m.storeDir, ".dl-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(archive)
-	dest := m.versionPath(tag)
-	// Extract into a staging directory: 7z writes files incrementally, so a
-	// failed or interrupted extraction must not leave a tree that looks
-	// complete to the short-circuit check above on the next attempt.
-	staging := dest + ".extract"
-	if err := os.RemoveAll(staging); err != nil {
+	defer os.RemoveAll(dlDir)
+	archive, err := m.gh.DownloadAsset(ctx, tag, dlDir, progress)
+	if err != nil {
 		return err
 	}
+	dest := m.versionPath(tag)
+	// Extract into a unique staging directory: 7z writes files incrementally,
+	// so a failed or interrupted extraction must not leave a tree that looks
+	// complete to the short-circuit check above on the next attempt, and
+	// concurrent downloads of the same tag must not collide.
+	staging, err := os.MkdirTemp(m.storeDir, ".extract-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
 	if err := m.extract(archive, staging); err != nil {
-		_ = os.RemoveAll(staging)
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(staging, "OptiScaler.dll")); err != nil {
-		_ = os.RemoveAll(staging)
 		return fmt.Errorf("release %s extracted without OptiScaler.dll; not an OptiScaler archive?", tag)
 	}
 	if err := os.RemoveAll(dest); err != nil {
-		_ = os.RemoveAll(staging)
 		return err
 	}
 	if err := os.Rename(staging, dest); err != nil {
-		_ = os.RemoveAll(staging)
 		return err
 	}
 	if progress != nil {
@@ -121,6 +137,9 @@ func (m *LocalManager) Download(ctx context.Context, tag string, progress func(P
 func (m *LocalManager) Install(ctx context.Context, opts InstallOptions, progress func(Progress)) error {
 	if opts.Version == "" {
 		return fmt.Errorf("a version tag is required")
+	}
+	if !validTag(opts.Version) {
+		return fmt.Errorf("%q is not a valid version tag", opts.Version)
 	}
 	injection := HookName(opts.Injection)
 	gameDir := GameDirFor(opts.InstallDir, opts.ExePath)
@@ -154,6 +173,7 @@ func (m *LocalManager) Install(ctx context.Context, opts InstallOptions, progres
 		gpu = GPU{}
 	}
 	if err := ConfigureINI(gameDir, opts, gpu); err != nil {
+		_ = RemoveFromGameDir(gameDir)
 		return err
 	}
 	if progress != nil {

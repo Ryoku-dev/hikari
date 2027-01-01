@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestEnsureDownloadsAndExtracts(t *testing.T) {
@@ -77,5 +79,50 @@ func TestEnsureUnknownRuntime(t *testing.T) {
 	i.API = srv.URL
 	if _, err := i.Ensure(context.Background(), BattlEye); err == nil {
 		t.Fatal("a runtime missing from the list must fail")
+	}
+}
+
+func TestEnsureConcurrentSafe(t *testing.T) {
+	t.Setenv("HIKARI_RYOGET", "0")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runtimes":
+			_ = json.NewEncoder(w).Encode([]map[string]string{
+				{"name": "eac_runtime", "url": "http://" + r.Host + "/eac.tar.xz", "created_at": "2024-01-14T19:38:26Z"},
+			})
+		case "/eac.tar.xz":
+			time.Sleep(10 * time.Millisecond)
+			_, _ = w.Write([]byte("runtime"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	i := NewInstaller(t.TempDir(), slog.New(slog.DiscardHandler))
+	i.API = srv.URL + "/runtimes"
+	i.Extract = func(_ context.Context, archive, dest string) error {
+		inner := filepath.Join(dest, "eac_runtime-20240114")
+		if err := os.MkdirAll(inner, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(inner, "EasyAntiCheat_x64.so"), []byte("so"), 0o644)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for n := 0; n < 8; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := i.Ensure(context.Background(), EAC); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Ensure failed: %v", err)
 	}
 }

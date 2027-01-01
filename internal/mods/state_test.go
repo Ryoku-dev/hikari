@@ -181,3 +181,118 @@ func TestFilegraphDirsCoverTheDaemonPrefix(t *testing.T) {
 		t.Fatalf("filegraphDirs missed the AppImage tree: %v", dirs)
 	}
 }
+
+func TestRewriteRootHandlesExactAndNestedPaths(t *testing.T) {
+	home := t.TempDir()
+	oldRoot := filepath.Join(home, "Games", "Amethyst")
+	newRoot := filepath.Join(home, "data", "games")
+	gamesDir := filepath.Join(home, "config", "games")
+
+	// Exact root match must map to newRoot, never newRoot + oldRoot.
+	writeFile(t, filepath.Join(gamesDir, "Exact", "paths.json"),
+		`{"staging_path":"`+oldRoot+`"}`)
+	writeFile(t, filepath.Join(gamesDir, "Trailing", "paths.json"),
+		`{"staging_path":"`+oldRoot+`/"}`)
+	writeFile(t, filepath.Join(gamesDir, "Sibling", "paths.json"),
+		`{"staging_path":"`+oldRoot+`-other/Game"}`)
+	if err := rewriteStaging(gamesDir, oldRoot, newRoot); err != nil {
+		t.Fatalf("rewriteStaging: %v", err)
+	}
+	for game, want := range map[string]string{
+		"Exact":    newRoot,
+		"Trailing": newRoot,
+		"Sibling":  oldRoot + "-other/Game",
+	} {
+		raw, err := os.ReadFile(filepath.Join(gamesDir, game, "paths.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		if got := data["staging_path"]; got != want {
+			t.Fatalf("%s staging_path = %q, want %q", game, got, want)
+		}
+	}
+
+	// Subdirectory under staging_root must be preserved, not collapsed.
+	oldGameRoot := filepath.Join(oldRoot, "Skyrim")
+	newGameRoot := filepath.Join(newRoot, "Skyrim")
+	writeFile(t, filepath.Join(gamesDir, "Skyrim", "deploy_state.json"), `{
+  "recovery_context": {
+    "staging_root": {"path": "`+filepath.Join(oldGameRoot, "profiles", "alt")+`", "identity": {"inode": 9}},
+    "profile_dir": "`+oldGameRoot+`",
+    "filemap_path": "`+filepath.Join(oldGameRoot, "profiles", "alt", "filemap.txt")+`"
+  }
+}`)
+	repaired, err := repairDeployState(gamesDir, newRoot, oldRoot)
+	if err != nil || repaired != 1 {
+		t.Fatalf("repairDeployState = (%d, %v), want (1, nil)", repaired, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(gamesDir, "Skyrim", "deploy_state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatal(err)
+	}
+	ctx := data["recovery_context"].(map[string]any)
+	wantSub := filepath.Join(newGameRoot, "profiles", "alt")
+	if got := ctx["staging_root"].(map[string]any)["path"]; got != wantSub {
+		t.Fatalf("staging_root.path = %q, want %q", got, wantSub)
+	}
+	if _, hasID := ctx["staging_root"].(map[string]any)["identity"]; hasID {
+		t.Fatal("staging_root kept stale identity")
+	}
+	if got := ctx["profile_dir"]; got != newGameRoot {
+		t.Fatalf("profile_dir = %q, want %q", got, newGameRoot)
+	}
+	if got := ctx["filemap_path"]; got != filepath.Join(wantSub, "filemap.txt") {
+		t.Fatalf("filemap_path = %q, want %q", got, filepath.Join(wantSub, "filemap.txt"))
+	}
+}
+
+func TestCopyTreeRewritesAbsoluteInternalSymlinks(t *testing.T) {
+	home := t.TempDir()
+	oldStaging := filepath.Join(home, "Games", "Amethyst")
+	realMod := filepath.Join(oldStaging, "Skyrim", "profiles", "default", "mods", "SkyUI")
+	writeFile(t, filepath.Join(realMod, "SkyUI.esp"), "plugin")
+
+	altMods := filepath.Join(oldStaging, "Skyrim", "profiles", "alt", "mods")
+	if err := os.MkdirAll(altMods, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Absolute symlink pointing inside oldStaging must be rewritten.
+	absLink := filepath.Join(altMods, "SkyUI")
+	if err := os.Symlink(realMod, absLink); err != nil {
+		t.Fatal(err)
+	}
+	// Relative symlink and external absolute symlink must stay untouched.
+	relLink := filepath.Join(altMods, "RelMod")
+	if err := os.Symlink("../../default/mods/SkyUI", relLink); err != nil {
+		t.Fatal(err)
+	}
+	extLink := filepath.Join(altMods, "ExtMod")
+	if err := os.Symlink("/usr/share/foo", extLink); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	migrateState(root, home, nil)
+
+	newStaging := stateEnv(root)["MOD_MANAGER_PROFILES_DIR"]
+	newAltMods := filepath.Join(newStaging, "Skyrim", "profiles", "alt", "mods")
+
+	wantAbs := filepath.Join(newStaging, "Skyrim", "profiles", "default", "mods", "SkyUI")
+	if got, err := os.Readlink(filepath.Join(newAltMods, "SkyUI")); err != nil || got != wantAbs {
+		t.Fatalf("internal abs symlink = %q (err=%v), want %q", got, err, wantAbs)
+	}
+	if got, err := os.Readlink(filepath.Join(newAltMods, "RelMod")); err != nil || got != "../../default/mods/SkyUI" {
+		t.Fatalf("relative symlink = %q (err=%v), want untouched", got, err)
+	}
+	if got, err := os.Readlink(filepath.Join(newAltMods, "ExtMod")); err != nil || got != "/usr/share/foo" {
+		t.Fatalf("external symlink = %q (err=%v), want untouched", got, err)
+	}
+}

@@ -110,12 +110,12 @@ func TestBuildEpicPlainWine(t *testing.T) {
 	if plan.WineType != WinePlain {
 		t.Fatalf("wine type = %s, want wine", plan.WineType)
 	}
-	if plan.Argv[4] != "--wine" || !strings.HasSuffix(plan.Argv[5], "/wine") {
+	if plan.Argv[3] != "--wine" || !strings.HasSuffix(plan.Argv[4], "/wine") {
 		t.Fatalf("plain wine should pass --wine <resolved bin>: %q", plan.Argv)
 	}
-	wantTail := []string{"--wrapper", "mangohud --dlsym gamemoderun"}
-	if !reflect.DeepEqual(plan.Argv[6:], wantTail) {
-		t.Fatalf("argv tail = %q, want %q", plan.Argv[6:], wantTail)
+	wantTail := []string{"--wrapper", "mangohud --dlsym gamemoderun", "--", "-windowed"}
+	if !reflect.DeepEqual(plan.Argv[5:], wantTail) {
+		t.Fatalf("argv tail = %q, want %q", plan.Argv[5:], wantTail)
 	}
 	if plan.Env["WINEPREFIX"] != "/pfx/sushi" || plan.Env["WINEDLLOVERRIDES"] != "winemenubuilder.exe=d" {
 		t.Fatalf("wine env wrong: %v", plan.Env)
@@ -419,5 +419,63 @@ func TestPlanEnvDiff(t *testing.T) {
 	p := &Plan{Env: map[string]string{"B": "2", "A": "1"}}
 	if diff := p.EnvDiff(); diff != "A=1\nB=2" {
 		t.Fatalf("env diff = %q", diff)
+	}
+}
+
+func TestRunInPrefixSetsProtonAndWineLibEnv(t *testing.T) {
+	runner := engine.NewRunner(slog.New(slog.DiscardHandler))
+	eng := engine.NewManager(config.EnginesSettings{}, runner)
+
+	// Proton via umu-run
+	envOut := filepath.Join(t.TempDir(), "proton.env")
+	binDir := t.TempDir()
+	umuBin := filepath.Join(binDir, "umu-run")
+	if err := os.WriteFile(umuBin, []byte("#!/bin/sh\nenv > "+envOut+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	ps := protonSettings()
+	if err := RunInPrefix(context.Background(), runner, ps, eng, []string{"winecfg"}, ""); err != nil {
+		t.Fatalf("RunInPrefix proton: %v", err)
+	}
+	pb, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pstr := string(pb)
+	for _, want := range []string{"STEAM_COMPAT_DATA_PATH=/pfx/sushi", "STEAM_COMPAT_CLIENT_INSTALL_PATH=", "PROTONPATH="} {
+		if !strings.Contains(pstr, want) {
+			t.Errorf("proton RunInPrefix env missing %q:\n%s", want, pstr)
+		}
+	}
+
+	// Plain wine with lib64/ and lib/
+	wineRoot := t.TempDir()
+	wineBin := filepath.Join(wineRoot, "bin", "wine")
+	wineEnvOut := filepath.Join(t.TempDir(), "wine.env")
+	for _, d := range []string{filepath.Join(wineRoot, "bin"), filepath.Join(wineRoot, "lib", "wine"), filepath.Join(wineRoot, "lib64", "wine")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(wineBin, []byte("#!/bin/sh\nenv > "+wineEnvOut+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws := FactorySettings(config.DefaultsSettings{})
+	ws.WinePrefix = "/pfx/plain"
+	ws.WineVersion = config.WineVersion{Type: "wine", Bin: wineBin}
+	if err := RunInPrefix(context.Background(), runner, ws, eng, []string{"regedit"}, ""); err != nil {
+		t.Fatalf("RunInPrefix wine: %v", err)
+	}
+	wb, err := os.ReadFile(wineEnvOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wstr := string(wb)
+	if !strings.Contains(wstr, "LD_LIBRARY_PATH="+filepath.Join(wineRoot, "lib64")) {
+		t.Errorf("plain wine RunInPrefix env missing LD_LIBRARY_PATH:\n%s", wstr)
+	}
+	if !strings.Contains(wstr, "WINEDLLPATH="+filepath.Join(wineRoot, "lib64", "wine")) {
+		t.Errorf("plain wine RunInPrefix env missing WINEDLLPATH:\n%s", wstr)
 	}
 }

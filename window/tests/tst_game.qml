@@ -675,26 +675,36 @@ TestCase {
         search.text = ""
         tryVerify(() => panel.visibleOptions.length === 2)
 
-        // downloading carries the option's source URL, game id, and chosen mirror URI
+        // Default download must NOT lock to params.uri so the daemon handles
+        // multi-part uri_groups and mirror fallback.
         findChild(win.contentItem, "sourceOptionDownload-0").clicked()
         tryVerify(() => callsTo("sources.download").length === 1)
         const params = callsTo("sources.download")[0]
         compare(params.id, "shared-quest")
         compare(params.option, 0)
         compare(params.url, "https://beta.test/catalog.json")
-        compare(params.uri, "magnet:?xt=beta")
+        verify(!params.uri, "default download must omit params.uri to allow fallback")
 
         nativeBridge.daemonEvent("sources.progress", JSON.stringify({
             id: "shared-quest", game_id: "shared-quest", title: "Shared Quest",
             source: "BetaRip", source_url: "https://beta.test/catalog.json", option: 0,
             state: "running", phase: "download", percent: 33.3,
-            bytes_done: 1048576, bytes_total: 3145728
+            bytes_done: 1048576, bytes_total: 3145728, speed: 2097152, eta: 95
         }))
         tryVerify(() => !!panel.downloads["https://beta.test/catalog.json|shared-quest|0"])
         const progressLabel = findChild(win.contentItem, "sourceOptionProgress-0")
         verify(progressLabel)
         tryVerify(() => progressLabel.text.indexOf("33.3%") >= 0)
         verify(progressLabel.text.indexOf("1.0 MiB / 3.0 MiB") >= 0)
+        verify(progressLabel.text.indexOf("2.0 MiB/s") >= 0)
+        verify(progressLabel.text.indexOf("ETA 1m 35s") >= 0)
+        // Cancel button sends sources.cancel during an active download
+        const cancelBtn = findChild(win.contentItem, "sourceOptionCancel-0")
+        verify(cancelBtn && shown(cancelBtn))
+        cancelBtn.clicked()
+        tryVerify(() => callsTo("sources.cancel").length === 1)
+        compare(callsTo("sources.cancel")[0].id, "shared-quest")
+        compare(callsTo("sources.cancel")[0].url, "https://beta.test/catalog.json")
         // unrelated source progress is ignored
         panel.downloads = Object.assign({}, panel.downloads)
         nativeBridge.daemonEvent("sources.progress", JSON.stringify({
@@ -716,7 +726,7 @@ TestCase {
             state: "done", percent: 100
         }))
         tryVerify(() => findText(win.contentItem, "Shared Quest downloaded into your library"))
-        tryVerify(() => progressLabel.text.indexOf("Downloaded") >= 0)
+        tryVerify(() => progressLabel.text.indexOf("Installed in your library") >= 0)
 
         // the error path renders inline on the option row with Open in browser (no duplicate slab)
         findChild(win.contentItem, "sourceOptionDownload-1").clicked()
@@ -796,6 +806,131 @@ TestCase {
         compare(panel.visibleOptions[0].source, "FitGirl")
         findChild(win.contentItem, "sourceModeFilter-all").clicked()
         tryVerify(() => panel.visibleOptions.length === 2)
+        win.close()
+    }
+
+    function test_uninstalledHubcapUsesHubcapInstallPanel() {
+        fixture = {
+            store: "hubcap", id: "1091500", title: "Cyberpunk 2077",
+            platform: "Windows", runner: "steam", installed: false,
+            manifest_size: 4096, header_image: "https://cdn.test/cp.jpg"
+        }
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win, "hubcap", "1091500")
+        tryVerify(() => !!page.game)
+        const enginePanel = findChild(win.contentItem, "installPanel")
+        verify(!enginePanel || !shown(enginePanel), "engine InstallPanel must stay hidden for uninstalled hubcap games")
+        const hubcapPanel = findChild(win.contentItem, "hubcapInstallPanel")
+        verify(hubcapPanel && shown(hubcapPanel), "no Hubcap install panel for uninstalled hubcap game")
+        const action = findChild(win.contentItem, "hubcapInstallAction")
+        verify(action)
+        compare(action.text, "Install")
+        action.clicked()
+        tryVerify(() => callsTo("hubcap.install").length === 1)
+        compare(callsTo("game.install").length, 0)
+        compare(callsTo("hubcap.install")[0].app_id, "1091500")
+        tryCompare(action, "text", "Cancel")
+        action.clicked()
+        tryVerify(() => callsTo("game.install.cancel").length === 1)
+        compare(callsTo("game.install.cancel")[0].store, "hubcap")
+        compare(callsTo("game.install.cancel")[0].id, "1091500")
+        win.close()
+    }
+
+    function test_missingCustomWineShownAndEmptyPickerRejected() {
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win)
+        tryVerify(() => !!page.game)
+        page.tab = 1
+        const picker = findChild(win.contentItem, "winePicker")
+        verify(picker)
+        tryVerify(() => picker.options.length === 3)
+
+        // Configure a custom/missing wine binary not in wineList.
+        page.settings = Object.assign({}, page.settings, {
+            wine_version: {bin: "/opt/custom-wine/bin/wine", name: "Custom-GE", type: "wine"},
+            target_exe: "/existing/game.exe",
+            wine_prefix: "/existing/pfx",
+            saves_path: "/existing/saves"
+        })
+        tryVerify(() => picker.options.length === 4)
+        compare(picker.currentIndex, 3)
+        compare(picker.options[3].label, "Custom-GE (missing)")
+
+        // Non-local empty picker URI must NOT overwrite existing saved paths.
+        const beforeWrites = callsTo("game.settings.set").length
+        function findDeep(obj, name) {
+            if (!obj) return null
+            if (obj.objectName === name) return obj
+            const lists = [obj.data, obj.children, obj.resources]
+            for (const list of lists) {
+                if (!list) continue
+                for (let i = 0; i < list.length; ++i) {
+                    const hit = findDeep(list[i], name)
+                    if (hit) return hit
+                }
+            }
+            return null
+        }
+        const exePicker = findDeep(page, "exePicker")
+        const prefixPicker = findDeep(page, "prefixPicker")
+        const savesPicker = findDeep(page, "savesPicker")
+        verify(exePicker && prefixPicker && savesPicker)
+        exePicker.selectedFile = ""
+        exePicker.accepted()
+        prefixPicker.selectedFolder = ""
+        prefixPicker.accepted()
+        savesPicker.selectedFolder = ""
+        savesPicker.accepted()
+        compare(callsTo("game.settings.set").length, beforeWrites)
+        compare(page.settings.target_exe, "/existing/game.exe")
+        compare(page.settings.wine_prefix, "/existing/pfx")
+        compare(page.settings.saves_path, "/existing/saves")
+        win.close()
+    }
+
+    function test_sourceGameGroupedOptionOmitsSingleUriAndReadsSharedProgress() {
+        fixture = {
+            store: "sources", id: "multi-part", title: "Multi Part Game",
+            platform: "Windows", runner: "none", installed: false,
+            source: "sources", can_run_offline: true, favorite: false
+        }
+        sourceOptions = [
+            {source_game_id: "multi-part", title: "Multi Part Release", size: "12 GB",
+             source: "MultiSrc", source_url: "https://multi.test/cat.json", option: 0,
+             uris: ["https://cdn.test/part1.rar", "https://cdn.test/part2.rar"],
+             mirrors: [
+                 {uri: "https://cdn.test/part1.rar", host: "direct", label: "Part 1", mode: "direct", auto: true, group: 1},
+                 {uri: "https://cdn.test/part2.rar", host: "direct", label: "Part 2", mode: "direct", auto: true, group: 1}
+             ]}
+        ]
+        // Seed active progress into LibraryData BEFORE opening the page (simulating navigating back)
+        Lib.LibraryData.applySourceProgress({
+            id: "multi-part", game_id: "multi-part", title: "Multi Part Game",
+            source: "MultiSrc", source_url: "https://multi.test/cat.json", option: 0,
+            state: "running", phase: "download", percent: 60, bytes_done: 600, bytes_total: 1000
+        })
+        const win = createTemporaryObject(app, testCase)
+        const page = openGame(win, "sources", "multi-part")
+        tryVerify(() => !!page.game)
+        const panel = findChild(win.contentItem, "sourceOptionsPanel")
+        tryVerify(() => panel.visibleOptions.length === 1)
+        const progressLabel = findChild(win.contentItem, "sourceOptionProgress-0")
+        tryVerify(() => progressLabel && progressLabel.text.indexOf("60.0%") >= 0)
+        verify(shown(findChild(win.contentItem, "sourceOptionCancel-0")), "cancel button must stay visible from shared state")
+
+        // Clear progress, explicitly click grouped mirror, and verify params.uri is NOT sent
+        Lib.LibraryData.applySourceProgress({
+            id: "multi-part", game_id: "multi-part", source_url: "https://multi.test/cat.json", state: "canceled"
+        })
+        findChild(win.contentItem, "sourceOptionMirror-0-1").clicked()
+        findChild(win.contentItem, "sourceOptionDownload-0").clicked()
+        tryVerify(() => callsTo("sources.download").length === 1)
+        verify(!callsTo("sources.download")[0].uri, "grouped multi-part mirror must never send single-part params.uri")
+
+        // Hero Download scrolls to SourceOptionsPanel or starts single default option
+        nativeBridge.daemonEvent("library.changed", JSON.stringify({store: "local", added: ["local-mp-1"]}))
+        tryVerify(() => page.installedLocalId === "local-mp-1")
         win.close()
     }
 }

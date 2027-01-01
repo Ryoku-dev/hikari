@@ -353,3 +353,121 @@ func TestFoundReportsHeroicOnThisPC(t *testing.T) {
 		t.Error("Found = false with a Heroic config present, want true")
 	}
 }
+
+func TestSecondRootDoesNotOverwriteInstalledWithUninstalled(t *testing.T) {
+	writeCache := func(root, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, "store_cache"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "store_cache", "legendary_library.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	native := t.TempDir()
+	flatpak := t.TempDir()
+	writeCache(native, `[{"app_name":"app1","runner":"legendary","title":"App 1","is_installed":true,"install":{"install_path":"/games/app1","platform":"Windows"}}]`)
+	writeCache(flatpak, `[{"app_name":"app1","runner":"legendary","title":"App 1","is_installed":false}]`)
+
+	games, err := New(native, flatpak).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := game(t, games, library.StoreEpic, "app1")
+	if !g.Installed || g.InstallPath != "/games/app1" {
+		t.Fatalf("second root overwrote installed game: %+v", g)
+	}
+}
+
+func TestInstalledMergePopulatesEmptyMetadataFields(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "store_cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "legendaryConfig", "legendary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "store_cache", "legendary_library.json"),
+		[]byte(`[{"app_name":"app1","runner":"legendary","title":"App 1","is_installed":false}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "legendaryConfig", "legendary", "installed.json"),
+		[]byte(`{"app1":{"install_path":"/games/app1","executable":"bin/app.exe","platform":"Windows","version":"1.2.3","install_size":1073741824}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	games, err := New(root).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := game(t, games, library.StoreEpic, "app1")
+	if !g.Installed || g.InstallPath != "/games/app1" || g.Executable != "bin/app.exe" || g.Platform != "Windows" || g.Version != "1.2.3" || g.InstallSize != "1.00 GiB" {
+		t.Fatalf("installed.json metadata dropped on merge: %+v", g)
+	}
+	if g.Metadata["engine_config_dir"] != filepath.Join(root, "legendaryConfig", "legendary") {
+		t.Fatalf("missing epic engine_config_dir: %+v", g.Metadata)
+	}
+}
+
+func TestEngineConfigDirMetadataPopulated(t *testing.T) {
+	games, err := New(fixture).List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	epicGame := game(t, games, library.StoreEpic, "b1a2c3d4e5f6g7h8i9j0")
+	if want := filepath.Join(fixture, "legendaryConfig", "legendary"); epicGame.Metadata["engine_config_dir"] != want {
+		t.Fatalf("epic engine_config_dir = %q, want %q", epicGame.Metadata["engine_config_dir"], want)
+	}
+	gogGame := game(t, games, library.StoreGOG, "1207658919")
+	if want := filepath.Join(fixture, "gog_store"); gogGame.Metadata["engine_config_dir"] != want {
+		t.Fatalf("gog engine_config_dir = %q, want %q", gogGame.Metadata["engine_config_dir"], want)
+	}
+	if want := filepath.Join(fixture, "gog_store", "auth.json"); gogGame.Metadata["gog_auth_config"] != want {
+		t.Fatalf("gog gog_auth_config = %q, want %q", gogGame.Metadata["gog_auth_config"], want)
+	}
+	amznGame := game(t, games, library.StoreAmazon, "amzn-tamago")
+	if want := filepath.Join(fixture, "nile_config", "nile"); amznGame.Metadata["engine_config_dir"] != want {
+		t.Fatalf("amazon engine_config_dir = %q, want %q", amznGame.Metadata["engine_config_dir"], want)
+	}
+}
+
+func TestListCachesStoreAndInstalledFiles(t *testing.T) {
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	imp := New(root)
+	games, err := imp.List(context.Background())
+	if err != nil || len(games) != 5 {
+		t.Fatalf("first List = %d games, %v", len(games), err)
+	}
+	imp.mu.Lock()
+	cacheEntries := len(imp.fileCache)
+	imp.mu.Unlock()
+	if cacheEntries == 0 {
+		t.Fatal("expected fileCache to be populated after List")
+	}
+
+	// Second List reuses cached parsed entries.
+	again, err := imp.List(context.Background())
+	if err != nil || len(again) != 5 {
+		t.Fatalf("second List = %d games, %v", len(again), err)
+	}
+
+	// Removing store_cache invalidates the cache entry cleanly.
+	if err := os.Remove(filepath.Join(root, "store_cache", "gog_library.json")); err != nil {
+		t.Fatal(err)
+	}
+	after, err := imp.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) >= len(games) {
+		// gog game still appears from installed.json without its title.
+		for _, g := range after {
+			if g.Store == library.StoreGOG && g.ID == "1207658919" && g.Title != "1207658919" {
+				t.Fatalf("stale cached GOG store_cache title remained: %+v", g)
+			}
+		}
+	}
+}

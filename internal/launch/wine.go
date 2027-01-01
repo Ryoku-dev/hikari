@@ -26,7 +26,7 @@ func SetupWineLibEnv(s config.GameSettings, wineType, wineBin string, env map[st
 		return
 	}
 	lib, lib32 := WineLibs(wineBin)
-	if lib == "" || lib32 == "" {
+	if lib == "" && lib32 == "" {
 		return
 	}
 	// Keep the game's own path (set from per-game settings by SetupEnvVars).
@@ -41,11 +41,28 @@ func SetupWineLibEnv(s config.GameSettings, wineType, wineBin string, env map[st
 	}
 	env["LD_LIBRARY_PATH"] = joinPaths(lib, lib32, base)
 
-	if gst64, gst32 := filepath.Join(lib, "gstreamer-1.0"), filepath.Join(lib32, "gstreamer-1.0"); isDir(gst64) && isDir(gst32) {
-		env["GST_PLUGIN_SYSTEM_PATH_1_0"] = gst64 + ":" + gst32
+	var gstPaths, wineDLLPaths []string
+	if lib != "" {
+		if gst := filepath.Join(lib, "gstreamer-1.0"); isDir(gst) {
+			gstPaths = append(gstPaths, gst)
+		}
+		if w := filepath.Join(lib, "wine"); isDir(w) {
+			wineDLLPaths = append(wineDLLPaths, w)
+		}
 	}
-	if wine64, wine32 := filepath.Join(lib, "wine"), filepath.Join(lib32, "wine"); isDir(wine64) && isDir(wine32) {
-		env["WINEDLLPATH"] = wine64 + ":" + wine32
+	if lib32 != "" {
+		if gst := filepath.Join(lib32, "gstreamer-1.0"); isDir(gst) {
+			gstPaths = append(gstPaths, gst)
+		}
+		if w := filepath.Join(lib32, "wine"); isDir(w) {
+			wineDLLPaths = append(wineDLLPaths, w)
+		}
+	}
+	if len(gstPaths) > 0 {
+		env["GST_PLUGIN_SYSTEM_PATH_1_0"] = joinPaths(gstPaths...)
+	}
+	if len(wineDLLPaths) > 0 {
+		env["WINEDLLPATH"] = joinPaths(wineDLLPaths...)
 	}
 }
 

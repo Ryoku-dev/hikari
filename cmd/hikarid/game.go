@@ -28,6 +28,27 @@ func (d *daemon) registerGame(srv *api.Server) {
 		return inst, p, nil
 	}
 
+	externalOwnerError := func(g library.Game, verb string) error {
+		switch g.Source {
+		case library.SourceHeroicImport:
+			if verb == "install" {
+				return api.Errorf(api.CodeUnsupported,
+					"%s is managed by the Heroic launcher; Hikari only launches imported games", g.Title)
+			}
+			return api.Errorf(api.CodeUnsupported,
+				"%s is managed by the Heroic launcher; %s it there", g.Title, verb)
+		case library.SourceScanImport:
+			if verb == "install" {
+				return api.Errorf(api.CodeUnsupported,
+					"%s was imported from an external launcher; Hikari only launches imported games", g.Title)
+			}
+			return api.Errorf(api.CodeUnsupported,
+				"%s was imported from an external launcher; %s it there", g.Title, verb)
+		default:
+			return nil
+		}
+	}
+
 	srv.Register("game.install", func(c context.Context, params json.RawMessage) (any, error) {
 		var p struct {
 			library.InstallOptions
@@ -42,9 +63,10 @@ func (d *daemon) registerGame(srv *api.Server) {
 		if err != nil {
 			return nil, err
 		}
-		if existing, err := d.library.Get(c, p.Store, p.ID); err == nil && existing.Source == library.SourceHeroicImport {
-			return nil, api.Errorf(api.CodeUnsupported,
-				"%s is managed by the Heroic launcher; Hikari only launches imported games", existing.Title)
+		if existing, err := d.library.Get(c, p.Store, p.ID); err == nil {
+			if err := externalOwnerError(existing, "install"); err != nil {
+				return nil, err
+			}
 		}
 		key := p.Store + "/" + p.ID
 		if !d.beginJob(key) {
@@ -121,8 +143,13 @@ func (d *daemon) registerGame(srv *api.Server) {
 		if !ok {
 			return nil, api.Errorf(api.CodeUnsupported, "store %s cannot update games", p.Store)
 		}
-		if g, err := d.library.Get(c, p.Store, p.ID); err == nil && !g.Installed {
-			return nil, api.Errorf(api.CodeUnsupported, "%s is not installed", g.Title)
+		if g, err := d.library.Get(c, p.Store, p.ID); err == nil {
+			if err := externalOwnerError(g, "update"); err != nil {
+				return nil, err
+			}
+			if !g.Installed {
+				return nil, api.Errorf(api.CodeUnsupported, "%s is not installed", g.Title)
+			}
 		}
 		key := p.Store + "/" + p.ID
 		if !d.beginJob(key) {
@@ -221,8 +248,13 @@ func (d *daemon) registerGame(srv *api.Server) {
 		if !ok {
 			return nil, api.Errorf(api.CodeUnsupported, "store %s cannot repair games", p.Store)
 		}
-		if g, err := d.library.Get(c, p.Store, p.ID); err == nil && !g.Installed {
-			return nil, api.Errorf(api.CodeUnsupported, "%s is not installed", g.Title)
+		if g, err := d.library.Get(c, p.Store, p.ID); err == nil {
+			if err := externalOwnerError(g, "repair"); err != nil {
+				return nil, err
+			}
+			if !g.Installed {
+				return nil, api.Errorf(api.CodeUnsupported, "%s is not installed", g.Title)
+			}
 		}
 		key := p.Store + "/" + p.ID
 		if !d.beginJob(key) {
@@ -291,11 +323,26 @@ func (d *daemon) registerGame(srv *api.Server) {
 		}
 		d.jobsMu.Lock()
 		job := d.jobs[p.Store+"/"+p.ID]
+		ambiguous := false
+		if job == nil && p.Store == library.StoreSources {
+			for k, j := range d.jobs {
+				if strings.HasPrefix(k, "sources/") && strings.HasSuffix(k, "/"+p.ID) {
+					if job != nil {
+						ambiguous = true
+						break
+					}
+					job = j
+				}
+			}
+		}
 		var cancel context.CancelFunc
-		if job != nil {
+		if job != nil && !ambiguous {
 			cancel = job.cancel
 		}
 		d.jobsMu.Unlock()
+		if ambiguous {
+			return nil, api.Errorf(api.CodeInvalidParams, "multiple downloads are running for %s; cancel via sources.cancel with url", p.ID)
+		}
 		if job == nil {
 			return nil, api.Errorf(api.CodeBusy, "no install is running for %s/%s", p.Store, p.ID)
 		}
@@ -322,9 +369,16 @@ func (d *daemon) registerGame(srv *api.Server) {
 		if err != nil {
 			return nil, err
 		}
-		if existing, err := d.library.Get(c, p.Store, p.ID); err == nil && existing.Source == library.SourceHeroicImport {
-			return nil, api.Errorf(api.CodeUnsupported,
-				"%s is managed by the Heroic launcher; uninstall it there", existing.Title)
+		var (
+			existing    library.Game
+			hasExisting bool
+		)
+		if g, err := d.library.Get(c, p.Store, p.ID); err == nil {
+			if err := externalOwnerError(g, "uninstall"); err != nil {
+				return nil, err
+			}
+			existing = g
+			hasExisting = true
 		}
 		key := p.Store + "/" + p.ID
 		if !d.beginJob(key) {
@@ -333,6 +387,13 @@ func (d *daemon) registerGame(srv *api.Server) {
 		defer d.endJob(key)
 		if err := inst.Uninstall(c, p.ID, p.KeepFiles); err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
+		}
+		if !p.KeepFiles && hasExisting && d.mods != nil {
+			if modsKey := d.modsKeyFor(c, existing); modsKey != "" {
+				if err := d.mods.ClearDeployState(c, modsKey); err != nil {
+					d.log.Warn("mods: could not clear deploy state after uninstall", "game", modsKey, "err", err)
+				}
+			}
 		}
 		d.markInstalled(p.Store, p.ID, true)
 		srv.Publish("library.changed", map[string]any{"store": p.Store, "removed": []string{p.ID}})

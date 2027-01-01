@@ -173,7 +173,9 @@ func (m *Manager) steamLibraryRoots() []string {
 	home := m.home
 	roots := []string{
 		"/usr/share/steam",
+		filepath.Join(home, ".steam", "root"),
 		filepath.Join(home, ".steam", "steam"),
+		filepath.Join(home, ".steam", "debian-installation"),
 		filepath.Join(home, ".local", "share", "Steam"),
 		filepath.Join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"),
 		filepath.Join(home, "snap", "steam", "common", ".local", "share", "Steam"),
@@ -191,18 +193,67 @@ func extraSteamLibraries(root string) []string {
 	}
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
-		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "\"path\"") {
+		key, val, ok := parseVDFPair(line)
+		if !ok {
 			continue
 		}
-		parts := strings.Split(t, "\"")
-		for _, p := range parts {
-			if strings.HasPrefix(p, "/") {
-				out = append(out, p)
-			}
+		if key != "path" && !isDigits(key) {
+			continue
+		}
+		if strings.HasPrefix(val, "/") {
+			out = append(out, val)
 		}
 	}
 	return out
+}
+
+func parseVDFPair(line string) (key, val string, ok bool) {
+	readQuoted := func(s string) (string, string, bool) {
+		s = strings.TrimSpace(s)
+		if !strings.HasPrefix(s, `"`) {
+			return "", "", false
+		}
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			c := s[i]
+			if escaped {
+				b.WriteByte(c)
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				return b.String(), s[i+1:], true
+			}
+			b.WriteByte(c)
+		}
+		return "", "", false
+	}
+	key, rest, ok := readQuoted(line)
+	if !ok {
+		return "", "", false
+	}
+	val, _, ok = readQuoted(rest)
+	if !ok {
+		return "", "", false
+	}
+	return key, val, true
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func entries(dir string) []string {
@@ -212,7 +263,7 @@ func entries(dir string) []string {
 	}
 	var out []string
 	for _, e := range list {
-		if e.IsDir() {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
 			out = append(out, e.Name())
 		}
 	}
@@ -340,6 +391,9 @@ func (m *Manager) Download(ctx context.Context, tag string, progress func(Downlo
 	}
 	destDir := m.protonDir
 	sub := rel.Name
+	if !validName(sub) {
+		return "", fmt.Errorf("%q is not a valid version name", sub)
+	}
 	if rel.Kind == "wine" {
 		destDir = m.wineDir
 	}

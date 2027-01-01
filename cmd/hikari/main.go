@@ -584,7 +584,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		client := dial(c)
 		if *follow {
-			client.OnEvent = progressPrinter()
+			client.OnEvent = progressPrinter(pos[0], pos[1])
 			if err := client.Subscribe("install.progress"); err != nil {
 				return err
 			}
@@ -595,7 +595,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Println("install started:", res["job"])
 		if *follow {
-			return waitProgressDone(client)
+			return waitProgressDone(client, pos[0], pos[1])
 		}
 		return nil
 
@@ -617,7 +617,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		client := dial(c)
 		if *follow {
-			client.OnEvent = progressPrinter()
+			client.OnEvent = progressPrinter(pos[0], pos[1])
 			if err := client.Subscribe("install.progress"); err != nil {
 				return err
 			}
@@ -628,7 +628,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Println("update started:", res["job"])
 		if *follow {
-			return waitProgressDone(client)
+			return waitProgressDone(client, pos[0], pos[1])
 		}
 		return nil
 
@@ -824,7 +824,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		client := dial(c)
 		if *follow {
-			client.OnEvent = progressPrinter()
+			client.OnEvent = progressPrinter(pos[0], pos[1])
 			if err := client.Subscribe("install.progress"); err != nil {
 				return err
 			}
@@ -835,7 +835,7 @@ func dispatch(cmd string, args []string) error {
 		}
 		fmt.Println("repair started:", res["job"])
 		if *follow {
-			return waitProgressDone(client)
+			return waitProgressDone(client, pos[0], pos[1])
 		}
 		return nil
 
@@ -1378,7 +1378,7 @@ func sourcesCmd(args []string) error {
 		}
 		client := dial(c)
 		if *follow {
-			client.OnEvent = sourcesProgressPrinter()
+			client.OnEvent = sourcesProgressPrinter(*url, pos[0])
 			if err := client.Subscribe("sources.progress"); err != nil {
 				return err
 			}
@@ -1399,7 +1399,7 @@ func sourcesCmd(args []string) error {
 			fmt.Println("files:", dir)
 		}
 		if *follow {
-			return waitSourcesDone(client)
+			return waitSourcesDone(client, *url, pos[0])
 		}
 		return nil
 
@@ -1420,14 +1420,32 @@ func sourceOptionLabel(title, name string) string {
 	return "Unnamed option"
 }
 
+func sourcesMatches(sourceURL, id, evSourceURL, evID, evGameID, evCatalogID string) bool {
+	if sourceURL != "" && evSourceURL != "" && evSourceURL != sourceURL {
+		return false
+	}
+	target := evGameID
+	if target == "" {
+		target = evID
+	}
+	if target != "" && target != id && evCatalogID != id {
+		return false
+	}
+	return true
+}
+
 // sourcesProgressPrinter renders sources.progress events while a download
 // runs; the fields differ from install.progress (phase, bytes, message).
-func sourcesProgressPrinter() func(string, json.RawMessage) {
+func sourcesProgressPrinter(sourceURL, id string) func(string, json.RawMessage) {
 	return func(method string, params json.RawMessage) {
 		if method != "sources.progress" {
 			return
 		}
 		var p struct {
+			ID         string   `json:"id"`
+			GameID     string   `json:"game_id"`
+			CatalogID  string   `json:"catalog_id"`
+			SourceURL  string   `json:"source_url"`
 			Title      string   `json:"title"`
 			State      string   `json:"state"`
 			Phase      string   `json:"phase"`
@@ -1437,6 +1455,9 @@ func sourcesProgressPrinter() func(string, json.RawMessage) {
 			Message    string   `json:"message"`
 		}
 		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		if !sourcesMatches(sourceURL, id, p.SourceURL, p.ID, p.GameID, p.CatalogID) {
 			return
 		}
 		pct := "-"
@@ -1468,17 +1489,24 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-func waitSourcesDone(client *api.Client) error {
+func waitSourcesDone(client *api.Client, sourceURL, id string) error {
 	for {
 		params, err := client.AwaitEvent("sources.progress", 24*time.Hour)
 		if err != nil {
 			return err
 		}
 		var p struct {
-			State   string `json:"state"`
-			Message string `json:"message"`
+			ID        string `json:"id"`
+			GameID    string `json:"game_id"`
+			CatalogID string `json:"catalog_id"`
+			SourceURL string `json:"source_url"`
+			State     string `json:"state"`
+			Message   string `json:"message"`
 		}
 		if json.Unmarshal(params, &p) != nil {
+			continue
+		}
+		if !sourcesMatches(sourceURL, id, p.SourceURL, p.ID, p.GameID, p.CatalogID) {
 			continue
 		}
 		switch p.State {
@@ -1536,12 +1564,14 @@ func wineCmd(args []string) error {
 			return fmt.Errorf("usage: hikari wine install <tag> [--follow]")
 		}
 		client := dial(c)
+		targetTag := pos[0]
 		if *follow {
 			client.OnEvent = func(method string, params json.RawMessage) {
 				if method != "wine.progress" {
 					return
 				}
 				var p struct {
+					Tag     string   `json:"tag"`
 					Phase   string   `json:"phase"`
 					Percent *float64 `json:"percent"`
 					Name    string   `json:"name"`
@@ -1551,11 +1581,14 @@ func wineCmd(args []string) error {
 				if json.Unmarshal(params, &p) != nil {
 					return
 				}
+				if !wineMatchesTag(targetTag, p.Tag, p.Name) {
+					return
+				}
 				pct := "-"
 				if p.Percent != nil {
 					pct = strconv.FormatFloat(*p.Percent, 'f', 1, 64) + "%"
 				}
-				fmt.Printf("\r%-12s %7s %s   ", p.Phase, pct, p.Name)
+				fmt.Printf("\r%-12s %7s %s   ", p.Phase, pct, orDefault(p.Name, p.Tag))
 				if p.Done {
 					fmt.Println()
 					if p.Error != "" {
@@ -1568,7 +1601,7 @@ func wineCmd(args []string) error {
 			}
 		}
 		var res map[string]any
-		if err := client.Call("wine.download", map[string]any{"tag": pos[0]}, &res); err != nil {
+		if err := client.Call("wine.download", map[string]any{"tag": targetTag}, &res); err != nil {
 			return err
 		}
 		fmt.Println("download started:", res["job"])
@@ -1579,11 +1612,16 @@ func wineCmd(args []string) error {
 					return err
 				}
 				var p struct {
+					Tag   string `json:"tag"`
+					Name  string `json:"name"`
 					Phase string `json:"phase"`
 					Done  bool   `json:"done"`
 					Error string `json:"error"`
 				}
 				if json.Unmarshal(params, &p) != nil {
+					continue
+				}
+				if !wineMatchesTag(targetTag, p.Tag, p.Name) {
 					continue
 				}
 				switch {
@@ -1856,7 +1894,27 @@ func watchLaunch(client *api.Client, store, id string) error {
 	}
 }
 
-func progressPrinter() func(string, json.RawMessage) {
+func wineMatchesTag(tag, evTag, evName string) bool {
+	if evTag != "" {
+		return evTag == tag
+	}
+	if evName == "" || evName == tag {
+		return true
+	}
+	return strings.HasPrefix(evName, tag+".") || strings.HasPrefix(evName, tag+"_")
+}
+
+func progressMatches(store, id, evStore, evID string) bool {
+	if evStore != "" && evStore != store {
+		return false
+	}
+	if evID != "" && evID != id {
+		return false
+	}
+	return true
+}
+
+func progressPrinter(store, id string) func(string, json.RawMessage) {
 	return func(method string, params json.RawMessage) {
 		if method != "install.progress" {
 			return
@@ -1872,6 +1930,9 @@ func progressPrinter() func(string, json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
+		if !progressMatches(store, id, p.Store, p.ID) {
+			return
+		}
 		pct := "-"
 		if p.Percent != nil {
 			pct = strconv.FormatFloat(*p.Percent, 'f', 1, 64) + "%"
@@ -1884,16 +1945,21 @@ func progressPrinter() func(string, json.RawMessage) {
 	}
 }
 
-func waitProgressDone(client *api.Client) error {
+func waitProgressDone(client *api.Client, store, id string) error {
 	for {
 		params, err := client.AwaitEvent("install.progress", 24*time.Hour)
 		if err != nil {
 			return err
 		}
 		var p struct {
+			Store string `json:"store"`
+			ID    string `json:"id"`
 			State string `json:"state"`
 		}
 		if json.Unmarshal(params, &p) != nil {
+			continue
+		}
+		if !progressMatches(store, id, p.Store, p.ID) {
 			continue
 		}
 		switch p.State {

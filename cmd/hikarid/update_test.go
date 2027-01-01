@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func sha256Hex(b []byte) string {
@@ -326,5 +329,68 @@ func TestAppRunDoesNotRunALegacyPayload(t *testing.T) {
 		if strings.Contains(string(script), forbidden) {
 			t.Fatalf("AppRun still prefers a build in the data dir (%q)", forbidden)
 		}
+	}
+}
+
+// Regression: restartAppImage used to hardcode config.SocketPath(), unlink the
+// socket directly by path, and leak logFile when cmd.Start returned an error.
+func TestRestartAppImageUsesBoundSocketAndClosesLog(t *testing.T) {
+	dir := t.TempDir()
+	customSocket := filepath.Join(dir, "custom.sock")
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(dir, "other-runtime"))
+	d := &daemon{log: discardLogger(), socketPath: customSocket}
+	d.paths.DataDir = dir
+
+	cmd := d.appImageRestartCmd("/tmp/hikari.AppImage")
+	joined := strings.Join(cmd.Args, "\n")
+	if !strings.Contains(joined, customSocket) {
+		t.Fatalf("restart command did not pass bound socket %q: %v", customSocket, cmd.Args)
+	}
+
+	// Verify startWithLog closes the parent logFile fd on both error and success.
+	logPath := filepath.Join(dir, "update.log")
+	countFDs := func() int {
+		entries, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skip("no /proc/self/fd in this environment")
+		}
+		return len(entries)
+	}
+	before := countFDs()
+	if err := startWithLog(exec.Command(filepath.Join(dir, "nonexistent-binary")), logPath); err == nil {
+		t.Fatal("expected startWithLog to fail for missing binary")
+	}
+	if after := countFDs(); after != before {
+		t.Fatalf("fd count grew after startWithLog error: before=%d after=%d", before, after)
+	}
+	okCmd := exec.Command("/bin/sh", "-c", "echo restart-ok")
+	if err := startWithLog(okCmd, logPath); err != nil {
+		t.Fatalf("startWithLog failed for valid command: %v", err)
+	}
+	_ = okCmd.Wait()
+	if after := countFDs(); after != before {
+		t.Fatalf("fd count grew after startWithLog success: before=%d after=%d", before, after)
+	}
+	logBody, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(logBody), "restart-ok") {
+		t.Fatalf("child output missing from log: %q (%v)", logBody, err)
+	}
+
+	// Verify scheduleRestartExit triggers stopFn instead of unlinking the socket by path.
+	if err := os.WriteFile(customSocket, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stopped atomic.Bool
+	d.stopFn = func() { stopped.Store(true) }
+	d.scheduleRestartExit()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !stopped.Load() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !stopped.Load() {
+		t.Fatal("scheduleRestartExit did not invoke stopFn")
+	}
+	if _, err := os.Stat(customSocket); err != nil {
+		t.Fatalf("scheduleRestartExit removed the socket path directly: %v", err)
 	}
 }

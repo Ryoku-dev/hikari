@@ -18,6 +18,10 @@ QtObject {
     property bool loaded: false
     property bool refreshing: false
     property string error: ""
+    property bool reloadQueued: false
+    property bool _reloadCooldown: false
+    property var _loadCallbacks: []
+    property var _reloadCallbacks: []
     // Lazy source cover paths by source game id ("" records no cover found).
     // Tiles ask for their visible games through ensureCover; the daemon
     // batches the lookups and answers through sources.cover events.
@@ -26,6 +30,15 @@ QtObject {
     property var coverQueue: []
     property var coverQueued: ({})
     property bool coverFlushScheduled: false
+    // Demand-driven local thumbnail cache for store artwork (epic/gog/amazon),
+    // keyed by "store/id" -> local path.
+    property var resolvedCovers: ({})
+    property var coverBatchPending: ({})
+    property var coverBatchQueue: []
+    property var coverBatchQueued: ({})
+    property var coverFallback: ({})
+    property bool coverBatchFlushScheduled: false
+    property bool artworkCoversUnsupported: false
     // hubcapDB header images by app id: seeded from search, patched by hubcap.cover
     property var hubcapCovers: ({})
 
@@ -41,18 +54,58 @@ QtObject {
         if (!game || game.store !== "sources" || !game.id) return ""
         return covers[coverKey(game.id)] || ""
     }
+    function resolvedCoverFor(game) {
+        if (!game || !game.store || !game.id) return ""
+        return resolvedCovers[key(game.store, game.id)] || ""
+    }
+    function isCoverFallback(game) {
+        if (!game || !game.store || !game.id) return false
+        return !!coverFallback[key(game.store, game.id)]
+    }
     function hubcapCoverFor(game) {
         if (!game || game.store !== "hubcap" || !game.id) return ""
         return hubcapCovers[String(game.id)] || ""
     }
 
-    function installFor(game) { return installs[key(game.store, game.id)] || null }
+    function precomputeGames(list) {
+        const arr = list || []
+        for (let i = 0; i < arr.length; i++) {
+            const g = arr[i]
+            if (!g || typeof g !== "object") continue
+            const t = String(g.title || "").toLowerCase()
+            const d = String(g.developer || "").toLowerCase()
+            const s = String(g.store || "").toLowerCase()
+            const lp = String(g.last_played || "")
+            Object.defineProperty(g, "_titleLower", { value: t, configurable: true, writable: true })
+            Object.defineProperty(g, "_devLower", { value: d, configurable: true, writable: true })
+            Object.defineProperty(g, "_storeLower", { value: s, configurable: true, writable: true })
+            Object.defineProperty(g, "_searchKey", { value: d ? (t + "\n" + d) : t, configurable: true, writable: true })
+            Object.defineProperty(g, "_lastPlayed", { value: lp, configurable: true, writable: true })
+        }
+        return arr
+    }
+
+    function installFor(game) {
+        if (!game || !game.store || !game.id) return null
+        const direct = installs[key(game.store, game.id)]
+        if (direct) return direct
+        if (game.store === "sources") {
+            for (const k in installs) {
+                const entry = installs[k]
+                if (entry && entry.store === "sources"
+                    && (entry.raw_id === game.id || (entry.catalog_id && entry.catalog_id === game.id)))
+                    return entry
+            }
+        }
+        return null
+    }
     function runningFor(game) { return running[key(game.store, game.id)] || null }
 
     // The mineral a tile or row wears, the web toneForGame order.
     function toneFor(game, install, run) {
         if (run) return "alive"
         if (install && install.state === "failed") return "failed"
+        if (install && install.state === "warning") return "attention"
         if (install) return "becoming"
         if (game.update_available) return "attention"
         if (game.installed) return "alive"
@@ -71,21 +124,36 @@ QtObject {
         }
         if (run) text = Lithic.tr("Running")
         else if (install && install.state === "failed") text = Lithic.tr("Failed")
+        else if (install && install.state === "warning") text = Lithic.tr("Warning")
+        else if (install && install.phase === "extract" && typeof install.percent !== "number") text = Lithic.tr("Extracting")
         else if (install) text = typeof install.percent === "number" ? Math.round(install.percent) + "%" : Lithic.tr("Installing")
         else if (game.update_available) text = Lithic.tr("Update")
         return text
     }
 
-    function load() {
+    function _flushCallbacks(list, err) {
+        for (let i = 0; i < list.length; i++) {
+            const fn = list[i]
+            if (typeof fn === "function") fn(err)
+        }
+    }
+
+    function load(done) {
         // capture-only states for the screenshot harness, never in normal use
         if (Lithic.environment("LITHIC_CAPTURE_PATH") !== "") {
             const st = Lithic.environment("HIKARI_CAPTURE_STATE")
-            if (st === "empty") { games = []; loaded = true; loading = false; error = ""; return }
-            if (st === "error") { loaded = false; loading = false; error = Lithic.tr("The daemon is not answering."); return }
+            if (st === "empty") { games = []; loaded = true; loading = false; error = ""; if (done) done(""); return }
+            if (st === "error") { loaded = false; loading = false; error = Lithic.tr("The daemon is not answering."); if (done) done(error); return }
         }
+        if (loading) {
+            reloadQueued = true
+            if (typeof done === "function") _reloadCallbacks = _reloadCallbacks.concat([done])
+            return
+        }
+        if (typeof done === "function") _loadCallbacks = _loadCallbacks.concat([done])
         loading = true
         Hikari.call("library.list", {}, result => {
-            games = result.games || []
+            games = precomputeGames(result.games || [])
             loaded = true
             loading = false
             refreshing = false
@@ -98,12 +166,41 @@ QtObject {
                 if (next[k] && next[k].state === "done") { delete next[k]; changed = true }
             }
             if (changed) installs = next
+            const cbs = _loadCallbacks
+            _loadCallbacks = []
+            _flushCallbacks(cbs, "")
+            if (reloadQueued) {
+                const rcbs = _reloadCallbacks
+                _reloadCallbacks = []
+                reloadQueued = false
+                load(rcbs.length ? err => _flushCallbacks(rcbs, err) : undefined)
+            }
         }, message => {
             loading = false
             refreshing = false
             error = message
+            const cbs = _loadCallbacks
+            _loadCallbacks = []
+            _flushCallbacks(cbs, message)
+            if (reloadQueued) {
+                const rcbs = _reloadCallbacks
+                _reloadCallbacks = []
+                reloadQueued = false
+                load(rcbs.length ? err => _flushCallbacks(rcbs, err) : undefined)
+            }
         })
         loadRunning()
+    }
+
+    function scheduleLibraryReload() {
+        if (loading || _reloadCooldown) {
+            reloadQueued = true
+            if (!libraryReloadTimer.running) libraryReloadTimer.restart()
+            return
+        }
+        _reloadCooldown = true
+        libraryReloadTimer.restart()
+        load()
     }
 
     // Sessions that started before the window opened are running too; the
@@ -130,8 +227,8 @@ QtObject {
         if (!value) return
         const k = key(value.store, value.id)
         const next = Object.assign({}, installs)
-        if (value.state === "done") delete next[k]
-        else next[k] = value
+        if (value.state === "done" || value.state === "canceled") delete next[k]
+        else next[k] = Object.assign({}, value, value.state === "error" ? {state: "failed"} : {})
         installs = next
     }
 
@@ -175,9 +272,9 @@ QtObject {
     }
 
     // sources.progress carries {id, source_url, title, state, phase, percent,
-    // bytes_done, bytes_total, speed?, eta?, message?}. Map its job id to
-    // source_url + "/" + id so Activity's Cancel calls game.install.cancel
-    // with the exact key registered in d.jobs.
+    // bytes_done, bytes_total, speed?, eta?, message?, warning?, browser_url?}.
+    // Map its job id to source_url + "/" + id so Activity's Cancel calls
+    // game.install.cancel with the exact key registered in d.jobs.
     function applySourceProgress(value) {
         if (!value) return
         const rawId = String(value.game_id || value.id || "")
@@ -185,23 +282,44 @@ QtObject {
         const jobId = value.source_url ? (value.source_url + "/" + rawId) : rawId
         const k = key("sources", jobId)
         const next = Object.assign({}, installs)
-        if (value.state === "done" || value.state === "canceled") {
+        if (value.state === "canceled" || (value.state === "done" && !value.warning)) {
             delete next[k]
         } else {
             const cur = installs[k] || {}
+            const isExtract = value.phase === "extract"
+            const hasExtractProgress = (typeof value.percent === "number" && value.percent > 0)
+                || (typeof value.bytes_done === "number" && value.bytes_done > 0)
             const done = _fmtBytes(value.bytes_done)
             const total = _fmtBytes(value.bytes_total)
-            const bytes = done && total ? (done + " / " + total) : (done || "")
+            const computedBytes = done && total ? (done + " / " + total) : (done || "")
+            const bytes = (isExtract && !hasExtractProgress) ? (cur.bytes || "") : computedBytes
+            const percent = value.state === "done" ? 100
+                : (isExtract && !hasExtractProgress) ? null
+                : (typeof value.percent === "number" ? value.percent : null)
+            const mappedState = value.state === "error" ? "failed"
+                : (value.state === "done" && value.warning) ? "warning"
+                : (value.phase || "downloading")
             const mapped = Object.assign({}, cur, {
                 store: "sources",
                 id: jobId,
-                title: value.title || value.option_title || rawId,
-                state: value.state === "error" ? "failed" : (value.phase || "downloading"),
-                percent: typeof value.percent === "number" ? value.percent : null,
+                raw_id: rawId,
+                catalog_id: String(value.catalog_id || cur.catalog_id || ""),
+                source_url: value.source_url || cur.source_url || "",
+                source: value.source || cur.source || "",
+                option: value.option !== undefined ? value.option : cur.option,
+                option_title: value.option_title || cur.option_title || "",
+                host: value.host || cur.host || "",
+                mirror_uri: value.mirror_uri || cur.mirror_uri || "",
+                title: value.title || value.option_title || cur.title || rawId,
+                phase: value.phase || (value.state === "done" ? "done" : (cur.phase || "")),
+                state: mappedState,
+                percent: percent,
                 bytes: bytes,
                 eta: typeof value.eta === "number" && value.eta >= 0 ? _fmtEta(value.eta) : "",
                 down_speed: typeof value.speed === "number" && value.speed > 0 ? value.speed / (1024 * 1024) : -1,
-                message: value.message || ""
+                message: value.message || "",
+                warning: value.warning || "",
+                browser_url: value.browser_url || ""
             })
             next[k] = mapped
         }
@@ -334,15 +452,159 @@ QtObject {
         }
     }
 
+    // Demand-driven batched thumbnail fetching for store artwork (epic/gog/amazon).
+    // Collects visible tile keys over ~30ms and sends batches of up to 32.
+    function requestCover(game, variant) {
+        if (!game || !game.store || !game.id) return
+        const st = String(game.store).toLowerCase()
+        if (st === "sources" || st === "hubcap" || st === "local") return
+        if (artworkCoversUnsupported || Hikari.daemonState !== "live") return
+        const local = game.artwork_local || {}
+        const remote = game.artwork || {}
+        const isBanner = variant === "banner"
+        if (isBanner ? (local.cover || local.square) : (local.square || local.cover)) return
+        const url = isBanner ? (remote.cover || remote.square || "") : (remote.square || remote.cover || "")
+        if (!url) return
+        const k = key(game.store, game.id)
+        if (resolvedCovers[k] !== undefined || coverBatchPending[k] || coverBatchQueued[k] || coverFallback[k]) return
+        coverBatchQueued = Object.assign({}, coverBatchQueued, {[k]: true})
+        coverBatchQueue = coverBatchQueue.concat([{
+            store: game.store, id: game.id, title: game.title || "", url: url, variant: variant || "cover"
+        }])
+        if (!coverBatchFlushScheduled) {
+            coverBatchFlushScheduled = true
+            coverBatchTimer.restart()
+        }
+    }
+
+    function flushCoverBatch() {
+        coverBatchFlushScheduled = false
+        if (coverBatchQueue.length === 0) return
+        const batch = coverBatchQueue.slice(0, 32)
+        const rest = coverBatchQueue.slice(32)
+        const queued = Object.assign({}, coverBatchQueued)
+        const pending = Object.assign({}, coverBatchPending)
+        const batchKeys = []
+        for (let i = 0; i < batch.length; i++) {
+            const k = key(batch[i].store, batch[i].id)
+            batchKeys.push(k)
+            delete queued[k]
+            pending[k] = true
+        }
+        coverBatchQueue = rest
+        coverBatchQueued = queued
+        coverBatchPending = pending
+        if (rest.length > 0 && !coverBatchFlushScheduled) {
+            coverBatchFlushScheduled = true
+            coverBatchTimer.restart()
+        }
+        Hikari.call("artwork.covers", {games: batch}, result => {
+            const still = Object.assign({}, coverBatchPending)
+            const fb = Object.assign({}, coverFallback)
+            let fbChanged = false
+            const got = result && result.covers && typeof result.covers === "object" ? result.covers : null
+            if (got) {
+                const next = Object.assign({}, resolvedCovers)
+                let nextChanged = false
+                const pendingSet = {}
+                const pendArr = result.pending || []
+                for (let i = 0; i < pendArr.length; i++) pendingSet[pendArr[i]] = true
+                for (const k of Object.keys(got)) {
+                    const p = got[k] || ""
+                    if (p) { next[k] = p; nextChanged = true }
+                    else { fb[k] = true; fbChanged = true }
+                    delete still[k]
+                }
+                for (let i = 0; i < batchKeys.length; i++) {
+                    const k = batchKeys[i]
+                    if (!Object.prototype.hasOwnProperty.call(got, k) && !pendingSet[k]) {
+                        fb[k] = true
+                        fbChanged = true
+                        delete still[k]
+                    }
+                }
+                if (nextChanged) resolvedCovers = next
+            } else {
+                // Older/mock daemon returned no covers map: fall back to remote URLs cleanly.
+                for (let i = 0; i < batchKeys.length; i++) {
+                    const k = batchKeys[i]
+                    fb[k] = true
+                    fbChanged = true
+                    delete still[k]
+                }
+            }
+            if (fbChanged) coverFallback = fb
+            coverBatchPending = still
+        }, message => {
+            const low = String(message || "").toLowerCase()
+            if (low.indexOf("unknown method") >= 0 || low.indexOf("not found") >= 0
+                || low.indexOf("unsupported") >= 0 || low.indexOf("not implemented") >= 0) {
+                artworkCoversUnsupported = true
+            }
+            const still = Object.assign({}, coverBatchPending)
+            const fb = Object.assign({}, coverFallback)
+            for (let i = 0; i < batchKeys.length; i++) {
+                const k = batchKeys[i]
+                fb[k] = true
+                delete still[k]
+            }
+            coverFallback = fb
+            coverBatchPending = still
+        })
+    }
+
+    function applyArtworkUpdated(value) {
+        if (!value) return
+        const next = Object.assign({}, resolvedCovers)
+        const still = Object.assign({}, coverBatchPending)
+        const fb = Object.assign({}, coverFallback)
+        let changed = false
+        let stillChanged = false
+        let fbChanged = false
+        if (value.covers && typeof value.covers === "object") {
+            for (const k of Object.keys(value.covers)) {
+                const p = value.covers[k] || ""
+                if (p) { next[k] = p; changed = true }
+                if (still[k]) { delete still[k]; stillChanged = true }
+                if (fb[k] && p) { delete fb[k]; fbChanged = true }
+            }
+        } else if (value.store && value.id && value.path !== undefined) {
+            const k = key(value.store, value.id)
+            if (value.path) { next[k] = value.path; changed = true }
+            if (still[k]) { delete still[k]; stillChanged = true }
+            if (fb[k] && value.path) { delete fb[k]; fbChanged = true }
+        }
+        if (changed) resolvedCovers = next
+        if (stillChanged) coverBatchPending = still
+        if (fbChanged) coverFallback = fb
+    }
+
     property Timer coverFlushTimer: Timer {
         interval: 25
         onTriggered: data.flushCovers()
     }
 
+    property Timer coverBatchTimer: Timer {
+        interval: 30
+        onTriggered: data.flushCoverBatch()
+    }
+
+    property Timer libraryReloadTimer: Timer {
+        interval: 150
+        onTriggered: {
+            data._reloadCooldown = false
+            if (data.reloadQueued && !data.loading) {
+                data.reloadQueued = false
+                data.load()
+            }
+        }
+    }
+
     property Connections links: Connections {
         target: Hikari
         function onEvent(name, value) {
-            if (name === "library.changed") data.load()
+            if (name === "library.changed") data.scheduleLibraryReload()
+            else if (name === "artwork.updated") data.applyArtworkUpdated(value)
             else if (name === "install.progress") data.applyProgress(value)
             else if (name === "game.state") data.applyState(value)
             else if (name === "sources.cover") data.applyCover(value)

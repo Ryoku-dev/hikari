@@ -33,6 +33,9 @@ type Parser struct {
 func (p *Parser) SetTotalMiB(total float64) { p.totalMiB = &total }
 
 func (p *Parser) Parse(line string) (Frame, bool) {
+	var flushed Frame
+	var emitFlushed bool
+
 	if downloaded := reDownloaded.FindStringSubmatch(line); downloaded != nil {
 		p.frame.Bytes = downloaded[1] + "MB"
 	}
@@ -49,17 +52,28 @@ func (p *Parser) Parse(line string) (Frame, bool) {
 		p.frame.DiskSpeed = v
 	}
 	if v := number(rePercent, line); v != nil {
+		// If a previous Progress: line never got paired with a Downloaded: line,
+		// flush it before replacing Percent so percent-only streams still emit.
+		if p.frame.Percent != nil {
+			flushed = p.frame
+			emitFlushed = true
+			p.frame = Frame{DownloadSizeMiB: flushed.DownloadSizeMiB}
+		}
 		p.frame.Percent = v
 	}
 
 	if reDownloaded.FindStringSubmatch(line) == nil {
-		return Frame{}, false
+		return flushed, emitFlushed
 	}
 
 	// legendary prints no percentage; derive it from the downloaded bytes.
-	if p.frame.Percent == nil && p.totalMiB != nil && *p.totalMiB > 0 {
+	total := p.totalMiB
+	if total == nil {
+		total = p.frame.DownloadSizeMiB
+	}
+	if p.frame.Percent == nil && total != nil && *total > 0 {
 		if done, err := strconv.ParseFloat(strings.TrimSuffix(p.frame.Bytes, "MB"), 64); err == nil {
-			pct := math.Min(100, done/(*p.totalMiB)*100)
+			pct := math.Min(100, done/(*total)*100)
 			p.frame.Percent = &pct
 		}
 	}

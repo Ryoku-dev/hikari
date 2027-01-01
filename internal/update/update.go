@@ -206,7 +206,11 @@ func (c *Checker) Source(ctx context.Context, info Info, dest string, progress f
 	if err != nil {
 		return "", "", err
 	}
-	resp, err := c.Client.Do(req)
+	client := c.Fetcher
+	if client == nil {
+		client = c.Client
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", "", err
 	}

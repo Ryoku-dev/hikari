@@ -265,7 +265,6 @@ func SetPrefixRegSection(prefixRoot, section string, updates map[string]string) 
 		want[low] = entry{origKey: tk, val: escapedVal}
 		prev[tk] = ""
 	}
-	recordedPrev := map[string]bool{}
 	handled := map[string]bool{}
 
 	lines := strings.Split(string(raw), "\n")
@@ -306,10 +305,8 @@ func SetPrefixRegSection(prefixRoot, section string, updates map[string]string) 
 			if key, val, ok := parseRegStringPair(trimmed); ok {
 				low := strings.ToLower(key)
 				if e, targeted := want[low]; targeted {
-					if !recordedPrev[low] {
-						prev[e.origKey] = val
-						recordedPrev[low] = true
-					}
+					// Record the last occurrence (the value Wine actually applies).
+					prev[e.origKey] = val
 					if !handled[low] {
 						handled[low] = true
 						if e.val != "" {
@@ -704,6 +701,7 @@ var dllNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 func normalizeDLLName(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
+	name = strings.TrimPrefix(name, "*")
 	name = strings.TrimSuffix(name, ".dll")
 	if name == "" || !dllNamePattern.MatchString(name) {
 		return ""
@@ -848,10 +846,23 @@ func ValidateWinetricksVerbs(verbs []string) error {
 	return nil
 }
 
-const (
-	winetricksPerVerbTimeout = 60 * time.Second
-	winetricksTotalTimeout   = 135 * time.Second
+var (
+	winetricksPerVerbTimeout   = 5 * time.Minute
+	winetricksHeavyVerbTimeout = 10 * time.Minute
+	winetricksTotalTimeout     = 20 * time.Minute
 )
+
+func verbTimeout(verb string) time.Duration {
+	low := strings.ToLower(strings.TrimSpace(verb))
+	if strings.HasPrefix(low, "dotnet") || strings.HasPrefix(low, "vcrun") {
+		return winetricksHeavyVerbTimeout
+	}
+	switch low {
+	case "lavfilters", "d3dx9", "xact":
+		return winetricksHeavyVerbTimeout
+	}
+	return winetricksPerVerbTimeout
+}
 
 // winetricks32OnlyVerbs will happily hang forever on 64-bit/proton prefixes qkx7
 var winetricks32OnlyVerbs = map[string]string{
@@ -918,6 +929,8 @@ func RunWinetricks(ctx context.Context, r *engine.Runner, eng *engine.Manager, s
 				}
 			}
 		}
+	} else if wineType == WineProtonUmu || wineType == WineProtonDirect {
+		return "", fmt.Errorf("proton prefix requires a Proton binary to run winetricks; set wine_version.bin")
 	} else if reqBin, reqErr := eng.Require(engine.Wine); reqErr == nil {
 		wineBin = reqBin
 	}
@@ -975,7 +988,8 @@ func RunWinetricks(ctx context.Context, r *engine.Runner, eng *engine.Manager, s
 
 	var applied []string
 	for _, verb := range toRun {
-		verbCtx, verbCancel := context.WithTimeout(totalCtx, winetricksPerVerbTimeout)
+		timeout := verbTimeout(verb)
+		verbCtx, verbCancel := context.WithTimeout(totalCtx, timeout)
 		res := r.Run(verbCtx, bin, []string{"-q", "-f", verb}, engine.RunOptions{
 			Env:   env,
 			Stdin: true,
@@ -994,10 +1008,10 @@ func RunWinetricks(ctx context.Context, r *engine.Runner, eng *engine.Manager, s
 			tail := filterWinetricksError(res.Stderr + "\n" + res.Stdout)
 			if len(applied) > 0 {
 				return "", fmt.Errorf("winetricks timed out on %q after %s (already installed: %s). Last output: %s",
-					verb, winetricksPerVerbTimeout, strings.Join(applied, ", "), tail)
+					verb, timeout, strings.Join(applied, ", "), tail)
 			}
 			return "", fmt.Errorf("winetricks timed out on %q after %s (likely an interactive installer or stuck wineserver). Last output: %s",
-				verb, winetricksPerVerbTimeout, tail)
+				verb, timeout, tail)
 		}
 		if res.Err != nil {
 			tail := filterWinetricksError(res.Stderr + "\n" + res.Stdout)

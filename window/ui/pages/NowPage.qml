@@ -15,14 +15,14 @@ import "now/now.js" as Now
 PageView {
     id: now
 
-    property var games: []
+    readonly property var games: LibraryData.games
     // the shared copies, so a job that ran while this page was closed shows
     readonly property var installs: LibraryData.installs
     readonly property var running: LibraryData.running
     property var auth: ({})
-    property bool loading: true
-    property bool loaded: false
-    property string loadError: ""
+    readonly property bool loading: LibraryData.loading
+    readonly property bool loaded: LibraryData.loaded
+    readonly property string loadError: !LibraryData.games.length ? LibraryData.error : ""
     property bool refreshing: false
     property var launching: ({})
 
@@ -38,7 +38,7 @@ PageView {
     readonly property var featured: {
         const runningGame = games.find(g => running[Now.key(g)])
         if (runningGame) return runningGame
-        const installingGame = games.find(g => installs[Now.key(g)])
+        const installingGame = games.find(g => LibraryData.installFor(g))
         if (installingGame) return installingGame
         const recent = games.filter(g => g.installed && g.last_played)
             .sort((a, b) => (b.last_played || "").localeCompare(a.last_played || ""))[0]
@@ -49,7 +49,7 @@ PageView {
     }
     readonly property string featuredKey: featured ? Now.key(featured) : ""
     readonly property var featuredRun: featuredKey ? running[featuredKey] || null : null
-    readonly property var featuredInstall: featuredKey ? installs[featuredKey] || null : null
+    readonly property var featuredInstall: featured ? LibraryData.installFor(featured) : null
     readonly property string featuredTone: featuredRun ? "alive"
         : featuredInstall?.state === "failed" ? "failed"
         : featuredInstall ? "becoming"
@@ -106,20 +106,16 @@ PageView {
     }
 
     function refresh() { syncAll() }
-    Component.onCompleted: { reloadLibrary(); LibraryData.loadRunning(); reloadAuth(); Hikari.refreshStatus() }
+    Component.onCompleted: {
+        if (!LibraryData.loaded && !LibraryData.loading) LibraryData.load()
+        else LibraryData.loadRunning()
+        reloadAuth()
+        Hikari.refreshStatus()
+    }
 
     function reloadLibrary(done) {
-        Hikari.call("library.list", {}, result => {
-            games = result.games || []
-            loading = false
-            loaded = true
-            loadError = ""
-            if (done) done("")
-        }, error => {
-            loading = false
-            loaded = true
-            if (!games.length) loadError = error
-            if (done) done(error)
+        LibraryData.load(error => {
+            if (done) done(error || "")
         })
     }
     function reloadAuth() {
@@ -166,9 +162,8 @@ PageView {
     Connections {
         target: Hikari
         function onEvent(name, data) {
-            if (name === "library.changed") now.reloadLibrary()
-            else if (name === "auth.changed") now.reloadAuth()
-            else if (name === "daemon.state" && data.state === "live") { now.reloadLibrary(); now.reloadAuth() }
+            if (name === "auth.changed") now.reloadAuth()
+            else if (name === "daemon.state" && data.state === "live") now.reloadAuth()
         }
     }
 
@@ -219,7 +214,7 @@ PageView {
             text: Lithic.tr("Retry")
             kind: "quiet"
             glyph: "refresh"
-            onClicked: { now.loadError = ""; now.loading = true; now.reloadLibrary() }
+            onClicked: { LibraryData.error = ""; now.reloadLibrary() }
         }
     }
     Empty {

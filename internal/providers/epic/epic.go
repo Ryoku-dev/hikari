@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"hikari/internal/config"
 	"hikari/internal/engine"
@@ -17,14 +19,39 @@ import (
 
 const loginURL = "https://legendary.gl/epiclogin"
 
+type fileStamp struct {
+	modTime time.Time
+	size    int64
+}
+
+type cachedMeta struct {
+	stamp fileStamp
+	meta  metadataFile
+	valid bool
+}
+
 type Provider struct {
 	eng   *engine.Manager
 	run   *engine.Runner
 	paths config.Paths
+
+	mu             sync.Mutex
+	metaCache      map[string]cachedMeta
+	installedStamp fileStamp
+	installedHas   bool
+	installedCache map[string]installedEntry
+	assetsStamp    fileStamp
+	assetsHas      bool
+	assetsCache    map[string]string
 }
 
 func New(eng *engine.Manager, run *engine.Runner, paths config.Paths) *Provider {
-	return &Provider{eng: eng, run: run, paths: paths}
+	return &Provider{
+		eng:       eng,
+		run:       run,
+		paths:     paths,
+		metaCache: map[string]cachedMeta{},
+	}
 }
 
 func (p *Provider) Store() string { return library.StoreEpic }
@@ -123,9 +150,64 @@ func (p *Provider) List(ctx context.Context) ([]library.Game, error) {
 	return games, nil
 }
 
+func (p *Provider) Get(ctx context.Context, id string) (library.Game, error) {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
+		return library.Game{}, fmt.Errorf("no game with id %q in store %q", id, library.StoreEpic)
+	}
+	installed := p.readInstalled()
+	assets := p.readAssetVersions()
+	var inst *installedEntry
+	if e, ok := installed[id]; ok {
+		inst = &e
+	}
+	metaPath := filepath.Join(p.paths.EngineEpic, "metadata", id+".json")
+	if info, err := os.Stat(metaPath); err == nil && !info.IsDir() {
+		if mf, valid := p.readOneMetadata(id+".json", info); valid {
+			g, ok := p.toGame(id, mf, inst)
+			if !ok {
+				return library.Game{}, fmt.Errorf("no game with id %q in store %q", id, library.StoreEpic)
+			}
+			if g.Installed && g.Version != "" {
+				if latest, ok := assets[g.Platform+"/"+id]; ok && latest != "" && latest != g.Version {
+					g.UpdateAvailable = true
+				}
+			}
+			return g, nil
+		}
+	}
+	if inst != nil {
+		return library.Game{
+			Store: library.StoreEpic, ID: id, Title: id,
+			Installed: true, InstallPath: inst.InstallPath,
+			Platform: inst.Platform, Version: inst.Version,
+			Executable: inst.Executable, InstallSize: common.HumanSize(float64(inst.InstallSize)),
+			Runner: library.RunnerLegendary, Source: library.SourceHikari,
+		}, nil
+	}
+	return library.Game{}, fmt.Errorf("no game with id %q in store %q", id, library.StoreEpic)
+}
+
 func (p *Provider) readAssetVersions() map[string]string {
+	path := filepath.Join(p.paths.EngineEpic, "assets.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		p.mu.Lock()
+		p.assetsHas = false
+		p.assetsCache = nil
+		p.mu.Unlock()
+		return map[string]string{}
+	}
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	p.mu.Lock()
+	if p.assetsHas && p.assetsStamp == stamp {
+		cached := p.assetsCache
+		p.mu.Unlock()
+		return cached
+	}
+	p.mu.Unlock()
+
 	out := map[string]string{}
-	b, err := os.ReadFile(filepath.Join(p.paths.EngineEpic, "assets.json"))
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return out
 	}
@@ -141,6 +223,11 @@ func (p *Provider) readAssetVersions() map[string]string {
 			out[platform+"/"+a.AppName] = a.BuildVersion
 		}
 	}
+	p.mu.Lock()
+	p.assetsStamp = stamp
+	p.assetsHas = true
+	p.assetsCache = out
+	p.mu.Unlock()
 	return out
 }
 
@@ -275,6 +362,9 @@ func (p *Provider) Refresh(ctx context.Context) (int, error) {
 		Env: engine.EnvFor(engine.Legendary, p.paths),
 	})
 	if res.Err != nil {
+		if detail := common.FirstLines(res.Stderr, 5); detail != "" {
+			return 0, fmt.Errorf("legendary list failed: %s", detail)
+		}
 		return 0, fmt.Errorf("legendary list failed: %w", res.Err)
 	}
 	games, err := p.List(ctx)
@@ -285,8 +375,26 @@ func (p *Provider) Refresh(ctx context.Context) (int, error) {
 }
 
 func (p *Provider) readInstalled() map[string]installedEntry {
+	path := filepath.Join(p.paths.EngineEpic, "installed.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		p.mu.Lock()
+		p.installedHas = false
+		p.installedCache = nil
+		p.mu.Unlock()
+		return map[string]installedEntry{}
+	}
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	p.mu.Lock()
+	if p.installedHas && p.installedStamp == stamp {
+		cached := p.installedCache
+		p.mu.Unlock()
+		return cached
+	}
+	p.mu.Unlock()
+
 	out := map[string]installedEntry{}
-	b, err := os.ReadFile(filepath.Join(p.paths.EngineEpic, "installed.json"))
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return out
 	}
@@ -294,30 +402,78 @@ func (p *Provider) readInstalled() map[string]installedEntry {
 	if json.Unmarshal(b, &m) != nil {
 		return out
 	}
+	if m == nil {
+		m = map[string]installedEntry{}
+	}
+	p.mu.Lock()
+	p.installedStamp = stamp
+	p.installedHas = true
+	p.installedCache = m
+	p.mu.Unlock()
 	return m
 }
 
-func (p *Provider) readMetadata() map[string]metadataFile {
-	out := map[string]metadataFile{}
-	entries, err := os.ReadDir(filepath.Join(p.paths.EngineEpic, "metadata"))
-	if err != nil {
-		return out
+func (p *Provider) readOneMetadata(name string, info os.FileInfo) (metadataFile, bool) {
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	p.mu.Lock()
+	if p.metaCache == nil {
+		p.metaCache = map[string]cachedMeta{}
 	}
+	if cached, ok := p.metaCache[name]; ok && cached.stamp == stamp {
+		p.mu.Unlock()
+		return cached.meta, cached.valid
+	}
+	p.mu.Unlock()
+
+	b, err := os.ReadFile(filepath.Join(p.paths.EngineEpic, "metadata", name))
+	if err != nil {
+		return metadataFile{}, false
+	}
+	var mf metadataFile
+	valid := json.Unmarshal(b, &mf) == nil
+	p.mu.Lock()
+	if p.metaCache == nil {
+		p.metaCache = map[string]cachedMeta{}
+	}
+	p.metaCache[name] = cachedMeta{stamp: stamp, meta: mf, valid: valid}
+	p.mu.Unlock()
+	return mf, valid
+}
+
+func (p *Provider) readMetadata() map[string]metadataFile {
+	dir := filepath.Join(p.paths.EngineEpic, "metadata")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		p.mu.Lock()
+		p.metaCache = map[string]cachedMeta{}
+		p.mu.Unlock()
+		return map[string]metadataFile{}
+	}
+	out := make(map[string]metadataFile, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		app := strings.TrimSuffix(e.Name(), ".json")
-		b, err := os.ReadFile(filepath.Join(p.paths.EngineEpic, "metadata", e.Name()))
+		name := e.Name()
+		seen[name] = struct{}{}
+		info, err := e.Info()
 		if err != nil {
 			continue
 		}
-		var mf metadataFile
-		if json.Unmarshal(b, &mf) != nil {
+		mf, valid := p.readOneMetadata(name, info)
+		if !valid {
 			continue
 		}
-		out[app] = mf
+		out[strings.TrimSuffix(name, ".json")] = mf
 	}
+	p.mu.Lock()
+	for name := range p.metaCache {
+		if _, ok := seen[name]; !ok {
+			delete(p.metaCache, name)
+		}
+	}
+	p.mu.Unlock()
 	return out
 }
 
@@ -336,15 +492,22 @@ func (p *Provider) toGame(app string, mf metadataFile, inst *installedEntry) (li
 			return library.Game{}, false
 		}
 	}
-	if len(m.ReleaseInfo) > 0 && len(m.ReleaseInfo[0].Platform) > 0 {
-		mobileOnly := true
-		for _, plat := range m.ReleaseInfo[0].Platform {
-			if plat != "Android" && plat != "iOS" {
-				mobileOnly = false
+	if len(m.ReleaseInfo) > 0 {
+		hasPlatform := false
+		hasNonMobile := false
+		for _, ri := range m.ReleaseInfo {
+			for _, plat := range ri.Platform {
+				hasPlatform = true
+				if plat != "Android" && plat != "iOS" {
+					hasNonMobile = true
+					break
+				}
+			}
+			if hasNonMobile {
 				break
 			}
 		}
-		if mobileOnly {
+		if hasPlatform && !hasNonMobile {
 			return library.Game{}, false
 		}
 	}
@@ -504,6 +667,37 @@ func (p *Provider) Install(ctx context.Context, id string, opts library.InstallO
 			progress(library.InstallProgress{State: "error"})
 		}
 		return fmt.Errorf("legendary install failed (exit %d): %s", res.ExitCode, common.FirstLines(res.Stderr, 5))
+	}
+	for _, dlcID := range opts.DLCs {
+		dlcID = strings.TrimSpace(dlcID)
+		if dlcID == "" {
+			continue
+		}
+		dlcArgs := []string{"install", dlcID, "--platform", platform, "--base-path", opts.Path, "-y"}
+		if opts.MaxWorkers > 0 {
+			dlcArgs = append(dlcArgs, "--max-workers", strconv.Itoa(opts.MaxWorkers))
+		}
+		dlcParser := &engine.Parser{}
+		dlcRes := p.run.Run(ctx, bin, dlcArgs, engine.RunOptions{
+			Env: engine.EnvFor(engine.Legendary, p.paths),
+			OnLine: func(line string) {
+				if progress == nil {
+					return
+				}
+				if frame, emit := dlcParser.Parse(line); emit {
+					progress(common.ProgressFromFrame("downloading", frame))
+				}
+			},
+		})
+		if dlcRes.Canceled {
+			return common.InstallCanceled(progress)
+		}
+		if dlcRes.Err != nil {
+			if progress != nil {
+				progress(library.InstallProgress{State: "error"})
+			}
+			return fmt.Errorf("legendary DLC install failed for %s (exit %d): %s", dlcID, dlcRes.ExitCode, common.FirstLines(dlcRes.Stderr, 5))
+		}
 	}
 	if progress != nil {
 		progress(library.InstallProgress{State: "done", Percent: common.FloatPtr(100)})

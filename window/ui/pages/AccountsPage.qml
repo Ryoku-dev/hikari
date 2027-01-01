@@ -122,38 +122,60 @@ PageView {
                 readonly property var st: page.sourceById[store] || {logged_in: false}
                 property bool busy: false
                 property var flow: null
-                onStChanged: if (st.logged_in && flow) { flow = null; codeField.text = "" }
+                property string loginError: ""
+                property int loginSeq: 0
+                onStChanged: if (st.logged_in && (flow || loginError)) { flow = null; loginError = ""; codeField.text = "" }
                 objectName: "store-" + store
                 Layout.fillWidth: true
                 Layout.columnSpan: page.twoCol && !!flow ? 2 : 1
                 Layout.alignment: Qt.AlignTop
-                accentTone: st.logged_in ? "alive" : flow ? "attention" : ""
+                accentTone: st.logged_in ? "alive" : flow ? "attention" : loginError ? "failed" : ""
                 accentEdge: "left"
                 showNotch: true
                 inset: LithicTokens.space.s3
 
                 function login() {
                     if (busy) return
+                    const seq = ++loginSeq
                     busy = true
+                    loginError = ""
                     Hikari.call("auth.login.auto", {store}, () => {
+                        if (seq !== loginSeq) return
                         busy = false
                         Hikari.refreshStatus()
                         hikari.notify(Lithic.tr("Signed in to %1").arg(page.sourceName(store)))
-                    }, () => {
+                    }, error => {
+                        if (seq !== loginSeq) return
                         busy = false
-                        startManual(true)
+                        const msg = String(error || "")
+                        if (/no chromium|not available|chromium.*not found/i.test(msg)) {
+                            startManual(true)
+                        } else {
+                            loginError = msg || Lithic.tr("Automatic login failed.")
+                            hikari.notify(page.sourceName(store) + ": " + loginError)
+                        }
                     }, 7 * 60 * 1000)
                 }
+                function cancelAutoLogin() {
+                    loginSeq++
+                    busy = false
+                    loginError = ""
+                }
                 function startManual(openBrowser) {
+                    const seq = ++loginSeq
                     busy = true
+                    loginError = ""
                     Hikari.call("auth.login", {store}, started => {
+                        if (seq !== loginSeq) return
                         busy = false
                         if (started.state !== "pending") return
                         flow = {url: started.url, hint: started.hint}
                         if (openBrowser && started.url) page.openBrowser(started.url)
                         hikari.notify(Lithic.tr("Finish in your browser, then paste the code"))
                     }, error => {
+                        if (seq !== loginSeq) return
                         busy = false
+                        loginError = String(error || "")
                         hikari.notify(page.sourceName(store) + ": " + error)
                     })
                 }
@@ -276,10 +298,47 @@ PageView {
                         }
                     }
 
-                    Waiting {
-                        objectName: "waiting-" + storeSlab.store
-                        active: storeSlab.busy && !storeSlab.flow
-                        text: Lithic.tr("Waiting for login window")
+                    RowLayout {
+                        visible: storeSlab.busy && !storeSlab.flow
+                        Layout.fillWidth: true
+                        spacing: LithicTokens.space.s2
+                        Waiting {
+                            objectName: "waiting-" + storeSlab.store
+                            Layout.fillWidth: true
+                            active: storeSlab.busy && !storeSlab.flow
+                            text: Lithic.tr("Waiting for login window")
+                        }
+                        Action {
+                            objectName: "cancelAuto-" + storeSlab.store
+                            text: Lithic.tr("Cancel")
+                            kind: "quiet"
+                            onClicked: storeSlab.cancelAutoLogin()
+                        }
+                    }
+
+                    ColumnLayout {
+                        visible: !!storeSlab.loginError && !storeSlab.flow && !storeSlab.st.logged_in
+                        Layout.fillWidth: true
+                        spacing: LithicTokens.space.s2
+                        BodyText {
+                            objectName: "loginError-" + storeSlab.store
+                            text: storeSlab.loginError
+                            ink: Lithic.jasper
+                        }
+                        RowLayout {
+                            spacing: LithicTokens.space.s2
+                            Action {
+                                objectName: "manualLogin-" + storeSlab.store
+                                text: Lithic.tr("Manual login")
+                                kind: "tonal"
+                                onClicked: storeSlab.startManual(true)
+                            }
+                            Action {
+                                text: Lithic.tr("Dismiss")
+                                kind: "quiet"
+                                onClicked: storeSlab.loginError = ""
+                            }
+                        }
                     }
 
                     ColumnLayout {
@@ -449,7 +508,9 @@ PageView {
                             text: Lithic.tr("Sign out")
                             kind: "quiet"
                             onClicked: {
-                                Hikari.call("mods.logout", {}, () => {
+                                const isKey = page.nexus && page.nexus.mode === "key"
+                                Hikari.call(isKey ? "mods.nexus" : "mods.logout",
+                                    isKey ? {action: "clear"} : {}, () => {
                                     page.nexus = {stored: false, premium: false}
                                     hikari.notify(Lithic.tr("Signed out of Nexus"))
                                 }, error => hikari.notify(Lithic.tr("Sign out failed: %1").arg(error)))

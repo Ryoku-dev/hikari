@@ -21,17 +21,66 @@ ColumnLayout {
     signal optiFailed(string message)
 
     readonly property bool split: width >= 760
+    readonly property alias sourceOptionsPanel: sourceOptions
 
     spacing: Lithic.style.size.slabTitleGap
 
     SourceOptionsPanel {
+        id: sourceOptions
         visible: tab.game?.store === "sources" && !tab.game?.installed
         game: tab.game
         options: (tab.installInfo || {}).download_options || []
     }
 
+    Panel {
+        objectName: "hubcapInstallPanel"
+        visible: tab.game?.store === "hubcap" && !tab.game?.installed
+        Layout.fillWidth: true
+        title: Lithic.tr("Install")
+        readonly property bool installActive: !!tab.progress && tab.progress.state !== "failed"
+        readonly property bool installFailed: !!tab.progress && tab.progress.state === "failed"
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: LithicTokens.space.s3
+
+            BodyText {
+                muted: true
+                text: tab.progress?.message
+                    ? Hikari.say(tab.progress.message)
+                    : Lithic.tr("Install this title's manifest through Hubcap+ SteaMoon.")
+            }
+
+            BladeProgress {
+                Layout.fillWidth: true
+                visible: !!tab.progress && tab.progress.state !== "failed"
+                active: visible
+                indeterminate: tab.progress?.percent === null || tab.progress?.percent === undefined
+                value: Math.max(0, tab.progress?.percent ?? 0) / 100
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: LithicTokens.space.s2
+
+                Plaque {
+                    objectName: "hubcapInstallAction"
+                    kind: !!tab.progress && tab.progress.state !== "failed" ? "line" : "gold"
+                    glyph: !!tab.progress && tab.progress.state !== "failed" ? "close" : "download"
+                    text: !!tab.progress && tab.progress.state !== "failed"
+                        ? Lithic.tr("Cancel")
+                        : (tab.progress?.state === "failed" ? Lithic.tr("Retry") : Lithic.tr("Install"))
+                    onClicked: {
+                        if (tab.progress && tab.progress.state !== "failed") LibraryData.cancelHubcap(tab.game)
+                        else LibraryData.installHubcap(tab.game)
+                    }
+                }
+            }
+        }
+    }
+
     InstallPanel {
-        visible: tab.game?.store !== "sources" && !tab.game?.installed
+        visible: tab.game?.store !== "sources" && tab.game?.store !== "hubcap" && !tab.game?.installed
         game: tab.game
         info: tab.installInfo
         progress: tab.progress

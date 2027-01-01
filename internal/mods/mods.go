@@ -115,6 +115,7 @@ type Status struct {
 	Python    string `json:"python,omitempty"`
 	Source    string `json:"src,omitempty"`
 	Reason    string `json:"reason"`
+	Kind      string `json:"kind,omitempty"`
 }
 
 // ConfigureRequest points a game at its folder; Staging and Prefix may be empty.
@@ -248,6 +249,7 @@ type Service interface {
 	Setup(ctx context.Context, sink Sink) error
 	Deploy(ctx context.Context, game, profile string, sink Sink) error
 	Restore(ctx context.Context, game string, sink Sink) error
+	ClearDeployState(ctx context.Context, game string) error
 	Install(ctx context.Context, req InstallRequest, sink Sink) (string, error)
 	Configure(ctx context.Context, req ConfigureRequest) (Configured, error)
 	Updates(ctx context.Context, game, profile string) ([]Update, error)

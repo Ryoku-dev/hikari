@@ -10,15 +10,28 @@ import (
 
 const environLimit = 1 << 20
 
+func addPrefixVariants(want map[string]bool, p string) {
+	if p == "" {
+		return
+	}
+	clean := filepath.Clean(p)
+	want[clean] = true
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		want[filepath.Clean(resolved)] = true
+	}
+}
+
 func PrefixProcesses(prefix string) []int {
-	prefix = strings.TrimSuffix(prefix, "/")
-	if prefix == "" {
+	if strings.TrimSpace(prefix) == "" {
 		return nil
 	}
-	want := map[string]bool{
-		prefix:                       true,
-		filepath.Join(prefix, "pfx"): true,
+	clean := filepath.Clean(prefix)
+	if clean == "" || clean == "." {
+		return nil
 	}
+	want := map[string]bool{}
+	addPrefixVariants(want, clean)
+	addPrefixVariants(want, filepath.Join(clean, "pfx"))
 	self := os.Getpid()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -53,8 +66,17 @@ func envMatchesPrefix(env []byte, want map[string]bool) bool {
 		if key != "WINEPREFIX" && key != "STEAM_COMPAT_DATA_PATH" {
 			continue
 		}
-		if want[strings.TrimSuffix(val, "/")] {
+		if val == "" {
+			continue
+		}
+		clean := filepath.Clean(val)
+		if want[clean] {
 			return true
+		}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+			if want[filepath.Clean(resolved)] {
+				return true
+			}
 		}
 	}
 	return false

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -401,5 +402,111 @@ func TestASlowHandlerDoesNotBlockTheConnection(t *testing.T) {
 	}
 	if err := json.Unmarshal(first.ID, &id); err != nil || id != 1 {
 		t.Fatalf("second reply was for id %s, want the slow request (1)", first.ID)
+	}
+}
+
+// Regression: RPC replies and the subscriber event pump used to write to the
+// same net.Conn without a shared mutex or write-deadline guard, causing data
+// races and interleaved JSON frames.
+func TestConcurrentRepliesAndEventsDoNotRace(t *testing.T) {
+	s, path := startServer(t)
+	big := string(bytes.Repeat([]byte("x"), 32<<10))
+	s.Register("test.big", func(ctx context.Context, params json.RawMessage) (any, error) {
+		return map[string]any{"data": big}, nil
+	})
+
+	conn, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	subReq, err := EncodeRequest(0, "events.subscribe", map[string]any{"topics": []string{"tick"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(append(subReq, '\n')); err != nil {
+		t.Fatal(err)
+	}
+
+	const numReplies = 30
+	const numEvents = 120
+	readDone := make(chan error, 1)
+	go func() {
+		r := bufio.NewReaderSize(conn, 64<<10)
+		seenReplies := 0
+		for seenReplies < numReplies {
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			line, err := readLine(r, maxRequestLine)
+			if err != nil {
+				readDone <- err
+				return
+			}
+			var msg Response
+			if err := json.Unmarshal(line, &msg); err != nil {
+				readDone <- err
+				return
+			}
+			if len(msg.ID) > 0 && string(msg.ID) != "0" && string(msg.ID) != "null" {
+				seenReplies++
+			}
+		}
+		readDone <- nil
+	}()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		payload := string(bytes.Repeat([]byte("e"), 16<<10))
+		for i := 0; i < numEvents; i++ {
+			s.Publish("tick", map[string]any{"i": i, "pad": payload})
+		}
+	}()
+
+	var wmu sync.Mutex
+	for i := 1; i <= numReplies; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			req, err := EncodeRequest(int64(id), "test.big", nil)
+			if err != nil {
+				return
+			}
+			wmu.Lock()
+			_, _ = conn.Write(append(req, '\n'))
+			wmu.Unlock()
+		}(i)
+	}
+
+	wg.Wait()
+	if err := <-readDone; err != nil {
+		t.Fatalf("concurrent reply/event stream failed: %v", err)
+	}
+}
+
+// Regression: maxRequestLine used to be 1 MiB, which rejected valid RPC calls
+// carrying Ryoni chats up to ask.ChatMaxBytes (4 MiB).
+func TestRequestLineOver1MiBIsAccepted(t *testing.T) {
+	s, path := startServer(t)
+	s.Register("test.len", func(ctx context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			Blob string `json:"blob"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		return map[string]any{"len": len(p.Blob)}, nil
+	})
+	c := dial(t, path)
+	blob := string(bytes.Repeat([]byte("z"), (4<<20)+(64<<10)))
+	var out struct {
+		Len int `json:"len"`
+	}
+	if err := c.Call("test.len", map[string]any{"blob": blob}, &out); err != nil {
+		t.Fatalf("request over 1 MiB failed: %v", err)
+	}
+	if out.Len != len(blob) {
+		t.Fatalf("len = %d, want %d", out.Len, len(blob))
 	}
 }

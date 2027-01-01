@@ -511,3 +511,37 @@ exit 2
 		t.Fatalf("expected unsupported saved harness to fall back to ryoni/pool/auto, got %+v", res2.Selected)
 	}
 }
+
+// Regression: listAskModels fell back to filtered[0] even when it had a
+// non-empty Why (unavailable).
+func TestAskModelsSkipsUnavailableFirstModel(t *testing.T) {
+	_, srv := setupAskTestDaemon(t)
+
+	fakeEngine := filepath.Join(t.TempDir(), "fake-avail-engine")
+	script := `#!/bin/sh
+if [ "$1" = "oni-helper" ] && [ "$2" = "models" ]; then
+  echo '[{"harness":"ryoni","provider":"pool","model":"locked","name":"Locked","why":"No API key"},{"harness":"opencode","provider":"opencode","model":"ready","name":"Ready Model"}]'
+  exit 0
+fi
+exit 2
+`
+	if err := os.WriteFile(fakeEngine, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HIKARI_RYONI_ENGINE", fakeEngine)
+
+	raw, err := srv.Invoke(context.Background(), "ask.models", json.RawMessage("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(raw)
+	var res struct {
+		Selected AskModel `json:"selected"`
+	}
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Selected.Model != "ready" || res.Selected.Why != "" {
+		t.Fatalf("expected available model 'ready' to be selected, got %+v", res.Selected)
+	}
+}

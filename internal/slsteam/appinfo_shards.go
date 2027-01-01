@@ -612,6 +612,15 @@ func encodeAppInfoBodyWithTable(entries []appInfoEntry, keys *[]string, intern m
 	return out.Bytes(), nil
 }
 
+var appInfoTextFields = map[string]bool{
+	"name":        true,
+	"sortas":      true,
+	"developer":   true,
+	"publisher":   true,
+	"homepage":    true,
+	"description": true,
+}
+
 func encodeAppInfoEntriesWithTable(out *bytes.Buffer, entries []appInfoEntry, keys *[]string, intern map[string]uint32) error {
 	for _, entry := range entries {
 		key := canonicalAppInfoKey(entry.Key)
@@ -630,23 +639,43 @@ func encodeAppInfoEntriesWithTable(out *bytes.Buffer, entries []appInfoEntry, ke
 			out.WriteByte(byte(appInfoKVEnd))
 			continue
 		}
-		if n, ok := appInfoInt32(entry.Value); ok {
-			out.WriteByte(byte(appInfoKVInt32))
-			_ = binary.Write(out, binary.LittleEndian, idx)
-			_ = binary.Write(out, binary.LittleEndian, n)
-		} else {
-			out.WriteByte(byte(appInfoKVString))
-			_ = binary.Write(out, binary.LittleEndian, idx)
-			out.WriteString(entry.Value)
-			out.WriteByte(0)
+		if !appInfoTextFields[strings.ToLower(key)] {
+			if n, ok := appInfoInt32(entry.Value); ok {
+				out.WriteByte(byte(appInfoKVInt32))
+				_ = binary.Write(out, binary.LittleEndian, idx)
+				_ = binary.Write(out, binary.LittleEndian, n)
+				continue
+			}
 		}
+		out.WriteByte(byte(appInfoKVString))
+		_ = binary.Write(out, binary.LittleEndian, idx)
+		out.WriteString(entry.Value)
+		out.WriteByte(0)
 	}
 	return nil
 }
 
 func appInfoInt32(s string) (int32, bool) {
-	if s == "" {
+	if s == "" || s[0] == '+' {
 		return 0, false
+	}
+	if s == "-0" {
+		return 0, false
+	}
+	digits := s
+	if digits[0] == '-' {
+		digits = digits[1:]
+	}
+	if digits == "" {
+		return 0, false
+	}
+	if len(digits) > 1 && digits[0] == '0' {
+		return 0, false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
 	}
 	n, err := strconv.ParseInt(s, 10, 32)
 	if err != nil {

@@ -295,3 +295,22 @@ func TestInspectMountAndStartupLimits(t *testing.T) {
 		t.Fatalf("unexpected formatted startup limits:\n%s", formatted)
 	}
 }
+
+func TestMergeKnownGPUsDualAMDPreservesRoleAndVRAM(t *testing.T) {
+	gpus := []GPUInfo{
+		{Card: "card0", Name: "AMD GPU (0x744c)", Vendor: "amd", VRAMMB: 24576},
+		{Card: "card1", Name: "AMD GPU (0x164e)", Vendor: "amd", VRAMMB: 512},
+	}
+	// Deliberately list the iGPU first in known GPUs.
+	known := []GPUInfo{
+		{Name: "AMD Radeon Graphics (Raphael)", Vendor: "amd", VRAMMB: 1024},
+		{Name: "AMD Radeon RX 7900 XTX", Vendor: "amd", VRAMMB: 24576},
+	}
+	mergeKnownGPUs(&gpus, known)
+	if !strings.Contains(gpus[0].Name, "7900 XTX") || gpus[0].VRAMMB != 24576 {
+		t.Fatalf("card0 mis-matched: %+v", gpus[0])
+	}
+	if !strings.Contains(gpus[1].Name, "Raphael") || gpus[1].VRAMMB != 512 {
+		t.Fatalf("card1 mis-matched or VRAM overwritten: %+v", gpus[1])
+	}
+}

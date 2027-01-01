@@ -21,7 +21,8 @@ type InstalledGame struct {
 	Name         string            `json:"name"`
 	HeaderImage  string            `json:"header_image"`
 	ManifestSize int64             `json:"manifest_size"`
-	Pins         map[string]string `json:"pins,omitempty"` // depot id -> manifest gid last synced
+	Pins         map[string]string `json:"pins,omitempty"`     // depot id -> manifest gid last synced
+	DLCPins      map[string]string `json:"dlc_pins,omitempty"` // depot id -> manifest gid from DLC installs
 	InstalledAt  time.Time         `json:"installed_at"`
 }
 

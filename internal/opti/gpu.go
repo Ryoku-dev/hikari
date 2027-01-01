@@ -3,8 +3,15 @@ package opti
 import (
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
+)
+
+var (
+	intelDiscreteArcRe  = regexp.MustCompile(`\bARC\s+[AB]\d`)
+	amdIntegratedVegaRe = regexp.MustCompile(`\bVEGA\s*(3|6|7|8|9|10|11)\b`)
+	amdIntegratedAPURe  = regexp.MustCompile(`\b(660|680|740|760|780|840|860|880|890)M\b`)
 )
 
 func DetectGPUs() []GPU {
@@ -15,15 +22,13 @@ func DetectGPUs() []GPU {
 	if len(gpus) == 0 {
 		return nil
 	}
-	primary := -1
-	for i, g := range gpus {
-		if g.Architecture != "unknown" && g.Architecture != "other-intel" {
+	primary := 0
+	bestRank := gpuRank(gpus[0])
+	for i := 1; i < len(gpus); i++ {
+		if r := gpuRank(gpus[i]); r > bestRank {
+			bestRank = r
 			primary = i
-			break
 		}
-	}
-	if primary < 0 {
-		primary = 0
 	}
 	for i := range gpus {
 		gpus[i].Primary = i == primary
@@ -32,13 +37,61 @@ func DetectGPUs() []GPU {
 	return gpus
 }
 
+func gpuRank(g GPU) int {
+	if isDiscreteGPU(g) {
+		switch g.Architecture {
+		case "rtx", "rdna4", "rdna1-3", "intel-arc":
+			return 4
+		case "gtx", "other-nvidia", "other-amd":
+			return 3
+		default:
+			return 2
+		}
+	}
+	if g.Architecture != "unknown" && g.Architecture != "other-intel" {
+		return 1
+	}
+	return 0
+}
+
+func isDiscreteGPU(g GPU) bool {
+	u := strings.ToUpper(g.Name)
+	switch g.Vendor {
+	case "NVIDIA":
+		return true
+	case "Intel":
+		if intelDiscreteArcRe.MatchString(u) {
+			return true
+		}
+		if g.Architecture == "intel-arc" && !strings.Contains(u, "ARC GRAPHICS") && !strings.Contains(u, "IRIS") && !strings.Contains(u, "UHD") {
+			return true
+		}
+		return false
+	case "AMD":
+		if amdIntegratedVegaRe.MatchString(u) || amdIntegratedAPURe.MatchString(u) {
+			return false
+		}
+		if strings.Contains(u, "RADEON GRAPHICS") {
+			return false
+		}
+		if strings.Contains(u, "RX ") || strings.Contains(u, "RADEON PRO") || strings.Contains(u, "FIREPRO") ||
+			strings.Contains(u, "VEGA 56") || strings.Contains(u, "VEGA 64") {
+			return true
+		}
+		return g.Architecture == "rdna4" || g.Architecture == "rdna1-3"
+	}
+	return false
+}
+
 func detectViaLspci() []GPU {
 	bin, err := exec.LookPath("lspci")
 	if err != nil {
 		return nil
 	}
+	useMM := true
 	out, err := exec.Command(bin, "-mm").Output()
 	if err != nil {
+		useMM = false
 		out, err = exec.Command(bin).Output()
 		if err != nil {
 			return nil
@@ -46,14 +99,28 @@ func detectViaLspci() []GPU {
 	}
 	var gpus []GPU
 	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, "VGA compatible controller") &&
-			!strings.Contains(line, "3D controller") &&
-			!strings.Contains(line, "Display controller") {
-			continue
-		}
-		name := gpuNameFromLine(line)
-		if name == "" {
-			continue
+		var name string
+		if useMM {
+			class, vendor, device, ok := parseLspciMM(line)
+			if !ok || !isDisplayClass(class) {
+				continue
+			}
+			name = strings.TrimSpace(device)
+			if name == "" {
+				continue
+			}
+			// Keep vendor hint if device token alone omits it.
+			if vendorOf(name) == "Unknown" && vendor != "" {
+				name = strings.TrimSpace(vendor + " " + name)
+			}
+		} else {
+			if !isDisplayClass(line) {
+				continue
+			}
+			name = gpuNameFromLine(line)
+			if name == "" {
+				continue
+			}
 		}
 		gpus = append(gpus, GPU{
 			Name:         name,
@@ -62,6 +129,45 @@ func detectViaLspci() []GPU {
 		})
 	}
 	return gpus
+}
+
+func isDisplayClass(s string) bool {
+	return strings.Contains(s, "VGA compatible controller") ||
+		strings.Contains(s, "3D controller") ||
+		strings.Contains(s, "Display controller")
+}
+
+func parseLspciMM(line string) (class, vendor, device string, ok bool) {
+	var tokens []string
+	i := 0
+	for i < len(line) && len(tokens) < 3 {
+		for i < len(line) && line[i] != '"' {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		i++ // skip opening quote
+		var b strings.Builder
+		for i < len(line) {
+			c := line[i]
+			i++
+			if c == '\\' && i < len(line) {
+				b.WriteByte(line[i])
+				i++
+				continue
+			}
+			if c == '"' {
+				break
+			}
+			b.WriteByte(c)
+		}
+		tokens = append(tokens, b.String())
+	}
+	if len(tokens) < 3 {
+		return "", "", "", false
+	}
+	return tokens[0], tokens[1], tokens[2], true
 }
 
 func gpuNameFromLine(line string) string {
@@ -106,10 +212,47 @@ func detectViaSysfs() []GPU {
 		}
 		g := GPU{Name: vendorName(vendor) + " GPU " + device}
 		g.Vendor = vendorName(vendor)
-		g.Architecture = "unknown"
+		g.Architecture = sysfsArch(vendor, device)
 		gpus = append(gpus, g)
 	}
 	return gpus
+}
+
+func sysfsArch(vendor, device string) string {
+	dev := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(device), "0x"))
+	switch strings.ToLower(strings.TrimSpace(vendor)) {
+	case "0x10de":
+		switch {
+		case strings.HasPrefix(dev, "1e"), strings.HasPrefix(dev, "1f"),
+			strings.HasPrefix(dev, "22"), strings.HasPrefix(dev, "24"),
+			strings.HasPrefix(dev, "25"), strings.HasPrefix(dev, "26"),
+			strings.HasPrefix(dev, "27"), strings.HasPrefix(dev, "28"),
+			strings.HasPrefix(dev, "2b"), strings.HasPrefix(dev, "2c"),
+			strings.HasPrefix(dev, "2d"):
+			return "rtx"
+		}
+		return "other-nvidia"
+	case "0x1002":
+		switch {
+		case strings.HasPrefix(dev, "755"), strings.HasPrefix(dev, "759"):
+			return "rdna4"
+		case strings.HasPrefix(dev, "744"), strings.HasPrefix(dev, "747"), strings.HasPrefix(dev, "748"),
+			strings.HasPrefix(dev, "73a"), strings.HasPrefix(dev, "73b"), strings.HasPrefix(dev, "73d"),
+			strings.HasPrefix(dev, "73e"), strings.HasPrefix(dev, "73f"), strings.HasPrefix(dev, "731"),
+			strings.HasPrefix(dev, "734"):
+			return "rdna1-3"
+		}
+		return "other-amd"
+	case "0x8086":
+		switch {
+		case strings.HasPrefix(dev, "569"), strings.HasPrefix(dev, "56a"),
+			strings.HasPrefix(dev, "56b"), strings.HasPrefix(dev, "56c"),
+			strings.HasPrefix(dev, "e20"), strings.HasPrefix(dev, "e21"):
+			return "intel-arc"
+		}
+		return "other-intel"
+	}
+	return "unknown"
 }
 
 func readFileOr(path, def string) string {

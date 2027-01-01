@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -612,7 +613,7 @@ func TestCatalogPageFilteredModes(t *testing.T) {
 	path := writeCatalog(t, dir, "modes.json", `{"name":"Mix","downloads":[
 		{"title":"Torrent Game","uris":["magnet:?xt=urn:btih:1"]},
 		{"title":"API Game","uris":["https://gofile.io/d/abc"]},
-		{"title":"Browser Game","uris":["https://megadb.net/a","https://bzzhr.to/b"]},
+		{"title":"Browser Game","uris":["https://megadb.net/a","https://datanodes.to/b"]},
 		{"title":"Hybrid Game","uris":["magnet:?xt=urn:btih:2","https://pixeldrain.com/u/p1"]}
 	]}`)
 	store := NewStore(filepath.Join(dir, "config"), filepath.Join(dir, "data"))
@@ -631,5 +632,198 @@ func TestCatalogPageFilteredModes(t *testing.T) {
 	auto, atotal, _ := store.CatalogPageFiltered("", "", "auto", 0, 60)
 	if atotal != 3 || len(auto) != 3 {
 		t.Fatalf("auto filter = %+v total %d", auto, atotal)
+	}
+}
+
+func TestStoreAddRemoveDoNotMutateOnWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config")
+	data := filepath.Join(dir, "data")
+	store := NewStore(cfg, data)
+	src, err := store.Add("Good", "https://packs.example.com/good.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(store.cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.cachePath(src), []byte(`[]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Replace sources.json with a directory so atomicfile.Write fails.
+	if err := os.Remove(store.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(store.path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Add("Bad", "https://packs.example.com/bad.json"); err == nil {
+		t.Fatal("expected Add to fail when writeList fails")
+	}
+	if got := store.List(); len(got) != 1 || got[0].URL != src.URL {
+		t.Fatalf("failed Add mutated in-memory list: %+v", got)
+	}
+
+	if err := store.Remove(src.URL); err == nil {
+		t.Fatal("expected Remove to fail when writeList fails")
+	}
+	if got := store.List(); len(got) != 1 || got[0].URL != src.URL {
+		t.Fatalf("failed Remove mutated in-memory list: %+v", got)
+	}
+	if _, err := os.Stat(store.cachePath(src)); err != nil {
+		t.Fatalf("failed Remove deleted cache file: %v", err)
+	}
+}
+
+func TestFetchManifestRejectsOversizedCatalog(t *testing.T) {
+	orig := maxManifestBytes
+	maxManifestBytes = 64
+	t.Cleanup(func() { maxManifestBytes = orig })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"games":[{"id":"a","title":"` + strings.Repeat("x", 100) + `"}]}`))
+	}))
+	defer srv.Close()
+
+	if _, err := FetchManifest(context.Background(), srv.URL); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized manifest error, got %v", err)
+	}
+}
+
+func TestStoreFetchReturnsCacheWriteErrorAndKeepsCatalog(t *testing.T) {
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"g1","title":"One","download_options":[{"uris":["magnet:?xt=urn:btih:1"]}]}]`))
+	}))
+	defer srv.Close()
+
+	store := NewStore(filepath.Join(dir, "config"), filepath.Join(dir, "data"))
+	src, err := store.Add("Pack", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Catalog(); len(got) != 1 {
+		t.Fatalf("expected 1 cached game, got %+v", got)
+	}
+	// Make the cache path a directory so atomicfile.Write fails.
+	cp := store.cachePath(src)
+	if err := os.Remove(cp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Fetch(context.Background(), src); err == nil {
+		t.Fatal("expected Fetch to return cache write error")
+	}
+	// Catalog must not have been invalidated when the cache write failed.
+	store.mu.Lock()
+	ready := store.catalogReady
+	store.mu.Unlock()
+	if !ready {
+		t.Fatal("Fetch invalidated catalog cache despite cache write failure")
+	}
+}
+
+func TestGamesFromHydraLinksNonASCIIUniqueKeys(t *testing.T) {
+	data := []byte(`{
+		"name": "JP",
+		"downloads": [
+			{"title": "ドラゴンボール", "uris": ["magnet:?xt=urn:btih:1"]},
+			{"title": "ファイナルファンタジー", "uris": ["magnet:?xt=urn:btih:2"]}
+		]
+	}`)
+	mf, err := parseManifest(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mf.Games) != 2 {
+		t.Fatalf("non-ASCII games collapsed into %d entry: %+v", len(mf.Games), mf.Games)
+	}
+	if mf.Games[0].ID == mf.Games[1].ID {
+		t.Fatalf("non-ASCII games share ID %q", mf.Games[0].ID)
+	}
+}
+
+func TestCleanURIsDecodesHTMLEntitiesAndHydraFields(t *testing.T) {
+	data := []byte(`{
+		"name": "HydraPack",
+		"downloads": [
+			{
+				"title": "Action Game (2024)",
+				"uris": ["magnet:?xt=urn:btih:abc&#038;dn=Action"],
+				"filePassword": "pw123",
+				"defaultCommandArgs": "-dx11 -windowed",
+				"tags": ["repack", "multi"],
+				"shop": "steam",
+				"objectId": "99999"
+			}
+		]
+	}`)
+	mf, err := parseManifest(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := mf.Games[0].Options[0]
+	if opt.URIs[0] != "magnet:?xt=urn:btih:abc&dn=Action" {
+		t.Fatalf("HTML entities not decoded: %q", opt.URIs[0])
+	}
+	if opt.FilePassword != "pw123" || opt.DefaultCommandArgs != "-dx11 -windowed" || len(opt.Tags) != 2 || opt.Shop != "steam" || opt.ObjectID != "99999" {
+		t.Fatalf("extended HydraLinks fields missing: %+v", opt)
+	}
+}
+
+func TestValidateLocationNormalizationAndTitleYears(t *testing.T) {
+	got, err := validateLocation("https://github.com/owner/repo/blob/main/sources.json?utm_source=x&fbclid=1&keep=yes#frag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "https://raw.githubusercontent.com/owner/repo/main/sources.json?keep=yes" {
+		t.Fatalf("normalized github url = %q", got)
+	}
+
+	got2, err := validateLocation("https://example.com/feed.json/?gclid=1&si=2&ref=3&ref_src=4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2 != "https://example.com/feed.json" {
+		t.Fatalf("normalized tracking url = %q", got2)
+	}
+
+	if titleKey("Resident Evil 4 (2005)") == titleKey("Resident Evil 4 (2023)") {
+		t.Fatalf("release years should NOT collapse together: %q", titleKey("Resident Evil 4 (2005)"))
+	}
+	if titleKey("Game (v1.2)") != titleKey("Game [FitGirl Repack]") {
+		t.Fatalf("edition/repack tags should still strip: %q vs %q", titleKey("Game (v1.2)"), titleKey("Game [FitGirl Repack]"))
+	}
+}
+
+func TestFetchManifestSendsUAAndLimitsLocalFile(t *testing.T) {
+	var gotUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		_, _ = w.Write([]byte(`[{"id":"g1","title":"One","download_options":[{"uris":["https://x/1.zip"]}]}]`))
+	}))
+	defer srv.Close()
+	if _, err := FetchManifest(context.Background(), srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotUA, "Mozilla/5.0") {
+		t.Fatalf("FetchManifest did not send browser UA: %q", gotUA)
+	}
+
+	orig := maxManifestBytes
+	maxManifestBytes = 32
+	t.Cleanup(func() { maxManifestBytes = orig })
+	local := filepath.Join(t.TempDir(), "big.json")
+	if err := os.WriteFile(local, []byte(`{"games":[{"title":"`+strings.Repeat("x", 100)+`"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FetchManifest(context.Background(), local); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized local manifest error, got %v", err)
 	}
 }

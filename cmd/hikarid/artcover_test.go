@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -164,5 +166,40 @@ func TestArtworkCoverLookupFailureRetries(t *testing.T) {
 	}
 	if res.Path == "" || lookups != 2 {
 		t.Fatalf("retry cover = %+v, lookups %d", res, lookups)
+	}
+}
+
+// Regression: setArtCover used to unlock d.artCoverMu before calling
+// atomicfile.Write, letting an older snapshot overwrite a newer one on disk.
+func TestSetArtCoverConcurrentWritesDoNotLoseEntries(t *testing.T) {
+	d, _ := startDaemon(t)
+	const n = 24
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			title := fmt.Sprintf("Concurrent Game %d", i)
+			url := fmt.Sprintf("https://example.test/cover-%d.jpg", i)
+			if err := d.setArtCover(title, url); err != nil {
+				t.Errorf("setArtCover(%q): %v", title, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// Force a reload from artwork-covers.json on disk.
+	d.artCoverMu.Lock()
+	d.artCovers = nil
+	d.artCoversReady = false
+	d.artCoverMu.Unlock()
+
+	for i := 0; i < n; i++ {
+		title := fmt.Sprintf("Concurrent Game %d", i)
+		want := fmt.Sprintf("https://example.test/cover-%d.jpg", i)
+		entry, ok := d.artCoverEntryFor(title)
+		if !ok || entry.URL != want {
+			t.Fatalf("missing or wrong persisted cover for %q: %+v (ok=%v)", title, entry, ok)
+		}
 	}
 }

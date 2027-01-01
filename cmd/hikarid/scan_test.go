@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"hikari/internal/api"
+	"hikari/internal/config"
 	"hikari/internal/library"
 )
 
@@ -203,5 +208,40 @@ func TestHubcapToggleDefaultsOffAndPersists(t *testing.T) {
 	}
 	if !statusRes.HubcapEnabled {
 		t.Fatal("daemon.status did not reflect hubcap_enabled=true")
+	}
+}
+
+// Regression: concurrent scan.set calls released scanMu before SaveSettings,
+// allowing an older snapshot to overwrite a newer one on disk.
+func TestScanSetConcurrentNoRace(t *testing.T) {
+	d, _ := startDaemon(t)
+	srv := api.NewServer(d.log)
+	d.registerScan(srv)
+	sources := []string{"steam", "heroic", "legendary", "twintail", "lutris", "bottles", "hubcap"}
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		src := sources[i%len(sources)]
+		enabled := i%2 == 0
+		wg.Add(1)
+		go func(s string, en bool) {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"source": s, "enabled": en})
+			if _, err := srv.Invoke(context.Background(), "scan.set", raw); err != nil {
+				t.Errorf("scan.set(%s, %v): %v", s, en, err)
+			}
+		}(src, enabled)
+	}
+	wg.Wait()
+
+	saved, err := config.LoadSettings(d.paths)
+	if err != nil {
+		t.Fatalf("saved settings.toml unreadable: %v", err)
+	}
+	d.scanMu.Lock()
+	live := d.settings
+	d.scanMu.Unlock()
+	if saved.Scan != live.Scan || saved.Library.ImportHeroic != live.Library.ImportHeroic {
+		t.Fatalf("persisted scan settings drifted from live state: saved=%+v (heroic=%v) live=%+v (heroic=%v)",
+			saved.Scan, saved.Library.ImportHeroic, live.Scan, live.Library.ImportHeroic)
 	}
 }

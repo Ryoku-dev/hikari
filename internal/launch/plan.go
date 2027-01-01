@@ -15,16 +15,18 @@ import (
 )
 
 type Plan struct {
-	Argv       []string                        `json:"argv"`
-	Env        map[string]string               `json:"env"`
-	Cwd        string                          `json:"cwd,omitempty"`
-	Exe        string                          `json:"exe,omitempty"`
-	Engine     string                          `json:"engine"`
-	WineType   string                          `json:"wine_type"`
-	Diagnostic bool                            `json:"diagnostic,omitempty"`
-	Prepare    func(ctx context.Context) error `json:"-"`
-	Prefix     string                          `json:"-"`
-	Sidecars   []Sidecar                       `json:"sidecars,omitempty"`
+	Argv         []string                        `json:"argv"`
+	Env          map[string]string               `json:"env"`
+	Cwd          string                          `json:"cwd,omitempty"`
+	Exe          string                          `json:"exe,omitempty"`
+	Engine       string                          `json:"engine"`
+	WineType     string                          `json:"wine_type"`
+	Diagnostic   bool                            `json:"diagnostic,omitempty"`
+	BeforeScript string                          `json:"before_script,omitempty"`
+	AfterScript  string                          `json:"after_script,omitempty"`
+	Prepare      func(ctx context.Context) error `json:"-"`
+	Prefix       string                          `json:"-"`
+	Sidecars     []Sidecar                       `json:"sidecars,omitempty"`
 }
 
 type Sidecar struct {
@@ -57,7 +59,12 @@ type Options struct {
 }
 
 func Build(game library.Game, settings config.GameSettings, paths config.Paths, eng *engine.Manager, opts Options) (*Plan, error) {
-	plan := &Plan{Engine: game.Runner, Diagnostic: opts.Diagnostic}
+	plan := &Plan{
+		Engine:       game.Runner,
+		Diagnostic:   opts.Diagnostic,
+		BeforeScript: strings.TrimSpace(settings.BeforeScript),
+		AfterScript:  strings.TrimSpace(settings.AfterScript),
+	}
 
 	native := isNative(game)
 	if native {
@@ -88,16 +95,51 @@ func Build(game library.Game, settings config.GameSettings, paths config.Paths, 
 		env["GAMEID"] = opts.UmuID
 	}
 	SetupEnvVars(settings, game.InstallPath, env)
+	var userDLLOverride string
+	hasUserDLLOverride := false
+	userKeys := make(map[string]bool, len(settings.Environment))
+	for _, e := range settings.Environment {
+		if e.Key == "" {
+			continue
+		}
+		if strings.EqualFold(e.Key, "WINEDLLOVERRIDES") {
+			userDLLOverride = strings.Trim(e.Value, `"'`)
+			hasUserDLLOverride = true
+			if e.Key != "WINEDLLOVERRIDES" {
+				delete(env, e.Key)
+			}
+			continue
+		}
+		userKeys[e.Key] = true
+	}
+	if hasUserDLLOverride {
+		env["WINEDLLOVERRIDES"] = userDLLOverride
+	}
 	if !native {
 		wineEnv, err := SetupWineEnvVars(settings, plan.WineType, game.ID, userHomeDir())
 		if err != nil {
 			return nil, err
 		}
 		for k, v := range wineEnv {
+			if strings.EqualFold(k, "WINEDLLOVERRIDES") {
+				env[k] = v
+				continue
+			}
+			if userKeys[k] {
+				continue
+			}
 			env[k] = v
 		}
 		SetupWineLibEnv(settings, plan.WineType, wineBin, env)
 		MergeDLLOverrides(env, opts.ModOverrides)
+		if gamescopeActive(settings) && !gamescopeExposesWayland(settings) {
+			if !userKeys["PROTON_ENABLE_WAYLAND"] {
+				delete(env, "PROTON_ENABLE_WAYLAND")
+			}
+			if !userKeys["PROTON_ENABLE_HDR"] {
+				delete(env, "PROTON_ENABLE_HDR")
+			}
+		}
 		if settings.EacRuntime {
 			env["PROTON_EAC_RUNTIME"] = filepath.Join(paths.DataDir, "runtimes", "eac_runtime")
 		}
@@ -109,6 +151,16 @@ func Build(game library.Game, settings config.GameSettings, paths config.Paths, 
 	if e, ok := engineForRunner(game.Runner); ok {
 		for k, v := range engine.EnvFor(e, paths) {
 			env[k] = v
+		}
+		if dir := strings.TrimSpace(game.Metadata["engine_config_dir"]); dir != "" {
+			switch game.Store {
+			case library.StoreEpic:
+				env["LEGENDARY_CONFIG_PATH"] = dir
+			case library.StoreGOG:
+				env["GOGDL_CONFIG_PATH"] = dir
+			case library.StoreAmazon:
+				env["NILE_CONFIG_PATH"] = dir
+			}
 		}
 	}
 	if opts.Diagnostic {
@@ -177,7 +229,11 @@ func Build(game library.Game, settings config.GameSettings, paths config.Paths, 
 			engine.LegendaryLaunchArgs(launchID, extra, wineFlag, wineBin, overrideExe, settings.Language, settings.OfflineMode)...)
 	case library.RunnerGogdl:
 		plan.Argv = []string{bin}
-		plan.Argv = append(plan.Argv, engine.GogdlAuthHeader(filepath.Join(paths.EngineGOG, "auth.json"))...)
+		authPath := filepath.Join(paths.EngineGOG, "auth.json")
+		if auth := strings.TrimSpace(game.Metadata["gog_auth_config"]); auth != "" {
+			authPath = auth
+		}
+		plan.Argv = append(plan.Argv, engine.GogdlAuthHeader(authPath)...)
 		var wineFlag string
 		if !native {
 			switch plan.WineType {

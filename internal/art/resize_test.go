@@ -173,3 +173,64 @@ func TestScaledWritesAtomically(t *testing.T) {
 	default:
 	}
 }
+
+// Regression: without a vendored WebP decoder, Scaled failed on .webp covers
+// instead of falling back to the original file path.
+func TestScaledFallsBackOnWebP(t *testing.T) {
+	dir := t.TempDir()
+	cache := New(dir)
+	webpHeader := append([]byte("RIFF\x24\x00\x00\x00WEBP"), make([]byte, 24)...)
+
+	extPath := filepath.Join(dir, "cover.webp")
+	if err := os.WriteFile(extPath, webpHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cache.Scaled(extPath, 200)
+	if err != nil || got != extPath {
+		t.Fatalf("Scaled(.webp) = %q, %v; want %q, nil", got, err, extPath)
+	}
+
+	sniffPath := filepath.Join(dir, "cover.jpg")
+	if err := os.WriteFile(sniffPath, webpHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err = cache.Scaled(sniffPath, 200)
+	if err != nil || got != sniffPath {
+		t.Fatalf("Scaled(webp bytes in .jpg) = %q, %v; want %q, nil", got, err, sniffPath)
+	}
+
+	corrupt := filepath.Join(dir, "broken.jpg")
+	if err := os.WriteFile(corrupt, []byte("not an image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Scaled(corrupt, 200); err == nil {
+		t.Fatal("expected corrupt non-webp file to still fail")
+	}
+}
+
+func TestCachedScaledReturnsIndexedOrNarrowPath(t *testing.T) {
+	dir := t.TempDir()
+	cache := New(dir)
+
+	large := filepath.Join(dir, "large.jpg")
+	writeJPEG(t, large, 600, 900)
+	if got := cache.CachedScaled(large, 400); got != "" {
+		t.Fatalf("CachedScaled before scaling = %q, want empty", got)
+	}
+	scaled, err := cache.Scaled(large, 400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.CachedScaled(large, 400); got != scaled {
+		t.Fatalf("CachedScaled after scaling = %q, want %q", got, scaled)
+	}
+
+	small := filepath.Join(dir, "small.jpg")
+	writeJPEG(t, small, 200, 300)
+	if _, err := cache.Scaled(small, 400); err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.CachedScaled(small, 400); got != small {
+		t.Fatalf("CachedScaled for narrow image = %q, want %q", got, small)
+	}
+}

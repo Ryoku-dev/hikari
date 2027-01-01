@@ -1,6 +1,11 @@
 package config
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestStateEntryReturnsASnapshot(t *testing.T) {
 	st, err := LoadState(testPaths(t))
@@ -70,5 +75,61 @@ func TestStateEntrySnapshotCopiesSettings(t *testing.T) {
 	}
 	if fresh.Settings.Gamescope == nil || fresh.Settings.Gamescope.GameWidth != "1920" {
 		t.Fatalf("snapshot shares the Gamescope pointer with the store: %+v", fresh.Settings.Gamescope)
+	}
+}
+
+// Regression: callers need ErrCorruptState to distinguish invalid JSON from
+// non-JSON read failures (such as permission errors or a directory path) so
+// they do not quarantine valid state files on transient I/O errors.
+func TestLoadStateDistinguishesCorruptFromReadError(t *testing.T) {
+	paths := testPaths(t)
+	if err := os.MkdirAll(filepath.Dir(paths.State), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.State, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadState(paths); !errors.Is(err, ErrCorruptState) {
+		t.Fatalf("corrupt JSON error = %v, want ErrCorruptState", err)
+	}
+
+	readErrPaths := testPaths(t)
+	if err := os.MkdirAll(readErrPaths.State, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadState(readErrPaths)
+	if err == nil {
+		t.Fatal("expected read error for directory state path")
+	}
+	if errors.Is(err, ErrCorruptState) {
+		t.Fatalf("non-JSON read error must not match ErrCorruptState: %v", err)
+	}
+}
+
+func TestStateSnapshotReturnsValues(t *testing.T) {
+	st, err := LoadState(testPaths(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateEntry("epic", "one", func(e *GameEntry) {
+		e.Favorite = true
+		e.PlayCount = 3
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutEntry("epic", "nilentry", nil); err != nil {
+		t.Fatal(err)
+	}
+	snap := st.Snapshot()
+	if len(snap) != 1 {
+		t.Fatalf("Snapshot len = %d, want 1 (nil entries omitted)", len(snap))
+	}
+	got, ok := snap[GameKey("epic", "one")]
+	if !ok || !got.Favorite || got.PlayCount != 3 {
+		t.Fatalf("Snapshot entry = %+v (ok=%v)", got, ok)
+	}
+	got.PlayCount = 99
+	if fresh := st.Entry("epic", "one"); fresh.PlayCount != 3 {
+		t.Fatalf("mutating Snapshot value affected store: %+v", fresh)
 	}
 }

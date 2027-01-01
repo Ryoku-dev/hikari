@@ -1,14 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,7 +147,9 @@ func awaitProgress(t *testing.T, client *api.Client, state string) {
 }
 
 func TestArtworkLocalFillsAsync(t *testing.T) {
+	var hits atomic.Int32
 	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		w.Write([]byte("fake-jpeg-bytes"))
 	}))
 	defer imgSrv.Close()
@@ -149,7 +157,7 @@ func TestArtworkLocalFillsAsync(t *testing.T) {
 	d, client := startDaemon(t)
 	d.art = art.NewWithGetter(filepath.Join(t.TempDir(), "art"), &loopbackGetter{base: imgSrv.URL})
 
-	if err := client.Subscribe("library.changed"); err != nil {
+	if err := client.Subscribe("library.changed", "artwork.updated"); err != nil {
 		t.Fatal(err)
 	}
 	var res struct {
@@ -164,21 +172,182 @@ func TestArtworkLocalFillsAsync(t *testing.T) {
 	if res.Games[0].ArtworkLocal.Cover != "" {
 		t.Fatal("first list should have no local artwork yet")
 	}
-	params, err := client.AwaitEvent("library.changed", 5*time.Second)
+	// library.list must never trigger background downloads or library.changed.
+	if _, err := client.AwaitEvent("library.changed", 150*time.Millisecond); err == nil {
+		t.Fatal("library.list must not publish library.changed for artwork")
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("library.list triggered %d artwork downloads, want 0", hits.Load())
+	}
+
+	// On-demand artwork.covers returns {} immediately and fetches asynchronously.
+	var coversRes struct {
+		Covers map[string]string `json:"covers"`
+	}
+	if err := client.Call("artwork.covers", map[string]any{
+		"games": []map[string]any{{"store": "epic", "id": res.Games[0].ID}},
+	}, &coversRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(coversRes.Covers) != 0 {
+		t.Fatalf("expected empty covers on first request, got %+v", coversRes.Covers)
+	}
+	params, err := client.AwaitEvent("artwork.updated", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var ev struct {
-		Store string `json:"store"`
+		Covers map[string]string `json:"covers"`
 	}
-	if json.Unmarshal(params, &ev) != nil || ev.Store != "epic" {
-		t.Fatalf("bad library.changed: %s", params)
+	if err := json.Unmarshal(params, &ev); err != nil {
+		t.Fatalf("bad artwork.updated: %s (%v)", params, err)
+	}
+	key := "epic/" + res.Games[0].ID
+	if ev.Covers[key] == "" || !strings.HasSuffix(ev.Covers[key], ".jpg") {
+		t.Fatalf("artwork.updated missing %s: %+v", key, ev.Covers)
+	}
+	if _, err := client.AwaitEvent("library.changed", 100*time.Millisecond); err == nil {
+		t.Fatal("artwork.covers must emit artwork.updated, never library.changed")
 	}
 	if err := client.Call("library.list", map[string]any{"store": "epic"}, &res); err != nil {
 		t.Fatal(err)
 	}
 	if res.Games[0].ArtworkLocal.Cover == "" || !strings.HasSuffix(res.Games[0].ArtworkLocal.Cover, ".jpg") {
 		t.Fatalf("artwork_local not filled: %+v", res.Games[0].ArtworkLocal)
+	}
+}
+
+type pathForwardGetter struct{ base string }
+
+func (g *pathForwardGetter) Do(req *http.Request) (*http.Response, error) {
+	return http.Get(g.base + req.URL.Path)
+}
+
+func makeJPEGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 0x80, A: 0xff})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestArtworkCoversScalesPortraitAndRespectsVariants(t *testing.T) {
+	portrait := makeJPEGBytes(t, 600, 900)
+	banner := makeJPEGBytes(t, 800, 450)
+	var squareHits, coverHits, logoHits atomic.Int32
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "square.jpg"):
+			squareHits.Add(1)
+			w.Write(portrait)
+		case strings.HasSuffix(r.URL.Path, "cover.jpg"):
+			coverHits.Add(1)
+			w.Write(banner)
+		case strings.HasSuffix(r.URL.Path, "logo.png"):
+			logoHits.Add(1)
+			w.Write(banner)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer imgSrv.Close()
+
+	d, client := startDaemon(t)
+	d.art = art.NewWithGetter(filepath.Join(t.TempDir(), "art"), &pathForwardGetter{base: imgSrv.URL})
+
+	metaDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "hikari", "engines", "legendary", "metadata")
+	meta := `{
+  "metadata": {
+    "title": "Portrait Game",
+    "keyImages": [
+      {"type": "DieselGameBox", "url": "https://cdn.example.test/p/cover.jpg"},
+      {"type": "DieselGameBoxTall", "url": "https://cdn.example.test/p/square.jpg"},
+      {"type": "DieselGameBoxLogo", "url": "https://cdn.example.test/p/logo.png"}
+    ]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(metaDir, "portrait.json"), []byte(meta), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Subscribe("artwork.updated"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Request variant "cover" twice concurrently — must fetch only Square once
+	// and never touch Cover or Logo.
+	var r1, r2 struct {
+		Covers map[string]string `json:"covers"`
+	}
+	req := map[string]any{"games": []map[string]any{{"store": "epic", "id": "portrait", "variant": "cover"}}}
+	if err := client.Call("artwork.covers", req, &r1); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("artwork.covers", req, &r2); err != nil {
+		t.Fatal(err)
+	}
+	params, err := client.AwaitEvent("artwork.updated", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev struct {
+		Covers map[string]string `json:"covers"`
+	}
+	if err := json.Unmarshal(params, &ev); err != nil {
+		t.Fatal(err)
+	}
+	got := ev.Covers["epic/portrait"]
+	if !strings.HasSuffix(got, "-w400.jpg") {
+		t.Fatalf("cover thumbnail = %q, want -w400.jpg", got)
+	}
+	if squareHits.Load() != 1 || coverHits.Load() != 0 || logoHits.Load() != 0 {
+		t.Fatalf("hits square=%d cover=%d logo=%d; want 1, 0, 0", squareHits.Load(), coverHits.Load(), logoHits.Load())
+	}
+
+	// Warm repeat returns the scaled path immediately.
+	if err := client.Call("artwork.covers", req, &r1); err != nil {
+		t.Fatal(err)
+	}
+	if r1.Covers["epic/portrait"] != got {
+		t.Fatalf("warm artwork.covers = %+v, want %q", r1.Covers, got)
+	}
+
+	// Variant "banner" fetches only Cover and returns the unscaled original.
+	breq := map[string]any{"games": []map[string]any{{"store": "epic", "id": "portrait", "variant": "banner"}}}
+	if err := client.Call("artwork.covers", breq, &r1); err != nil {
+		t.Fatal(err)
+	}
+	bparams, err := client.AwaitEvent("artwork.updated", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(bparams, &ev); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ev.Covers["epic/portrait"], "-w400") || ev.Covers["epic/portrait"] == "" {
+		t.Fatalf("banner path = %q, want unscaled cover", ev.Covers["epic/portrait"])
+	}
+	if coverHits.Load() != 1 || logoHits.Load() != 0 {
+		t.Fatalf("banner hits cover=%d logo=%d; want 1, 0", coverHits.Load(), logoHits.Load())
+	}
+
+	// Batch larger than 64 is capped without error.
+	big := make([]map[string]any, 80)
+	for i := range big {
+		big[i] = map[string]any{"store": "epic", "id": fmt.Sprintf("missing-%d", i)}
+	}
+	big[0] = map[string]any{"store": "epic", "id": "portrait", "variant": "cover"}
+	if err := client.Call("artwork.covers", map[string]any{"games": big}, &r1); err != nil {
+		t.Fatal(err)
+	}
+	if r1.Covers["epic/portrait"] != got {
+		t.Fatalf("capped batch dropped first entry: %+v", r1.Covers)
 	}
 }
 
@@ -527,5 +696,53 @@ func TestLaunchRunningAndStopEndToEnd(t *testing.T) {
 	}
 	if len(running.Games) != 0 {
 		t.Fatalf("stopped game still listed: %+v", running)
+	}
+}
+
+// Regression: newDaemon used to rename state.json to .corrupt on any read
+// error, not just corrupt JSON.
+func TestNewDaemonOnlyQuarantinesCorruptState(t *testing.T) {
+	// 1. Corrupt JSON is moved aside to state.json.corrupt.
+	cfg1 := t.TempDir()
+	data1 := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg1)
+	t.Setenv("XDG_DATA_HOME", data1)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("HIKARI_HEROIC_CONFIG", filepath.Join(cfg1, "heroic-absent"))
+	stateDir1 := filepath.Join(data1, "hikari")
+	if err := os.MkdirAll(stateDir1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	statePath1 := filepath.Join(stateDir1, "state.json")
+	if err := os.WriteFile(statePath1, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newDaemon(discardLogger(), true); err != nil {
+		t.Fatalf("newDaemon should recover from corrupt JSON: %v", err)
+	}
+	if _, err := os.Stat(statePath1 + ".corrupt"); err != nil {
+		t.Fatalf("corrupt state.json was not quarantined: %v", err)
+	}
+
+	// 2. Non-JSON read error (directory at state.json) returns an error and
+	// does NOT move state.json aside to .corrupt.
+	cfg2 := t.TempDir()
+	data2 := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg2)
+	t.Setenv("XDG_DATA_HOME", data2)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("HIKARI_HEROIC_CONFIG", filepath.Join(cfg2, "heroic-absent"))
+	statePath2 := filepath.Join(data2, "hikari", "state.json")
+	if err := os.MkdirAll(statePath2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newDaemon(discardLogger(), true); err == nil {
+		t.Fatal("newDaemon must return an error on non-JSON read failure")
+	}
+	if _, err := os.Stat(statePath2 + ".corrupt"); err == nil {
+		t.Fatal("non-JSON read failure must not rename state.json to .corrupt")
+	}
+	if _, err := os.Stat(statePath2); err != nil {
+		t.Fatalf("state.json path disappeared after read error: %v", err)
 	}
 }

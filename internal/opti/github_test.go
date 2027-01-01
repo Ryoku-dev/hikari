@@ -39,3 +39,82 @@ func TestDownloadAssetShortDigestDoesNotPanic(t *testing.T) {
 		t.Fatalf("error should name the short digest in full, got %v", err)
 	}
 }
+
+func TestDownloadRejectsTraversalTagAndEscapesURL(t *testing.T) {
+	m := NewLocalManager(t.TempDir(), NewGitHubClient())
+	for _, bad := range []string{"..", "../evil", "a/b", `a\b`, "."} {
+		if err := m.Download(context.Background(), bad, nil); err == nil {
+			t.Fatalf("Download accepted invalid tag %q", bad)
+		}
+		if err := m.Install(context.Background(), InstallOptions{Version: bad, InstallDir: t.TempDir()}, nil); err == nil {
+			t.Fatalf("Install accepted invalid tag %q", bad)
+		}
+	}
+
+	var gotRawPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRawPath = r.URL.EscapedPath()
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewGitHubClient()
+	c.base = srv.URL + "/releases"
+	_, _ = c.assetFor(context.Background(), "v1.0/beta")
+	if !strings.HasSuffix(gotRawPath, "/tags/v1.0%2Fbeta") {
+		t.Fatalf("escaped path = %q, want suffix /tags/v1.0%%2Fbeta", gotRawPath)
+	}
+}
+
+func TestDownloadAssetHTTPFallbackReportsStreamingProgress(t *testing.T) {
+	t.Setenv("HIKARI_RYOGET", "0")
+	payload := make([]byte, 256*1024)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	digest := "sha256:" + sha256Hex(payload)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/tags/"):
+			w.Write([]byte(`{"assets":[{"name":"Optiscaler_1.0.7z","browser_download_url":"` + srvURL(r) + `/asset","size":` + itoa(len(payload)) + `,"digest":"` + digest + `"}]}`))
+		case r.URL.Path == "/asset":
+			for off := 0; off < len(payload); off += 64 * 1024 {
+				end := off + 64*1024
+				if end > len(payload) {
+					end = len(payload)
+				}
+				_, _ = w.Write(payload[off:end])
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewGitHubClient()
+	c.base = srv.URL + "/releases"
+	var pcts []float64
+	if _, err := c.DownloadAsset(context.Background(), "v1.0", t.TempDir(), func(p Progress) {
+		if p.Percent != nil {
+			pcts = append(pcts, *p.Percent)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(pcts) < 3 {
+		t.Fatalf("expected streaming intermediate progress callbacks, got %v", pcts)
+	}
+	hasMid := false
+	for _, p := range pcts {
+		if p > 0 && p < 90 {
+			hasMid = true
+			break
+		}
+	}
+	if !hasMid {
+		t.Fatalf("expected at least one intermediate percent (0 < p < 90), got %v", pcts)
+	}
+}

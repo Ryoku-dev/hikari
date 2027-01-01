@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -80,5 +81,80 @@ func TestEnsureDaemonSpawnsOnceWhileTheChildLives(t *testing.T) {
 	waitFor(func() bool { return countLines() >= 2 }, "a retry after exit never spawned a new daemon")
 	if n := countLines(); n != 2 {
 		t.Fatalf("spawned %d daemons total, want 2", n)
+	}
+}
+
+func envMap(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func TestCleanDaemonEnvRestoresOriginalLDLibraryPath(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"HOME=/home/user",
+		"QT_PLUGIN_PATH=/tmp/.mount_hikari/usr/plugins",
+		"QML2_IMPORT_PATH=/tmp/.mount_hikari/usr/qml",
+		"QML_IMPORT_PATH=/tmp/.mount_hikari/usr/qml",
+		"LD_LIBRARY_PATH=/tmp/.mount_hikari/usr/lib:/opt/custom/lib",
+		"HIKARI_ORIG_LD_LIBRARY_PATH=/opt/custom/lib",
+		"HIKARI_ORIG_LD_LIBRARY_PATH_SET=1",
+	}
+	got := envMap(cleanDaemonEnv(in, "/tmp/.mount_hikari"))
+	want := map[string]string{
+		"PATH":            "/usr/bin",
+		"HOME":            "/home/user",
+		"LD_LIBRARY_PATH": "/opt/custom/lib",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleanDaemonEnv = %#v, want %#v", got, want)
+	}
+}
+
+func TestCleanDaemonEnvUnsetsOriginallyUnsetLDLibraryPath(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"QT_PLUGIN_PATH=/tmp/.mount_hikari/usr/plugins",
+		"QML2_IMPORT_PATH=/tmp/.mount_hikari/usr/qml",
+		"QML_IMPORT_PATH=/tmp/.mount_hikari/usr/qml",
+		"LD_LIBRARY_PATH=/tmp/.mount_hikari/usr/lib",
+		"HIKARI_ORIG_LD_LIBRARY_PATH=",
+		"HIKARI_ORIG_LD_LIBRARY_PATH_SET=0",
+	}
+	got := envMap(cleanDaemonEnv(in, "/tmp/.mount_hikari"))
+	want := map[string]string{
+		"PATH": "/usr/bin",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cleanDaemonEnv = %#v, want %#v", got, want)
+	}
+}
+
+func TestCleanDaemonEnvFallbackStripsAppImagePaths(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"QT_PLUGIN_PATH=/app/usr/plugins",
+		"LD_LIBRARY_PATH=/app/usr/lib:/tmp/.mount_xyz/usr/lib:/usr/local/lib",
+	}
+	got := envMap(cleanDaemonEnv(in, "/app"))
+	if got["LD_LIBRARY_PATH"] != "/usr/local/lib" {
+		t.Fatalf("LD_LIBRARY_PATH = %q, want /usr/local/lib", got["LD_LIBRARY_PATH"])
+	}
+	if _, ok := got["QT_PLUGIN_PATH"]; ok {
+		t.Fatalf("QT_PLUGIN_PATH leaked: %q", got["QT_PLUGIN_PATH"])
+	}
+
+	onlyAppImage := []string{
+		"PATH=/usr/bin",
+		"LD_LIBRARY_PATH=/app/usr/lib:/tmp/.mount_xyz/usr/lib",
+	}
+	got2 := envMap(cleanDaemonEnv(onlyAppImage, "/app"))
+	if _, ok := got2["LD_LIBRARY_PATH"]; ok {
+		t.Fatalf("LD_LIBRARY_PATH should be removed when empty after stripping, got %q", got2["LD_LIBRARY_PATH"])
 	}
 }

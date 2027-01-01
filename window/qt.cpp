@@ -50,6 +50,7 @@ public:
 signals:
     void response(int id, const QString &data, const QString &problem);
     void daemonEvent(const QString &name, const QString &data);
+    void activateRequested(const QString &page, const QString &link);
     void appearanceChanged();
 };
 
@@ -74,6 +75,21 @@ extern "C" void postEvent(char *name, char *json) {
         QMetaObject::invokeMethod(target, [target, key = QString::fromUtf8(name),
                                            data = QString::fromUtf8(json)] {
             emit target->daemonEvent(key, data);
+        }, Qt::QueuedConnection);
+    }
+}
+
+extern "C" void postActivate(char *page, char *link) {
+    std::lock_guard lock(receiverLock);
+    if (auto *target = receiver) {
+        QMetaObject::invokeMethod(target, [target, p = QString::fromUtf8(page),
+                                           l = QString::fromUtf8(link)] {
+            if (target->window) {
+                target->window->show();
+                target->window->raise();
+                target->window->requestActivate();
+            }
+            emit target->activateRequested(p, l);
         }, Qt::QueuedConnection);
     }
 }

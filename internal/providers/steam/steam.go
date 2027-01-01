@@ -130,14 +130,43 @@ var steamToolAppIDs = map[string]bool{
 
 // isSteamTool reports whether a manifest is a Proton build, a Steam runtime or
 // a redistributable rather than a game. Proton versions each get a fresh appid,
-// so the name prefix catches the ones the appid set does not know yet.
+// so the Proton pattern catches the ones the appid set does not know yet
+// without hiding real games whose titles begin with "Proton".
 func isSteamTool(appID, name string) bool {
 	if steamToolAppIDs[appID] {
 		return true
 	}
 	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, prefix := range []string{"proton", "steam linux runtime", "steamworks common redistributables", "steamvr"} {
+	if isProtonTool(lower) {
+		return true
+	}
+	for _, prefix := range []string{"steam linux runtime", "steamworks common redistributables", "steamvr"} {
 		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isProtonTool(lower string) bool {
+	if lower == "proton" {
+		return true
+	}
+	if strings.HasPrefix(lower, "proton-") {
+		return true
+	}
+	if !strings.HasPrefix(lower, "proton ") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(lower, "proton "))
+	if rest == "" {
+		return false
+	}
+	if rest[0] >= '0' && rest[0] <= '9' {
+		return true
+	}
+	for _, kw := range []string{"experimental", "hotfix", "next", "battleye", "easyanticheat", "ge", "cachyos", "bleeding"} {
+		if strings.HasPrefix(rest, kw) {
 			return true
 		}
 	}
@@ -257,6 +286,9 @@ func stateFlagsInstalled(value string) bool {
 }
 
 func LaunchOptions(hookDLL string) string {
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(hookDLL)), ".asi") {
+		return ""
+	}
 	base := strings.TrimSuffix(hookDLL, ".dll")
 	if base == "" {
 		base = "dxgi"

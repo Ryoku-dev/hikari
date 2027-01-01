@@ -372,4 +372,21 @@ TestCase {
         tryCompare(win, "routeKey", "store")
         win.close()
     }
+
+    function test_fileUrlEncodesSpecialCharsAndDoesNotDoublePrefix() {
+        compare(Frame.Hikari.fileUrl("/tmp/my game/cover #1?v=2%3.png"),
+                "file:///tmp/my%20game/cover%20%231%3Fv%3D2%253.png")
+        compare(Frame.Hikari.fileUrl("file:///tmp/already%20ok.png"),
+                "file:///tmp/already%20ok.png")
+        compare(Frame.Hikari.fileUrl("https://cdn.invalid/a.jpg"),
+                "https://cdn.invalid/a.jpg")
+        compare(Frame.Hikari.fileUrl(""), "")
+        // AddGamePage uses Hikari.fileUrl for local cover previews
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("add-game")
+        const p = page(win)
+        compare(p.artSource("/tmp/a #b?c%d.png"), "file:///tmp/a%20%23b%3Fc%25d.png")
+        compare(p.artSource("file:///tmp/a.png"), "file:///tmp/a.png")
+        win.close()
+    }
 }

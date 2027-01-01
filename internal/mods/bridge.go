@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"hikari/internal/atomicfile"
 	"hikari/internal/engine"
 	"hikari/internal/mods/backend"
 )
@@ -120,7 +121,11 @@ func (b *Bridge) prepare() {
 			if b.source == "" {
 				b.source = filepath.Join(backendRoot(b.root), backend.Src)
 			}
-			b.filegraph = firstFilegraph(b.root, b.filegraph, b.source)
+			configured := b.filegraph
+			if configured != "" && filepath.Dir(configured) == b.root {
+				configured = ""
+			}
+			b.filegraph = firstFilegraph(b.root, configured, b.source)
 			// Persist a local copy next to the bridge whenever the module was
 			// found outside b.root (e.g. an AppImage FUSE mount or build dir).
 			if b.filegraph != "" && filepath.Dir(b.filegraph) != b.root {
@@ -154,17 +159,16 @@ func asSourceDir(dir string) string {
 }
 
 // filegraphDirs are the places a packaged or locally built module can sit.
+// Live packaged locations are searched before cached copies in root so an
+// upgrade never gets shadowed by an older extension copied earlier.
 func filegraphDirs(root, source string) []string {
-	dirs := []string{
-		root,
-		filepath.Dir(root),
-		// AppImage persistent runtime payload (survives FUSE unmount and works
-		// even when hikarid was started without HIKARI_APPIMAGE_DIR).
-		filepath.Join(filepath.Dir(root), "runtime", "usr", "share", "hikari"),
+	var dirs []string
+	if dir := os.Getenv("HIKARI_APPIMAGE_DIR"); dir != "" {
+		dirs = append(dirs, filepath.Join(dir, "usr", "share", "hikari"))
 	}
-	if source != "" {
-		dirs = append(dirs, filepath.Join(source, "..", "native", "amethyst_filegraph", "target", "release"))
-	}
+	// AppImage persistent runtime payload (survives FUSE unmount and works
+	// even when hikarid was started without HIKARI_APPIMAGE_DIR).
+	dirs = append(dirs, filepath.Join(filepath.Dir(root), "runtime", "usr", "share", "hikari"))
 	// Next to the daemon: covers an AppImage and any prefix install.
 	if exe, err := os.Executable(); err == nil {
 		bin := filepath.Dir(exe)
@@ -174,10 +178,11 @@ func filegraphDirs(root, source string) []string {
 			filepath.Join(bin, "..", "lib", "hikari"),
 		)
 	}
-	if dir := os.Getenv("HIKARI_APPIMAGE_DIR"); dir != "" {
-		dirs = append(dirs, filepath.Join(dir, "usr", "share", "hikari"))
+	if source != "" {
+		dirs = append(dirs, filepath.Join(source, "..", "native", "amethyst_filegraph", "target", "release"))
 	}
-	return append(dirs, systemFilegraphDirs...)
+	dirs = append(dirs, systemFilegraphDirs...)
+	return append(dirs, root, filepath.Dir(root))
 }
 
 // firstFilegraph picks the first native module on hand, keeping a configured one.
@@ -215,13 +220,11 @@ func copyFilegraphToRoot(root, src string) (string, error) {
 
 // adoptFilegraph copies the native module next to the bridge when one is found
 // elsewhere, so the daemon keeps working after the source tree or AppImage
-// mount moves away.
+// mount moves away. A cached copy already in b.root does not suppress a newer
+// packaged module found in the live search paths.
 func (b *Bridge) adoptFilegraph() error {
 	cfg := b.snapshot()
-	if cfg.filegraph != "" && isFile(cfg.filegraph) {
-		if filepath.Dir(cfg.filegraph) == b.root {
-			return nil
-		}
+	if cfg.filegraph != "" && isFile(cfg.filegraph) && filepath.Dir(cfg.filegraph) != b.root {
 		dst, err := copyFilegraphToRoot(b.root, cfg.filegraph)
 		if err != nil {
 			return err
@@ -231,21 +234,33 @@ func (b *Bridge) adoptFilegraph() error {
 		b.mu.Unlock()
 		return nil
 	}
-	for _, dir := range append([]string{cfg.source}, filegraphDirs(b.root, cfg.source)...) {
-		for _, name := range filegraphNames {
-			src := filepath.Join(dir, name)
-			if !isFile(src) {
-				continue
-			}
-			dst, err := copyFilegraphToRoot(b.root, src)
+	if src := firstFilegraph(b.root, "", cfg.source); src != "" {
+		dst := src
+		if filepath.Dir(src) != b.root {
+			var err error
+			dst, err = copyFilegraphToRoot(b.root, src)
 			if err != nil {
 				return err
 			}
-			b.mu.Lock()
-			b.filegraph = dst
-			b.mu.Unlock()
-			return nil
 		}
+		b.mu.Lock()
+		b.filegraph = dst
+		b.mu.Unlock()
+		return nil
+	}
+	for _, name := range filegraphNames {
+		src := filepath.Join(cfg.source, name)
+		if !isFile(src) {
+			continue
+		}
+		dst, err := copyFilegraphToRoot(b.root, src)
+		if err != nil {
+			return err
+		}
+		b.mu.Lock()
+		b.filegraph = dst
+		b.mu.Unlock()
+		return nil
 	}
 	return fmt.Errorf("the native filegraph module is missing; run `scripts/build-backend.sh` " +
 		"to build it from internal/mods/backend/native/amethyst_filegraph")
@@ -274,7 +289,7 @@ func writeIfChanged(path string, content []byte) error {
 	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 		return nil
 	}
-	return os.WriteFile(path, content, 0o644)
+	return atomicfile.WriteMode(path, content, 0o644)
 }
 
 func isFile(path string) bool {
@@ -297,14 +312,20 @@ func (b *Bridge) snapshot() config {
 
 func (b *Bridge) Status(ctx context.Context) Status {
 	b.mu.Lock()
-	cached, source := b.status, b.source
+	cached, source, py, fg := b.status, b.source, b.python, b.filegraph
 	b.mu.Unlock()
 	if cached != nil {
-		return *cached
+		if cached.Available && (!isFile(py) || (fg != "" && !isFile(fg))) {
+			b.mu.Lock()
+			b.status = nil
+			b.mu.Unlock()
+		} else {
+			return *cached
+		}
 	}
 	cfg := b.snapshot()
 	if cfg.blocked != "" {
-		return Status{Reason: cfg.blocked, Source: source}
+		return Status{Reason: cfg.blocked, Source: source, Kind: KindConfig}
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -312,6 +333,7 @@ func (b *Bridge) Status(ctx context.Context) Status {
 	st := Status{Source: source}
 	if err != nil {
 		st.Reason = err.Error()
+		st.Kind = KindOf(err)
 		return st
 	}
 	var out struct {
@@ -319,12 +341,13 @@ func (b *Bridge) Status(ctx context.Context) Status {
 		Source    string `json:"src"`
 		Available bool   `json:"available"`
 		Reason    string `json:"reason"`
+		Kind      string `json:"kind"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		st.Reason = "the Amethyst backend sent an unreadable status"
 		return st
 	}
-	st.Python, st.Available, st.Reason = out.Python, out.Available, out.Reason
+	st.Python, st.Available, st.Reason, st.Kind = out.Python, out.Available, out.Reason, out.Kind
 	if out.Source != "" {
 		st.Source = out.Source
 	}
@@ -409,6 +432,16 @@ func (b *Bridge) Deploy(ctx context.Context, game, profile string, sink Sink) er
 
 func (b *Bridge) Restore(ctx context.Context, game string, sink Sink) error {
 	_, err := b.run(ctx, "restore", gameArgs(game, ""), sink)
+	return err
+}
+
+func (b *Bridge) ClearDeployState(ctx context.Context, game string) error {
+	if game == "" {
+		return &Error{Kind: KindUsage, Message: "which game?"}
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	_, err := b.run(probeCtx, "clear-deploy", gameArgs(game, ""), Sink{})
 	return err
 }
 
@@ -729,7 +762,10 @@ func (b *Bridge) Setup(ctx context.Context, sink Sink) error {
 		base, _ = exec.LookPath("python3")
 	}
 	if base == "" {
-		return &Error{Kind: KindConfig, Message: "python3 was not found; install Python 3.11 or newer first"}
+		return &Error{Kind: KindConfig, Message: "python3 was not found; install Python 3.12 or newer first"}
+	}
+	if err := b.checkPythonVersion(ctx, base); err != nil {
+		return err
 	}
 	if err := b.materialize(); err != nil {
 		return &Error{Kind: KindConfig, Message: fmt.Sprintf("cannot write the mods bridge into %s: %v", b.root, err)}
@@ -776,6 +812,34 @@ func (b *Bridge) Setup(ctx context.Context, sink Sink) error {
 	return nil
 }
 
+func (b *Bridge) checkPythonVersion(ctx context.Context, python string) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res := b.runner.Run(checkCtx, python, []string{"-c", "import sys; print('%d.%d.%d' % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3, 12) else 1)"}, engine.RunOptions{
+		Env:      map[string]string{"PYTHONUNBUFFERED": "1"},
+		Sanitize: func(line string) string { return line },
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if res.Err == nil {
+		return nil
+	}
+	ver := strings.TrimSpace(res.Stdout)
+	if ver == "" || strings.Count(ver, ".") < 1 || strings.ContainsAny(ver, " \t\n") {
+		return nil
+	}
+	for _, r := range ver {
+		if (r < '0' || r > '9') && r != '.' {
+			return nil
+		}
+	}
+	return &Error{
+		Kind:    KindConfig,
+		Message: fmt.Sprintf("Python %s is too old; the modding backend requires Python 3.12 or newer (set [mods] python in settings.toml)", ver),
+	}
+}
+
 func (b *Bridge) runSetupStep(ctx context.Context, sink Sink, bin string, args ...string) error {
 	sink.log(strings.Join(append([]string{bin}, args...), " "))
 	res := b.runner.Run(ctx, bin, args, engine.RunOptions{
@@ -791,10 +855,19 @@ func (b *Bridge) runSetupStep(ctx context.Context, sink Sink, bin string, args .
 		return ctx.Err()
 	}
 	if res.Err != nil {
+		detail := lastLine(res.Stderr)
+		if detail == "no output" {
+			detail = lastLine(res.Stdout)
+		}
+		combined := res.Stderr + "\n" + res.Stdout
+		hint := ""
+		if strings.Contains(combined, "ensurepip is not available") || strings.Contains(combined, "python3-venv") {
+			hint = " (install python3-venv, e.g. `sudo apt install python3-venv`)"
+		}
 		return &Error{
 			Kind: KindFailure,
-			Message: fmt.Sprintf("installing the modding backend's Python packages failed: %s; "+
-				"the half-built environment was discarded, so running setup again starts clean", lastLine(res.Stderr)),
+			Message: fmt.Sprintf("installing the modding backend's Python packages failed: %s%s; "+
+				"the half-built environment was discarded, so running setup again starts clean", detail, hint),
 		}
 	}
 	return nil
@@ -868,7 +941,11 @@ func (b *Bridge) runWith(ctx context.Context, command string, args []string, sin
 	)
 	argv := append([]string{b.scriptPath(), command}, args...)
 	res := b.runner.Run(ctx, cfg.python, argv, engine.RunOptions{
-		Env: env,
+		Env:          env,
+		MaxLineBytes: -1,
+		OnStderr: func(line string) {
+			sink.log(line)
+		},
 		OnLine: func(line string) {
 			event, ok := parseEvent(line)
 			if !ok {

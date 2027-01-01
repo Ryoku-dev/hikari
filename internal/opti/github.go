@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,21 +136,38 @@ func (c *GitHubClient) DownloadAsset(ctx context.Context, tag, destDir string, p
 	tmp := f.Name()
 	hash := sha256.New()
 	written := int64(0)
-	report := func() {
-		if progress != nil && asset.Size > 0 {
-			pct := float64(written) / float64(asset.Size) * 90
-			progress(Progress{Phase: "downloading", Percent: &pct})
+	lastReport := int64(0)
+	report := func(force bool) {
+		if progress == nil || asset.Size <= 0 {
+			return
 		}
+		if !force && written-lastReport < 64*1024 && (written-lastReport)*100 < asset.Size {
+			return
+		}
+		lastReport = written
+		pct := float64(written) / float64(asset.Size) * 90
+		if pct > 90 {
+			pct = 90
+		}
+		progress(Progress{Phase: "downloading", Percent: &pct})
 	}
-	report()
-	_, err = io.Copy(io.MultiWriter(f, hash), resp.Body)
+	report(true)
+	cw := &countingWriter{
+		onWrite: func(n int) {
+			written += int64(n)
+			report(false)
+		},
+	}
+	_, err = io.Copy(io.MultiWriter(f, hash, cw), resp.Body)
 	f.Close()
 	if err != nil {
 		os.Remove(tmp)
 		return "", err
 	}
-	written = asset.Size
-	report()
+	if asset.Size > 0 && written == 0 {
+		written = asset.Size
+	}
+	report(true)
 
 	if want := digestOf(asset.Digest); want != "" {
 		got := hex.EncodeToString(hash.Sum(nil))
@@ -177,7 +195,7 @@ func (c *GitHubClient) assetFor(ctx context.Context, tag string) (struct {
 		Size   int64  `json:"size"`
 		Digest string `json:"digest"`
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/tags/"+tag, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/tags/"+url.PathEscape(tag), nil)
 	if err != nil {
 		return asset, err
 	}
@@ -206,6 +224,17 @@ func (c *GitHubClient) assetFor(ctx context.Context, tag string) (struct {
 		}
 	}
 	return asset, fmt.Errorf("release %s has no .7z asset", tag)
+}
+
+type countingWriter struct {
+	onWrite func(int)
+}
+
+func (w *countingWriter) Write(p []byte) (int, error) {
+	if w.onWrite != nil {
+		w.onWrite(len(p))
+	}
+	return len(p), nil
 }
 
 func digestOf(d string) string {

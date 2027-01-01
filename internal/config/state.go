@@ -4,11 +4,16 @@ import (
 	"hikari/internal/atomicfile"
 
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
 	"time"
 )
+
+// ErrCorruptState marks a state.json decode failure so callers can distinguish
+// corrupt JSON from transient read or permission errors.
+var ErrCorruptState = errors.New("state file is corrupt")
 
 type GameEntry struct {
 	Settings   GameSettings `json:"settings"`
@@ -42,7 +47,7 @@ func LoadState(paths Paths) (*StateStore, error) {
 		return nil, fmt.Errorf("hikari: cannot read %s: %w", paths.State, err)
 	}
 	if err := json.Unmarshal(b, &st.state); err != nil {
-		return nil, fmt.Errorf("hikari: %s is corrupt: %w", paths.State, err)
+		return nil, fmt.Errorf("hikari: %s: %w: %w", paths.State, ErrCorruptState, err)
 	}
 	if st.state.Games == nil {
 		st.state.Games = map[string]*GameEntry{}
@@ -60,6 +65,23 @@ func (s *StateStore) Entry(store, id string) *GameEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state.Games[GameKey(store, id)].clone()
+}
+
+// Snapshot returns a read-only value copy of all stored entries keyed by
+// GameKey(store, id) under a single lock acquisition. Bulk callers such as
+// library.list use it to avoid locking and deep-cloning once per game.
+// Callers that hold or mutate Settings slices/pointers should use Entry instead.
+func (s *StateStore) Snapshot() map[string]GameEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]GameEntry, len(s.state.Games))
+	for k, e := range s.state.Games {
+		if e == nil {
+			continue
+		}
+		out[k] = *e
+	}
+	return out
 }
 
 // clone returns a deep copy: the Settings slices and the Gamescope pointer are

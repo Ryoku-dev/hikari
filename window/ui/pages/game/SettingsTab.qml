@@ -25,13 +25,22 @@ ColumnLayout {
     property string argsDraft: ""
 
     readonly property bool isProton: (settings?.wine_version?.type ?? "") === "proton"
-    readonly property var wineOptions: [{label: Lithic.tr("System Wine")}].concat(
-        wineList.map(v => ({label: v.name + " (" + (v.type || "wine") + ")"})))
+    readonly property string configuredWineBin: settings?.wine_version?.bin ?? ""
+    readonly property bool missingConfiguredWine: configuredWineBin !== ""
+        && wineList.findIndex(v => v.bin === configuredWineBin) < 0
+    readonly property var wineOptions: {
+        const base = [{label: Lithic.tr("System Wine")}].concat(
+            wineList.map(v => ({label: v.name + " (" + (v.type || "wine") + ")"})))
+        if (missingConfiguredWine) {
+            const name = settings?.wine_version?.name || configuredWineBin
+            base.push({label: Lithic.tr("%1 (missing)").arg(name)})
+        }
+        return base
+    }
     readonly property int wineIndex: {
-        const bin = settings?.wine_version?.bin ?? ""
-        if (!bin) return 0
-        const at = wineList.findIndex(v => v.bin === bin)
-        return at >= 0 ? at + 1 : 0
+        if (!configuredWineBin) return 0
+        const at = wineList.findIndex(v => v.bin === configuredWineBin)
+        return at >= 0 ? at + 1 : wineList.length + 1
     }
 
     signal patch(var change, string description)
@@ -46,27 +55,33 @@ ColumnLayout {
 
     FileDialog {
         id: exePicker
+        objectName: "exePicker"
         title: Lithic.tr("Choose game executable")
         onAccepted: {
             const path = Hikari.localPath(exePicker.selectedFile)
+            if (!path) { hikari.notify(Lithic.tr("Only local files can be selected.")); return }
             tab.draftEdited("exe", path)
             tab.patch({target_exe: path}, Lithic.tr("Updated executable"))
         }
     }
     FolderDialog {
         id: prefixPicker
+        objectName: "prefixPicker"
         title: Lithic.tr("Choose prefix folder")
         onAccepted: {
             const path = Hikari.localPath(prefixPicker.selectedFolder)
+            if (!path) { hikari.notify(Lithic.tr("Only local folders can be selected.")); return }
             tab.draftEdited("prefix", path)
             tab.patch({wine_prefix: path}, Lithic.tr("Updated Wine prefix"))
         }
     }
     FolderDialog {
         id: savesPicker
+        objectName: "savesPicker"
         title: Lithic.tr("Choose saves folder")
         onAccepted: {
             const path = Hikari.localPath(savesPicker.selectedFolder)
+            if (!path) { hikari.notify(Lithic.tr("Only local folders can be selected.")); return }
             tab.draftEdited("saves", path)
             tab.patch({saves_path: path}, Lithic.tr("Updated save path"))
         }

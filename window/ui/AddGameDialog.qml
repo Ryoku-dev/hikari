@@ -67,11 +67,7 @@ Dialog {
         coverAuto = false
     }
 
-    function artSource(value) {
-        if (!value) return ""
-        if (/^(https?:|data:|file:)/.test(value)) return value
-        return "file://" + value
-    }
+    function artSource(value) { return Hikari.fileUrl(value) }
 
     function onTitleEdited(next) {
         if (next !== gameTitle) {
@@ -250,7 +246,11 @@ Dialog {
 
     FileDialog {
         id: pick
-        onAccepted: dialog.executable = Hikari.localPath(pick.selectedFile)
+        onAccepted: {
+            const picked = Hikari.localPath(pick.selectedFile)
+            if (!picked) { hikari.notify(Lithic.tr("Only local files can be selected.")); return }
+            dialog.executable = picked
+        }
     }
 
     Timer {

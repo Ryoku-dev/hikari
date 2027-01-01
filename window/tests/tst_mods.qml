@@ -865,4 +865,220 @@ TestCase {
         verify(!profileWaiting || !profileWaiting.active, "unconfigured game must not spin Reading profile")
         win.close()
     }
+
+    function test_staleModCallbacksAndTabStateDoNotLeakAcrossGames() {
+        const win = openMods()
+        waitGames(win)
+        const view = findChild(win.contentItem, "gameView")
+        tryVerify(() => findButton(win.contentItem, "Check health"), 5000)
+
+        // Load health & missing findings for Skyrim SE first.
+        findButton(win.contentItem, "Check health").clicked()
+        tryVerify(() => findText(win.contentItem, "Health issues found"), 5000)
+        findButton(win.contentItem, "Requirements").clicked()
+        tryVerify(() => findText(win.contentItem, "Missing dependencies"), 5000)
+
+        // Now hold in-flight requests for Skyrim SE, then switch to Cyberpunk 2077.
+        nativeBridge.holdMods = true
+        view.loadInstalled()
+        view.loadUpdates()
+        const staleCalls = nativeBridge.held.slice()
+        verify(staleCalls.length >= 2)
+
+        findButton(win.contentItem, "Cyberpunk 2077").clicked()
+        tryVerify(() => view.game && view.game.id === "cyberpunk_2077", 5000)
+        // Health and missing slabs from Skyrim SE must be hidden immediately.
+        const healthLabel = findText(win.contentItem, "Health issues found")
+        const missingLabel = findText(win.contentItem, "Missing dependencies")
+        const isShown = item => {
+            for (let it = item; it; it = it.parent) if (it.visible === false) return false
+            return !!item
+        }
+        verify(!isShown(healthLabel), "Skyrim health leaked into Cyberpunk")
+        verify(!isShown(missingLabel), "Skyrim requirements leaked into Cyberpunk")
+
+        // Release Cyberpunk calls first, then the stale Skyrim responses.
+        const cpCalls = nativeBridge.held.filter(h => JSON.parse(h[2]).game === "cyberpunk_2077")
+        nativeBridge.held = []
+        nativeBridge.holdMods = false
+        for (const h of cpCalls) nativeBridge.answer(h[0], h[1], h[2])
+        tryVerify(() => view.installed && view.installed.game === "cyberpunk_2077", 5000)
+        for (const h of staleCalls) nativeBridge.answer(h[0], h[1], h[2])
+        wait(50)
+        compare(view.installed.game, "cyberpunk_2077", "stale Skyrim mods.installed overwrote Cyberpunk")
+        win.close()
+    }
+
+    function test_browserPollHasInFlightGuardAndBackoff() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        const timer = findChild(page, "pollTimer")
+        verify(timer)
+        page.waiting = {gameId: "skyrim_se", profile: "default", modId: 12604, fileId: 1, label: "SkyUI"}
+        compare(timer.interval, 3000)
+
+        // Hold mods.downloads so the first poll stays in flight.
+        nativeBridge.holdMods = true
+        const before = callCount("mods.downloads")
+        page.pollDownload()
+        compare(callCount("mods.downloads"), before + 1)
+        verify(page.pollInFlight)
+        // A second overlapping trigger must NOT stack another mods.downloads RPC.
+        page.pollDownload()
+        compare(callCount("mods.downloads"), before + 1)
+
+        // Release the held response with nothing found -> clears inFlight and keeps interval.
+        nativeBridge.holdMods = false
+        nativeBridge.releaseMods()
+        tryVerify(() => !page.pollInFlight, 2000)
+        compare(timer.interval, 3000)
+
+        // After 5 empty polls, interval backs off to 6000ms.
+        timer.ticks = 4
+        page.pollDownload()
+        tryVerify(() => !page.pollInFlight, 2000)
+        compare(timer.interval, 6000)
+        page.waiting = null
+        win.close()
+    }
+
+    function test_nxmLinkMatchesDomainCaseInsensitively() {
+        initialLink = "nxm://SkyrimSpecialEdition/mods/12604/files/1?key=k&expires=1"
+        const win = openMods()
+        tryVerify(() => callCount("mods.install") >= 1, 5000)
+        const install = nativeBridge.calls.filter(c => c[0] === "mods.install")
+            .map(c => JSON.parse(c[1])).find(p => p.url)
+        verify(install, "mixed-case nxm:// link did not match nexus_domain")
+        compare(install.game, "skyrim_se")
+        compare(install.url, initialLink)
+        win.close()
+    }
+
+    function test_modsAuthUrlDoesNotAutoOpenDuplicateTab() {
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        page.openExternal = url => { openedUrls = openedUrls.concat([url]) }
+        nativeBridge.daemonEvent("mods.auth_url", JSON.stringify({job: "j", url: "https://nexusmods.com/sso?id=1"}))
+        compare(page.authUrl, "https://nexusmods.com/sso?id=1")
+        compare(openedUrls.length, 0, "mods.auth_url must not auto-open a duplicate browser tab")
+        win.close()
+    }
+
+    function test_nxmLinkUnconfiguredProfileAndClearsWaiting() {
+        // 1. Unconfigured game must NOT call mods.install.
+        initialLink = "nxm://baldursgate3/mods/99/files/1"
+        const win = openMods()
+        tryVerify(() => findText(win.contentItem, "Mods error: Set the game folder for Baldur's Gate 3 before installing Nexus links."), 5000)
+        compare(callCount("mods.install"), 0)
+        compare(win.subpage, "baldurs_gate_3")
+
+        // 2. Configured game passes active profile and clears matching waiting state.
+        const page = modsPage(win)
+        page.profiles = {skyrim_se: "vanilla-plus"}
+        page.waiting = {gameId: "skyrim_se", profile: "vanilla-plus", modId: 12604, fileId: 1, label: "SkyUI"}
+        page.handleLink("NXM://skyrimspecialedition/mods/12604/files/1?key=k")
+        tryVerify(() => callCount("mods.install") === 1, 5000)
+        compare(lastParams("mods.install").profile, "vanilla-plus")
+        compare(page.waiting, null)
+        win.close()
+    }
+
+    function test_browserPollToleratesTransientErrorsAndUnauthInstallBlocked() {
+        nativeBridge.signedIn = true
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        page.openExternal = url => { openedUrls = openedUrls.concat([url]) }
+
+        // Transient mods.downloads errors tolerated up to 5 consecutive times.
+        page.waiting = {gameId: "skyrim_se", profile: "default", modId: 12604, fileId: 1, label: "SkyUI"}
+        nativeBridge.failMethod = "mods.downloads"
+        for (let i = 0; i < 4; ++i) {
+            page.pollDownload()
+            verify(!!page.waiting, "transient error " + (i + 1) + " should not cancel waiting")
+        }
+        page.pollDownload()
+        compare(page.waiting, null, "5th consecutive error should cancel waiting")
+        nativeBridge.failMethod = ""
+
+        // When account is null, installFile must NOT route straight to mods.install.
+        page.account = null
+        page.installFile({file_id: 1, name: "SkyUI"})
+        compare(callCount("mods.install"), 0)
+        win.close()
+    }
+
+    function test_uninstallToastSaysUninstalling() {
+        const win = openMods()
+        waitGames(win)
+        tryVerify(() => findButton(win.contentItem, "Uninstall"), 5000)
+        findButton(win.contentItem, "Uninstall").clicked()
+        const question = findDialog(win, "confirmation")
+        tryVerify(() => question.opened)
+        findButton(question.contentItem, "Confirm").clicked()
+        tryVerify(() => findText(win.contentItem, "Uninstalling SkyUI..."), 5000)
+        win.close()
+    }
+
+    function test_stagingFolderConfigures() {
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        verify(findChild(page, "stagingPick"))
+        verify(findButton(win.contentItem, "Staging folder"))
+        page.configureStaging(page.games[0], "/games/skyrim-staging")
+        tryVerify(() => callCount("mods.configure") === 1)
+        compare(lastParams("mods.configure").game, "skyrim_se")
+        compare(lastParams("mods.configure").path, "/games/Skyrim")
+        compare(lastParams("mods.configure").staging, "/games/skyrim-staging")
+        win.close()
+    }
+
+    function test_modsDoneRefreshesOnPartialModSuccess() {
+        const win = openMods()
+        waitGames(win)
+        const page = modsPage(win)
+        const revBefore = page.revision
+        const gamesBefore = callCount("mods.games")
+        nativeBridge.daemonEvent("mods.done", JSON.stringify({job: "j", game: "skyrim_se", ok: false, mod: "SkyUI", error: "deploy failed"}))
+        tryVerify(() => page.revision === revBefore + 1, 5000)
+        tryVerify(() => callCount("mods.games") > gamesBefore, 5000)
+        compare(page.error, "deploy failed")
+        win.close()
+    }
+
+    function test_filesDialogDiscardsStaleResponses() {
+        nativeBridge.signedIn = true
+        nativeBridge.premium = true
+        const win = openMods()
+        waitGames(win)
+        const dialog = findDialog(win, "filesDialog")
+        nativeBridge.holdMods = true
+        dialog.openFor(100, "First Mod")
+        tryVerify(() => nativeBridge.held.length === 1, 2000)
+        const firstHeld = nativeBridge.held.slice()
+        dialog.close()
+        dialog.openFor(200, "Second Mod")
+        tryVerify(() => nativeBridge.held.length === 2, 2000)
+        const secondHeld = nativeBridge.held.slice(1)
+        nativeBridge.holdMods = false
+        nativeBridge.held = []
+
+        // Answer second request first, then stale first request.
+        nativeBridge.response(secondHeld[0][0], JSON.stringify({
+            mod: {summary: "Second summary"}, files: [{file_id: 2, name: "Second File", category: "MAIN"}]
+        }), "")
+        nativeBridge.response(firstHeld[0][0], JSON.stringify({
+            mod: {summary: "Stale summary"}, files: [{file_id: 1, name: "Stale File", category: "MAIN"}]
+        }), "")
+        wait(30)
+        compare(dialog.summary, "Second summary")
+        compare(dialog.files.length, 1)
+        compare(dialog.files[0].name, "Second File")
+        dialog.close()
+        win.close()
+    }
 }

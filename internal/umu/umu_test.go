@@ -6,7 +6,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestResolveFromAPIAndCache(t *testing.T) {
@@ -107,5 +110,54 @@ func TestNullCacheMapsDoNotPanic(t *testing.T) {
 		if err != nil || id != "" {
 			t.Fatalf("%s: resolve = %q, %v", body, id, err)
 		}
+	}
+}
+
+func TestResolveConcurrentAndMissTTL(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			w.Write([]byte(`[]`))
+			return
+		}
+		w.Write([]byte(`[{"title":"Late","umu_id":"umu-9999"}]`))
+	}))
+	defer srv.Close()
+
+	now := time.Now()
+	r := NewResolver(filepath.Join(t.TempDir(), "umu_ids.json"))
+	r.base = srv.URL
+	r.now = func() time.Time { return now }
+
+	// Concurrent calls share the cached miss safely under -race.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := r.Resolve(context.Background(), "gog", "late-game"); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Resolve failed: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("api called %d times within TTL, want 1", got)
+	}
+
+	// After missTTL expires, Resolve re-queries and picks up the newly added ID.
+	now = now.Add(missTTL + time.Minute)
+	id, err := r.Resolve(context.Background(), "gog", "late-game")
+	if err != nil || id != "umu-9999" {
+		t.Fatalf("after TTL resolve = %q, %v; want umu-9999", id, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("api called %d times after TTL, want 2", got)
 	}
 }

@@ -120,14 +120,17 @@ T.AbstractButton {
             fill: Lithic.stone(tile.tone)
         }
         // Dock install progress along the foot of the cover so idle cards carry zero wasted gap
-        BladeProgress {
+        Loader {
             x: tile.artInset + 4
-            y: tile.artInset + tile.artHeight - height - 4
+            y: tile.artInset + tile.artHeight - (item ? item.height : 0) - 4
             width: tile.width - (tile.artInset + 4) * 2
-            visible: !!tile.install && tile.install.state !== "failed"
-            value: tile.install && typeof tile.install.percent === "number" ? tile.install.percent / 100 : 0
-            indeterminate: !(tile.install && typeof tile.install.percent === "number")
-            active: true
+            active: !!tile.install && tile.install.state !== "failed" && tile.install.state !== "warning"
+            visible: active
+            sourceComponent: BladeProgress {
+                value: tile.install && typeof tile.install.percent === "number" ? tile.install.percent / 100 : 0
+                indeterminate: !(tile.install && typeof tile.install.percent === "number")
+                active: true
+            }
         }
         Rectangle {
             visible: Lithic.style.look.engraved

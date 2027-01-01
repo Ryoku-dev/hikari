@@ -1,10 +1,16 @@
 package launch
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"hikari/internal/config"
+	"hikari/internal/engine"
 )
 
 func TestInspectPrefixAndOverrides(t *testing.T) {
@@ -261,5 +267,78 @@ func TestNativePrefixRegistryToolsAndWinetricksGuards(t *testing.T) {
 	filtered := filterWinetricksError(raw)
 	if strings.Contains(filtered, "Using winetricks") || !strings.Contains(filtered, "sha256sum mismatch") {
 		t.Fatalf("unexpected filtered winetricks error: %q", filtered)
+	}
+}
+
+func TestRunWinetricksRejectsProtonWithoutBin(t *testing.T) {
+	dir := t.TempDir()
+	// Provide fake winetricks and fake host wine so the test fails only if we
+	// wrongly fall back to host wine on a Proton prefix.
+	for _, name := range []string{"winetricks", "wine"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	s := FactorySettings(config.DefaultsSettings{})
+	s.WinePrefix = filepath.Join(dir, "compatdata")
+	s.WineVersion = config.WineVersion{Type: "proton", Bin: ""}
+	eng := engine.NewManager(config.EnginesSettings{}, engine.NewRunner(slog.New(slog.DiscardHandler)))
+	r := engine.NewRunner(slog.New(slog.DiscardHandler))
+
+	for _, wt := range []string{WineProtonUmu, WineProtonDirect} {
+		_, err := RunWinetricks(context.Background(), r, eng, s, wt, []string{"vcrun2022"})
+		if err == nil || !strings.Contains(err.Error(), "wine_version.bin") {
+			t.Fatalf("RunWinetricks(%s) err = %v, want error requiring wine_version.bin", wt, err)
+		}
+	}
+}
+
+func TestDLLOverrideStarPrefixAndDuplicateSectionUndoAndTimeouts(t *testing.T) {
+	pfx := t.TempDir()
+	// Duplicate [Software\\Wine] sections where the last one wins in Wine.
+	content := "WINE REGISTRY Version 2\n\n" +
+		"[Software\\\\Wine] 1\n\"Version\"=\"win7\"\n\n" +
+		"[Software\\\\Wine] 2\n\"Version\"=\"win10\"\n\n" +
+		"[Software\\\\Wine\\\\DllOverrides] 3\n\"*d3d11\"=\"builtin\"\n"
+	if err := os.WriteFile(filepath.Join(pfx, "user.reg"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := SetPrefixRegSection(pfx, `Software\\Wine`, map[string]string{"Version": "win11"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev["Version"] != "win10" {
+		t.Fatalf("expected last duplicate occurrence win10 as prev, got %q", prev["Version"])
+	}
+
+	prevOv, err := SetPrefixDLLOverrides(pfx, map[string]string{"*d3d11": "native,builtin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prevOv["d3d11"] != "builtin" {
+		t.Fatalf("expected *d3d11 override previous value builtin, got %+v", prevOv)
+	}
+	after, err := ReadPrefixDLLOverrides(pfx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after["d3d11"] != "native,builtin" {
+		t.Fatalf("expected d3d11=native,builtin, got %+v", after)
+	}
+
+	if winetricksPerVerbTimeout < 5*time.Minute || winetricksTotalTimeout < 20*time.Minute {
+		t.Fatalf("winetricks timeouts too low: perVerb=%s total=%s", winetricksPerVerbTimeout, winetricksTotalTimeout)
+	}
+	if got := verbTimeout("vcrun2022"); got != winetricksHeavyVerbTimeout || got < 10*time.Minute {
+		t.Fatalf("heavy verb timeout = %s, want >= 10m", got)
+	}
+	if got := verbTimeout("dotnet48"); got != winetricksHeavyVerbTimeout {
+		t.Fatalf("dotnet48 timeout = %s, want %s", got, winetricksHeavyVerbTimeout)
+	}
+	if got := verbTimeout("quartz"); got != winetricksPerVerbTimeout {
+		t.Fatalf("standard verb timeout = %s, want %s", got, winetricksPerVerbTimeout)
 	}
 }

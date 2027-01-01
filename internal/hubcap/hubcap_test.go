@@ -384,3 +384,290 @@ func TestPinManifestsHandlesInlineEmptyMapping(t *testing.T) {
 		t.Fatalf("config.yaml mismatch:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestInstallMultipleLuaFilesPrefersAppIDAndRejectsAmbiguous(t *testing.T) {
+	makeCustomZip := func(files map[string]string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for name, body := range files {
+			w, err := zw.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(body)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	home := t.TempDir()
+	opts := InstallOptions{
+		SteamRoot: filepath.Join(home, "steam"),
+		SLSDir:    filepath.Join(home, "sls"),
+	}
+
+	// Prefers <appID>.lua even when another .lua appears later.
+	zip1 := makeCustomZip(map[string]string{
+		"1091500.lua": `setManifestid(1091501, "111", 10)`,
+		"zzz.lua":     `setManifestid(9999999, "222", 10)`,
+	})
+	srv1, _ := newTestServer(t, zip1)
+	c1 := New(testKey)
+	c1.BaseURL = srv1.URL
+	res, err := Install(context.Background(), c1, "1091500", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Depots["1091501"] != "111" || res.Depots["9999999"] != "" {
+		t.Fatalf("wrong lua selected: %+v", res.Depots)
+	}
+
+	// Ambiguous multiple .lua files without <appID>.lua returns an error.
+	zip2 := makeCustomZip(map[string]string{
+		"a.lua": `setManifestid(1, "111", 10)`,
+		"b.lua": `setManifestid(2, "222", 10)`,
+	})
+	srv2, _ := newTestServer(t, zip2)
+	c2 := New(testKey)
+	c2.BaseURL = srv2.URL
+	if _, err := Install(context.Background(), c2, "1091500", opts); err == nil || !strings.Contains(err.Error(), "multiple .lua files") {
+		t.Fatalf("expected ambiguous lua error, got %v", err)
+	}
+}
+
+func TestSplitLinesHandlesLongLines(t *testing.T) {
+	longLine := "LongKey: " + strings.Repeat("a", 128*1024)
+	lines := splitLines("First: 1\r\n" + longLine + "\nLast: 3\n")
+	if len(lines) != 3 || lines[1] != longLine || lines[2] != "Last: 3" {
+		t.Fatalf("splitLines truncated/corrupted: len=%d line1len=%d", len(lines), len(lines[1]))
+	}
+	if got := splitLines(""); len(got) != 0 {
+		t.Fatalf("splitLines(\"\") = %v, want empty", got)
+	}
+}
+
+func TestParseManifestsIgnoresComments(t *testing.T) {
+	lua := `
+-- setManifestid(111, "999", 10)
+local note = "-- keep me"
+setManifestid(222, "333", 10) -- inline comment setManifestid(444, "555", 10)
+--[[
+setManifestid(666, "777", 10)
+]]
+--[=[
+setManifestid(888, "999", 10)
+]=]
+setManifestid(1000, '2000', 10)
+`
+	got := ParseManifests(lua)
+	if len(got) != 2 || got["222"] != "333" || got["1000"] != "2000" {
+		t.Fatalf("ParseManifests = %+v, want only 222->333 and 1000->2000", got)
+	}
+}
+
+func TestUnzipLimitsAndDuplicateNames(t *testing.T) {
+	makeZipFile := func(entries []struct{ name, body string }) string {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for _, e := range entries {
+			w, err := zw.Create(e.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = w.Write([]byte(e.body))
+		}
+		_ = zw.Close()
+		p := filepath.Join(t.TempDir(), "test.zip")
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	origEntry, origTotal := maxZipEntryBytes, maxZipTotalBytes
+	maxZipEntryBytes, maxZipTotalBytes = 10, 15
+	t.Cleanup(func() {
+		maxZipEntryBytes, maxZipTotalBytes = origEntry, origTotal
+	})
+
+	tooBig := makeZipFile([]struct{ name, body string }{{"a.lua", strings.Repeat("x", 11)}})
+	if _, err := unzip(tooBig, t.TempDir()); err == nil {
+		t.Fatal("expected per-entry zip size error")
+	}
+
+	totalBig := makeZipFile([]struct{ name, body string }{
+		{"a.lua", strings.Repeat("x", 9)},
+		{"b.lua", strings.Repeat("y", 9)},
+	})
+	if _, err := unzip(totalBig, t.TempDir()); err == nil {
+		t.Fatal("expected total zip size error")
+	}
+
+	maxZipEntryBytes, maxZipTotalBytes = 100, 100
+	dups := makeZipFile([]struct{ name, body string }{
+		{"dir1/a.lua", "first"},
+		{"dir2/a.lua", "second"},
+	})
+	if _, err := unzip(dups, t.TempDir()); err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("expected duplicate zip entry error, got %v", err)
+	}
+}
+
+func TestInstallDLCPreservesBaseLuaAndPinsAndUninstallCleansBoth(t *testing.T) {
+	makeZipPayload := func(lua, manifestName string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, _ := zw.Create("1091500.lua")
+		_, _ = w.Write([]byte(lua))
+		w, _ = zw.Create(manifestName)
+		_, _ = w.Write([]byte("manifest"))
+		_ = zw.Close()
+		return buf.Bytes()
+	}
+	baseZip := makeZipPayload(`setManifestid(1091501, "111", 10)`, "1091501_111.manifest")
+	dlcZip := makeZipPayload(`setManifestid(1091502, "222", 10)`, "1091502_222.manifest")
+	baseUpdatedZip := makeZipPayload(`setManifestid(1091501, "333", 10)`, "1091501_333.manifest")
+	var serveBase = baseZip
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("content") == "dlc" {
+			_, _ = w.Write(dlcZip)
+			return
+		}
+		_, _ = w.Write(serveBase)
+	}))
+	defer srv.Close()
+
+	c := New(testKey)
+	c.BaseURL = srv.URL
+	home := t.TempDir()
+	opts := InstallOptions{
+		SteamRoot: filepath.Join(home, "steam"),
+		SLSDir:    filepath.Join(home, "sls"),
+	}
+
+	if _, err := Install(context.Background(), c, "1091500", opts); err != nil {
+		t.Fatal(err)
+	}
+	dlcOpts := opts
+	dlcOpts.Content = "dlc"
+	dlcRes, err := Install(context.Background(), c, "1091500", dlcOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(dlcRes.LuaPath) != "1091500_dlc.lua" {
+		t.Fatalf("DLC lua path = %s, want 1091500_dlc.lua", dlcRes.LuaPath)
+	}
+	baseLua, err := os.ReadFile(filepath.Join(opts.SteamRoot, "config", "stplug-in", "1091500.lua"))
+	if err != nil || !strings.Contains(string(baseLua), "1091501") {
+		t.Fatalf("DLC install overwrote base lua: %q %v", baseLua, err)
+	}
+	cfg, _ := os.ReadFile(filepath.Join(opts.SLSDir, "config.yaml"))
+	if !strings.Contains(string(cfg), `1091501: "111"`) || !strings.Contains(string(cfg), `1091502: "222"`) {
+		t.Fatalf("DLC install wiped base ManifestPins:\n%s", cfg)
+	}
+
+	// Reinstalling/updating basegame must keep DLC depot pins in config.yaml.
+	serveBase = baseUpdatedZip
+	if _, err := Install(context.Background(), c, "1091500", opts); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = os.ReadFile(filepath.Join(opts.SLSDir, "config.yaml"))
+	if !strings.Contains(string(cfg), `1091501: "333"`) || !strings.Contains(string(cfg), `1091502: "222"`) {
+		t.Fatalf("basegame update wiped DLC ManifestPins:\n%s", cfg)
+	}
+
+	if err := Uninstall("1091500", opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(opts.SteamRoot, "config", "stplug-in", "1091500.lua"),
+		filepath.Join(opts.SteamRoot, "config", "stplug-in", "1091500_dlc.lua"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s remained after Uninstall", p)
+		}
+	}
+}
+
+func TestUninstallMissingLuaStillUnpinsAndCleansExtraPins(t *testing.T) {
+	home := t.TempDir()
+	slsDir := filepath.Join(home, "sls")
+	manifestDir := filepath.Join(slsDir, "manifests")
+	if err := os.MkdirAll(manifestDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(slsDir, "config.yaml")
+	if err := pinManifests(cfg, "1091500", map[string]string{"1091501": "111"}); err != nil {
+		t.Fatal(err)
+	}
+	pref := filepath.Join(manifestDir, ".preferred_1091501")
+	if err := os.WriteFile(pref, []byte("111\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := InstallOptions{
+		SteamRoot: filepath.Join(home, "steam"),
+		SLSDir:    slsDir,
+		ExtraPins: map[string]string{"1091501": "111"},
+	}
+	if err := Uninstall("1091500", opts); err != nil {
+		t.Fatalf("Uninstall with manually deleted .lua failed: %v", err)
+	}
+	b, _ := os.ReadFile(cfg)
+	if strings.Contains(string(b), "1091500:") {
+		t.Fatalf("ManifestPins block left behind:\n%s", b)
+	}
+	if _, err := os.Stat(pref); !os.IsNotExist(err) {
+		t.Fatalf(".preferred_1091501 left behind: %v", err)
+	}
+}
+
+func TestPinManifestsYAMLVariantsAndMode(t *testing.T) {
+	for _, header := range []string{"ManifestPins: null", "ManifestPins: ~", "ManifestPins: # inline note"} {
+		cfg := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(cfg, []byte(header+"\n# top comment\nOther: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := pinManifests(cfg, "1091500", map[string]string{"1091501": "825"}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o600 {
+			t.Fatalf("file mode = %o, want 0600", st.Mode().Perm())
+		}
+		b, _ := os.ReadFile(cfg)
+		if !strings.Contains(string(b), `1091501: "825"`) || !strings.Contains(string(b), "# top comment") {
+			t.Fatalf("unexpected yaml for %q:\n%s", header, b)
+		}
+	}
+
+	// 4-space indentation and quoted app IDs.
+	cfg := filepath.Join(t.TempDir(), "config4.yaml")
+	content := "ManifestPins:\n    '1091500':\n        locked: true\n        depots:\n            1091501: \"111\"\n    '2000':\n        locked: true\n        depots:\n            2001: \"222\"\n# keep me\n"
+	if err := os.WriteFile(cfg, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pinManifestsWithMerge(cfg, "1091500", map[string]string{"1091502": "333"}, true); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(cfg)
+	got := string(b)
+	if !strings.Contains(got, `1091501: "111"`) || !strings.Contains(got, `1091502: "333"`) || !strings.Contains(got, "'2000':") || !strings.Contains(got, "# keep me") {
+		t.Fatalf("4-space quoted merge failed:\n%s", got)
+	}
+	if err := unpinManifests(cfg, "1091500"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(cfg)
+	if strings.Contains(string(b), "1091500") || !strings.Contains(string(b), "'2000':") || !strings.Contains(string(b), "# keep me") {
+		t.Fatalf("unpin broke neighbor or comment:\n%s", b)
+	}
+}

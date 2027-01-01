@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"hikari/internal/archive"
@@ -28,6 +29,8 @@ type Installer struct {
 	Client  *http.Client
 	Extract func(ctx context.Context, archive, dest string) error
 	Log     *slog.Logger
+
+	mu sync.Mutex
 }
 
 func NewInstaller(dir string, log *slog.Logger) *Installer {
@@ -57,6 +60,8 @@ func (i *Installer) Installed(name Name) (string, bool) {
 }
 
 func (i *Installer) Ensure(ctx context.Context, name Name) (string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	if dir, ok := i.Installed(name); ok {
 		return dir, nil
 	}
@@ -67,15 +72,19 @@ func (i *Installer) Ensure(ctx context.Context, name Name) (string, error) {
 	if err := os.MkdirAll(i.Dir, 0o755); err != nil {
 		return "", err
 	}
-	archivePath := filepath.Join(i.Dir, string(name)+".part")
+	af, err := os.CreateTemp(i.Dir, string(name)+".part-*")
+	if err != nil {
+		return "", err
+	}
+	archivePath := af.Name()
+	_ = af.Close()
+	defer os.Remove(archivePath)
 	if err := i.download(ctx, url, archivePath); err != nil {
 		return "", err
 	}
-	defer os.Remove(archivePath)
 
-	tmp := i.Path(name) + ".tmp"
-	_ = os.RemoveAll(tmp)
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
+	tmp, err := os.MkdirTemp(i.Dir, string(name)+".tmp-*")
+	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(tmp)

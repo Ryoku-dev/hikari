@@ -277,6 +277,11 @@ func (c *Client) FetchManifest(ctx context.Context) (*Manifest, error) {
 			lastErr = err
 			continue
 		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("manifest HTTP %d from %s", resp.StatusCode, u)
+			continue
+		}
 		var mf Manifest
 		err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&mf)
 		resp.Body.Close()
@@ -321,7 +326,10 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 	if b, err := os.ReadFile(filepath.Join(dataDir, "version")); err == nil {
 		st.Version = strings.TrimSpace(string(b))
 	}
-	if mf, err := c.FetchManifest(ctx); err == nil {
+	mfCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	mf, err := c.FetchManifest(mfCtx)
+	cancel()
+	if err == nil {
 		if rel, ok := mf.Components["slsteam-moon"]; ok {
 			st.Latest = rel.Tag
 			st.UpdateAvailable = st.Installed && normalizeVersion(rel.Tag) != "" &&
@@ -533,6 +541,7 @@ func extractRelease(zipPath, dest string) (string, error) {
 			return "", fmt.Errorf("unsafe path in release archive: %q", f.Name)
 		}
 		target := filepath.Join(outDir, clean)
+		cleanOutDir := filepath.Clean(outDir)
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return "", err
@@ -546,6 +555,31 @@ func extractRelease(zipPath, dest string) (string, error) {
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return "", err
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return "", err
+			}
+			raw, err := io.ReadAll(io.LimitReader(rc, 4096))
+			rc.Close()
+			if err != nil {
+				return "", err
+			}
+			linkTarget := string(raw)
+			if linkTarget == "" || strings.IndexByte(linkTarget, 0) >= 0 || filepath.IsAbs(linkTarget) {
+				return "", fmt.Errorf("unsafe symlink target %q in release archive", linkTarget)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), linkTarget))
+			rel, err := filepath.Rel(cleanOutDir, resolved)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("symlink %q escapes release archive: %q", f.Name, linkTarget)
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(linkTarget, target); err != nil {
+				return "", err
+			}
+			continue
 		}
 		rc, err := f.Open()
 		if err != nil {

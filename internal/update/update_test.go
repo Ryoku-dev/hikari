@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -147,6 +148,52 @@ func TestSourceFetchesTheCommitArchive(t *testing.T) {
 	}
 	if filepath.Base(path) != "source-cccc2222.tar.gz" {
 		t.Fatalf("saved as %s", filepath.Base(path))
+	}
+}
+
+type failingRoundTripper struct{ err error }
+
+func (f failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+// Regression: Source used to download the entire source tarball through the
+// short-timeout API Client instead of the long-timeout Fetcher.
+func TestSourceUsesFetcherInsteadOfClient(t *testing.T) {
+	body := []byte("source archive bytes")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/Ryoku-dev/hikari/tar.gz/deadbeef0000" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+
+	checker := New("")
+	checker.Codeload = server.URL
+	checker.Client = &http.Client{Transport: failingRoundTripper{err: errors.New("API client must not be used for Source")}}
+	checker.Fetcher = server.Client()
+
+	path, _, err := checker.Source(context.Background(), Info{Sha: "deadbeef0000"}, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("Source failed when using Fetcher: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("saved = %q, %v", got, err)
+	}
+
+	// Fallback to Client when Fetcher is nil.
+	checker.Fetcher = nil
+	checker.Client = server.Client()
+	path2, _, err := checker.Source(context.Background(), Info{Sha: "deadbeef0000"}, t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("Source fallback to Client failed: %v", err)
+	}
+	got2, err := os.ReadFile(path2)
+	if err != nil || string(got2) != string(body) {
+		t.Fatalf("fallback saved = %q, %v", got2, err)
 	}
 }
 

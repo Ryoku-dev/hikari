@@ -29,7 +29,11 @@ PageView {
     Component.onCompleted: { LibraryData.load(); Hikari.refreshStatus(); syncInstalls(); syncRunning() }
 
     function title(store, id, fallback) {
-        const g = LibraryData.games.find(x => x.store === store && x.id === id)
+        const entry = LibraryData.installs[LibraryData.key(store, id)]
+        const g = LibraryData.games.find(x => x.store === store && (
+            x.id === id
+            || (store === "sources" && entry && (x.id === entry.raw_id || (entry.catalog_id && x.id === entry.catalog_id)))
+        ))
         return g ? g.title : (fallback || id)
     }
     function retitle() {
@@ -69,9 +73,13 @@ PageView {
             upsert(installs, installKeys, {
                 key: k, store: p.store, gameId: p.id, title: title(p.store, p.id, p.title),
                 jobState: p.state || "",
+                phase: p.phase || "",
                 percent: typeof p.percent === "number" ? p.percent : -1,
                 bytes: p.bytes || "", eta: p.eta || "",
-                speed: typeof p.down_speed === "number" ? p.down_speed : -1
+                speed: typeof p.down_speed === "number" ? p.down_speed : -1,
+                message: p.message || "",
+                warning: p.warning || "",
+                browserUrl: p.browser_url || ""
             })
         }
     }
@@ -290,17 +298,27 @@ PageView {
                     required property string gameId
                     required property string title
                     required property string jobState
+                    required property string phase
                     required property real percent
                     required property string bytes
                     required property string eta
                     required property real speed
-                    readonly property bool finished: ["error", "canceled", "failed", "cancelled"].indexOf(jobState) >= 0
-                    readonly property string meta: [LibraryData.storeLabel(store), Hikari.say(jobState),
+                    required property string message
+                    required property string warning
+                    required property string browserUrl
+                    readonly property bool finished: ["error", "canceled", "failed", "cancelled", "done", "warning"].indexOf(jobState) >= 0
+                    readonly property bool isExtract: phase === "extract"
+                    readonly property string meta: [LibraryData.storeLabel(store),
+                        isExtract ? Lithic.tr("Extracting") : Hikari.say(jobState),
                         percent >= 0 ? percent.toFixed(1) + "%" : "", bytes,
                         eta ? Lithic.tr("ETA %1").arg(eta) : "",
-                        speed >= 0 ? speed.toFixed(1) + " MiB/s" : ""].filter(Boolean).join(" · ")
+                        speed >= 0 && !isExtract ? speed.toFixed(1) + " MiB/s" : ""].filter(Boolean).join(" · ")
+                    readonly property string noteText: warning ? Hikari.say(warning)
+                        : ((jobState === "failed" || jobState === "error") && message ? Hikari.say(message) : "")
                     objectName: "install-" + key
-                    tone: jobState === "failed" || jobState === "error" ? "failed" : finished ? "" : "becoming"
+                    tone: jobState === "failed" || jobState === "error" ? "failed"
+                        : jobState === "warning" ? "attention"
+                        : finished ? "" : "becoming"
                     accentEdge: "left"
                     showNotch: true
                     inset: LithicTokens.space.s3
@@ -327,6 +345,15 @@ PageView {
                                     inkRole: "fg2"
                                     wrapMode: Text.Wrap
                                 }
+                                Label {
+                                    objectName: "installNote-" + dl.key
+                                    visible: dl.noteText !== ""
+                                    Layout.fillWidth: true
+                                    text: dl.noteText
+                                    typeRole: "detail"
+                                    inkRole: dl.jobState === "warning" ? "fg" : "fg2"
+                                    wrapMode: Text.Wrap
+                                }
                             }
                             Label {
                                 visible: dl.percent >= 0 && !dl.finished
@@ -340,13 +367,21 @@ PageView {
                             Layout.fillWidth: true
                             visible: !dl.finished
                             active: visible
-                            indeterminate: dl.percent < 0
+                            indeterminate: dl.percent < 0 || (dl.isExtract && dl.percent <= 0)
                             value: Math.max(0, dl.percent) / 100
                         }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: LithicTokens.space.s2
                             Item { Layout.fillWidth: true }
+                            Action {
+                                objectName: "installOpenBrowser-" + dl.key
+                                visible: dl.browserUrl !== ""
+                                text: Lithic.tr("Open in browser")
+                                kind: "line"
+                                glyph: "open_in_new"
+                                onClicked: Hikari.openUrl(dl.browserUrl)
+                            }
                             Action {
                                 visible: dl.finished
                                 text: Lithic.tr("Dismiss")

@@ -34,9 +34,12 @@ func (d *daemon) sourceEnabled(source string) bool {
 }
 
 // setSource flips one source toggle and persists it. The providers read the
-// live settings on their next List, so no rebuild is needed.
+// live settings on their next List, so no rebuild is needed. Hold scanMu
+// across SaveSettings so concurrent toggles cannot overwrite each other out
+// of order.
 func (d *daemon) setSource(source string, enabled bool) error {
 	d.scanMu.Lock()
+	defer d.scanMu.Unlock()
 	switch source {
 	case scan.SourceSteam:
 		d.settings.Scan.Steam = enabled
@@ -53,12 +56,9 @@ func (d *daemon) setSource(source string, enabled bool) error {
 	case "hubcap":
 		d.settings.Scan.Hubcap = enabled
 	default:
-		d.scanMu.Unlock()
 		return api.Errorf(api.CodeInvalidParams, "unknown source %q", source)
 	}
-	settings := d.settings
-	d.scanMu.Unlock()
-	return config.SaveSettings(d.paths, settings)
+	return config.SaveSettings(d.paths, d.settings)
 }
 
 func (d *daemon) registerScan(srv *api.Server) {

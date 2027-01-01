@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestToolSpecRyoniContract(t *testing.T) {
@@ -383,5 +385,51 @@ func TestStoreDropRefusesRunningPlan(t *testing.T) {
 	}
 	if _, err := store.Load(plan.ID); err != nil {
 		t.Fatalf("running plan should still exist after refused Drop: %v", err)
+	}
+}
+
+// Regression: Store.Drop and pruneLocked left orphaned <id>.lock files behind.
+func TestStoreDropAndPruneRemoveLockFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "jobs")
+	store := NewStore(dir)
+
+	p1 := &Plan{Tool: "hikari_game_settings", Says: "Drop me", Yes: "Apply"}
+	if err := store.Create(p1); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := store.Lock(p1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = lock.Close()
+	if !store.Drop(p1.ID) {
+		t.Fatal("expected Drop to succeed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, p1.ID+".lock")); !os.IsNotExist(err) {
+		t.Fatalf("expected Drop to remove %s.lock, got err=%v", p1.ID, err)
+	}
+
+	p2 := &Plan{Tool: "hikari_game_settings", Says: "Stale plan", Yes: "Apply"}
+	if err := store.Create(p2); err != nil {
+		t.Fatal(err)
+	}
+	if lock2, err := store.Lock(p2.ID); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = lock2.Close()
+	}
+	old := time.Now().Add(-(PlanUnusedTTL + time.Hour))
+	if err := os.Chtimes(filepath.Join(dir, p2.ID+".json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	p3 := &Plan{Tool: "hikari_game_settings", Says: "Trigger prune", Yes: "Apply"}
+	if err := store.Create(p3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, p2.ID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected pruneLocked to remove stale %s.json", p2.ID)
+	}
+	if _, err := os.Stat(filepath.Join(dir, p2.ID+".lock")); !os.IsNotExist(err) {
+		t.Fatalf("expected pruneLocked to remove stale %s.lock, got err=%v", p2.ID, err)
 	}
 }

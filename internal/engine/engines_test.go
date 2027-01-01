@@ -79,3 +79,16 @@ func TestResolveSkipsANonExecutableBundle(t *testing.T) {
 		t.Fatal("a non-executable file must not resolve as an engine")
 	}
 }
+
+func TestResolveRejectsDirectoryAndNonExecutableOverride(t *testing.T) {
+	dirOverride := t.TempDir()
+	nonExec := mkEngine(t, t.TempDir(), "fake-legendary", 0o644)
+	mDir := NewManager(config.EnginesSettings{LegendaryBin: dirOverride}, nil)
+	if _, ok := mDir.Resolve(Legendary); ok {
+		t.Fatal("directory override must not resolve as an engine")
+	}
+	mNonExec := NewManager(config.EnginesSettings{LegendaryBin: nonExec}, nil)
+	if _, ok := mNonExec.Resolve(Legendary); ok {
+		t.Fatal("non-executable override must not resolve as an engine")
+	}
+}

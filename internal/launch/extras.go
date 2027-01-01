@@ -61,6 +61,13 @@ func PrepareExtras(ctx context.Context, r *engine.Runner, eng *engine.Manager, t
 				"reg", "add", "HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides",
 				"/v", dll, "/d", "native,builtin", "/f",
 			}, engine.RunOptions{Env: env})
+			if res.Canceled {
+				err := ctx.Err()
+				if err == nil {
+					err = context.Canceled
+				}
+				return fmt.Errorf("reg add canceled: %w", err)
+			}
 			if res.Err != nil {
 				return fmt.Errorf("%s", common.FirstLines(res.Stderr, 2))
 			}

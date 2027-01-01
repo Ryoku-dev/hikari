@@ -93,7 +93,7 @@ ColumnLayout {
             RowLayout {
                 spacing: LithicTokens.space.s2
                 Action { text: Lithic.tr("Use API key"); kind: "line"; onClicked: browse.apiKeyRequested() }
-                Action { text: Lithic.tr("Sign in"); primary: true; onClicked: Hikari.call("mods.login", {}) }
+                Action { text: Lithic.tr("Sign in"); primary: true; onClicked: Hikari.call("mods.login", {}, null, error => browse.failed(error)) }
             }
         }
     }

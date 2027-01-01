@@ -431,3 +431,266 @@ func TestLoginNeedsStoredCredentials(t *testing.T) {
 		t.Fatalf("want an actionable failure, got %v", err)
 	}
 }
+
+func TestUpdateClearsBuildIDAndRefreshesCache(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	script := `#!/bin/sh
+if [ "$1" = "--auth-config-path" ]; then shift 2; fi
+echo "$*" >> "` + argsFile + `"
+case "$1" in
+  update)
+    echo "Progress: 100.0 "
+    exit 0 ;;
+  info)
+    echo '{"buildId":"b-new","versionName":"3.0"}'
+    exit 0 ;;
+esac
+exit 1
+`
+	p, _ := newProviderWithGogdl(t, script)
+	if err := p.upsertCache(entry{
+		ID: "1207658919", Title: "Wasabi Wars", InstallPath: "/games/WasabiWars",
+		Platform: "windows", Version: "1.0", BuildID: "b-old", Installed: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Update(context.Background(), "1207658919", library.InstallOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	argsData, _ := os.ReadFile(argsFile)
+	if strings.Contains(string(argsData), "-b=b-old") {
+		t.Fatalf("update pinned gogdl to old build id:\n%s", argsData)
+	}
+	got, ok := p.cachedEntry("1207658919")
+	if !ok || got.Version != "3.0" || got.BuildID != "b-new" {
+		t.Fatalf("cache not refreshed after update: %+v %v", got, ok)
+	}
+}
+
+func TestInstallCancelOnAuthRefreshAndCacheWriteError(t *testing.T) {
+	// Canceled auth refresh returns ErrInstallCanceled.
+	cancelScript := `#!/bin/sh
+if [ "$1" = "--auth-config-path" ]; then shift 2; fi
+if [ "$1" = "auth" ]; then
+  sleep 5
+  exit 0
+fi
+exit 1
+`
+	p, _ := newProviderWithGogdl(t, cancelScript)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var states []string
+	err := p.Install(ctx, "1207658919", library.InstallOptions{Path: "/games/W"}, func(pr library.InstallProgress) {
+		states = append(states, pr.State)
+	})
+	if err != library.ErrInstallCanceled {
+		t.Fatalf("expected ErrInstallCanceled, got %v", err)
+	}
+	if len(states) == 0 || states[len(states)-1] != "canceled" {
+		t.Fatalf("expected canceled progress state, got %v", states)
+	}
+
+	// Unwritable cache path surfaces write error from Install.
+	p2, _ := newTestProvider(t)
+	if err := os.MkdirAll(p2.cacheFile(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := p2.Install(context.Background(), "1207658919", library.InstallOptions{Path: "/games/W"}, nil); err == nil {
+		t.Fatal("expected cache write error from Install")
+	}
+}
+
+func TestInstallAppendsSubfolderAndComputesPercentFromInfo(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	script := `#!/bin/sh
+if [ "$1" = "--auth-config-path" ]; then shift 2; fi
+echo "$*" >> "` + argsFile + `"
+case "$1" in
+  auth) exit 0 ;;
+  info)
+    echo '{"buildId":"b-1","versionName":"2.1","folder_name":"Wasabi/Wars","size":{"*":{"download_size":104857600,"disk_size":209715200}}}'
+    exit 0 ;;
+  download)
+    echo "Downloaded: 50.00 MiB"
+    exit 0 ;;
+esac
+exit 1
+`
+	p, _ := newProviderWithGogdl(t, script)
+	parent := filepath.Join(t.TempDir(), "Games", "Hikari")
+	var frames []library.InstallProgress
+	if err := p.Install(context.Background(), "1207658919", library.InstallOptions{Path: parent}, func(pr library.InstallProgress) {
+		frames = append(frames, pr)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(parent, "WasabiWars")
+	got, ok := p.cachedEntry("1207658919")
+	if !ok || got.InstallPath != wantPath {
+		t.Fatalf("install path = %q, want %q", got.InstallPath, wantPath)
+	}
+	argsData, _ := os.ReadFile(argsFile)
+	if !strings.Contains(string(argsData), "--path "+wantPath) {
+		t.Fatalf("gogdl download did not receive subfolder path:\n%s", argsData)
+	}
+	sawFifty := false
+	for _, f := range frames {
+		if f.Percent != nil && *f.Percent >= 49.9 && *f.Percent <= 50.1 {
+			sawFifty = true
+		}
+	}
+	if !sawFifty {
+		t.Fatalf("expected ~50%% frame derived from SetTotalMiB, got %+v", frames)
+	}
+}
+
+func TestUninstallSafetyGuardRefusesUnsafePaths(t *testing.T) {
+	p, paths := newTestProvider(t)
+	home := t.TempDir()
+	p.paths.Home = home
+	gamesDir := filepath.Join(home, "Games", "Hikari")
+	siblingDir := filepath.Join(gamesDir, "OtherGame")
+	if err := os.MkdirAll(siblingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(siblingDir, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	parentWithSubdir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(parentWithSubdir, "SomeGame"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"/", home, gamesDir, filepath.Dir(paths.DataDir), parentWithSubdir} {
+		_ = p.writeCache([]entry{{ID: "123", Title: "Bad", Installed: true, InstallPath: bad}})
+		if err := p.Uninstall(context.Background(), "123", false); err == nil {
+			t.Errorf("Uninstall should refuse unsafe path %q", bad)
+		}
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("sibling game file was removed: %v", err)
+	}
+}
+
+func TestUninstallUsesSettingsFor(t *testing.T) {
+	p, _ := newTestProvider(t)
+	gameDir := filepath.Join(t.TempDir(), "WasabiWars")
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gameDir, "unins000.exe"), []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = p.writeCache([]entry{{ID: "1207658919", Title: "Wasabi Wars", Installed: true, InstallPath: gameDir}})
+
+	var gotSettings config.GameSettings
+	p.SettingsFor = func(id string) config.GameSettings {
+		return config.GameSettings{WinePrefix: "/custom/pfx/" + id}
+	}
+	p.RunInPrefix = func(ctx context.Context, settings config.GameSettings, argv []string, installDir string) error {
+		gotSettings = settings
+		return nil
+	}
+	if err := p.Uninstall(context.Background(), "1207658919", false); err != nil {
+		t.Fatal(err)
+	}
+	if gotSettings.WinePrefix != "/custom/pfx/1207658919" {
+		t.Fatalf("RunInPrefix got settings %+v, want WinePrefix /custom/pfx/1207658919", gotSettings)
+	}
+}
+
+func TestLogoutAndCompleteLoginClearStaleCaches(t *testing.T) {
+	p, paths := newTestProvider(t)
+	if err := os.WriteFile(p.usernameCache(), []byte(`{"username":"OldUser"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.CompleteLogin(context.Background(), "gog-code"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p.usernameCache()); !os.IsNotExist(err) {
+		t.Fatal("CompleteLogin must remove stale user.json")
+	}
+
+	if err := os.WriteFile(p.usernameCache(), []byte(`{"username":"NewUser"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.writeCache([]entry{
+		{ID: "1", Title: "Installed", Installed: true, InstallPath: "/games/1"},
+		{ID: "2", Title: "NotInstalled", Installed: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Logout(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p.usernameCache()); !os.IsNotExist(err) {
+		t.Fatal("Logout must remove user.json")
+	}
+	games, _ := p.List(context.Background())
+	if len(games) != 1 || games[0].ID != "1" {
+		t.Fatalf("Logout should prune uninstalled entries, got %+v", games)
+	}
+	if _, err := os.Stat(filepath.Join(paths.EngineGOG, "auth.json")); !os.IsNotExist(err) {
+		t.Fatal("Logout must remove auth.json")
+	}
+
+	// When no games are installed, Logout removes gog.json entirely.
+	if err := p.writeCache([]entry{{ID: "2", Title: "NotInstalled", Installed: false}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Logout(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p.cacheFile()); !os.IsNotExist(err) {
+		t.Fatal("Logout should delete empty gog.json when no installed entries remain")
+	}
+}
+
+func TestRefreshRetainsUninstalledOnTransientGamesDBError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/users/"):
+			w.Write([]byte(`{"items":[
+				{"platform_id":"gog","external_id":"ok-1","owned":true},
+				{"platform_id":"gog","external_id":"err-500","owned":true},
+				{"platform_id":"gog","external_id":"gone-404","owned":true}
+			]}`))
+		case strings.Contains(r.URL.Path, "/external_releases/ok-1"):
+			w.Write([]byte(`{"type":"game","external_id":"ok-1","title":{"*":"OK Game"},"game":{"visible_in_library":true,"title":{"*":"OK Game"}}}`))
+		case strings.Contains(r.URL.Path, "/external_releases/err-500"):
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	p, paths := newTestProvider(t)
+	if err := os.WriteFile(filepath.Join(paths.EngineGOG, "auth.json"),
+		[]byte(`{"access_token":"tok","refresh_token":"r","user_id":"u-7"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.galaxy = NewGalaxyClient()
+	p.galaxy.libBase = srv.URL
+	p.galaxy.dbBase = srv.URL
+	if err := p.writeCache([]entry{
+		{ID: "err-500", Title: "Transient Keep", Installed: false},
+		{ID: "gone-404", Title: "Removed Drop", Installed: false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	games, _ := p.List(context.Background())
+	found := map[string]bool{}
+	for _, g := range games {
+		found[g.ID] = true
+	}
+	if !found["ok-1"] || !found["err-500"] || found["gone-404"] {
+		t.Fatalf("unexpected games after partial gamesdb error: %+v", games)
+	}
+}

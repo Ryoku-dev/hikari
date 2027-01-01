@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,7 +67,7 @@ func TestTwinTailInstalls(t *testing.T) {
 }
 
 func TestLutrisInstalled(t *testing.T) {
-	games := lutrisIn("testdata/lutris/pga.db")
+	games := lutrisIn("testdata/lutris/pga.db", false)
 	g, ok := find(games, library.StoreLocal, "lutris-1")
 	if !ok {
 		t.Fatalf("lutris game not found: %+v", games)
@@ -216,5 +217,170 @@ func TestMissingHomeIsEmpty(t *testing.T) {
 	games, err := New(filepath.Join(t.TempDir(), "absent"), nil).List(context.Background())
 	if err != nil || len(games) != 0 {
 		t.Fatalf("absent home: %+v %v", games, err)
+	}
+}
+
+func TestBottlesRemovedFalseIsKept(t *testing.T) {
+	dir := t.TempDir()
+	bottle := filepath.Join(dir, "bottle.yml")
+	yml := `Name: Test
+External_Programs:
+  keep-bool:
+    name: KeepBool
+    path: /games/a.exe
+    removed: false
+  keep-str:
+    name: KeepStr
+    path: /games/b.exe
+    removed: "false"
+  drop-bool:
+    name: DropBool
+    path: /games/c.exe
+    removed: true
+`
+	if err := os.WriteFile(bottle, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	games := bottlesIn(bottle)
+	if _, ok := find(games, library.StoreLocal, "bottles-keep-bool"); !ok {
+		t.Fatalf("removed: false was dropped: %+v", games)
+	}
+	if _, ok := find(games, library.StoreLocal, "bottles-keep-str"); !ok {
+		t.Fatalf("removed: \"false\" was dropped: %+v", games)
+	}
+	if _, ok := find(games, library.StoreLocal, "bottles-drop-bool"); ok {
+		t.Fatalf("removed: true was kept: %+v", games)
+	}
+}
+
+func TestLegendarySetsEngineConfigDir(t *testing.T) {
+	games := legendaryIn("testdata/legendary")
+	g, ok := find(games, library.StoreEpic, "b1a2c3d4e5f6g7h8i9j0")
+	if !ok {
+		t.Fatal("legendary game missing")
+	}
+	if g.Metadata["engine_config_dir"] != "testdata/legendary" {
+		t.Fatalf("engine_config_dir = %q, want testdata/legendary", g.Metadata["engine_config_dir"])
+	}
+}
+
+func TestLutrisFlatpakAndEscapedSQLiteURI(t *testing.T) {
+	games := lutrisIn("testdata/lutris/pga.db", true)
+	g, ok := find(games, library.StoreLocal, "lutris-flatpak-1")
+	if !ok {
+		t.Fatalf("flatpak lutris game missing: %+v", games)
+	}
+	if g.Metadata["args"] != `["run","net.lutris.Lutris","lutris:rungameid/1"]` {
+		t.Fatalf("flatpak args = %q", g.Metadata["args"])
+	}
+	if filepath.Base(g.Executable) != "flatpak" {
+		t.Fatalf("flatpak executable = %q, want flatpak", g.Executable)
+	}
+
+	specialDir := filepath.Join(t.TempDir(), "dir#with?chars%20here")
+	if err := os.MkdirAll(specialDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(specialDir, "pga.db")
+	b, err := os.ReadFile("testdata/lutris/pga.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specialGames := lutrisIn(dst, false)
+	if _, ok := find(specialGames, library.StoreLocal, "lutris-1"); !ok {
+		t.Fatalf("escaped SQLite URI failed for %q: %+v", dst, specialGames)
+	}
+}
+
+func TestTwinTailPrefixAndManifestCollision(t *testing.T) {
+	dir := t.TempDir()
+	copyTree(t, "testdata/twintail", dir)
+
+	// Add a colliding manifest filename in a second repo and verify repo-scoped
+	// lookup picks the matching repository's exe rather than colliding by basename.
+	repo2 := filepath.Join(dir, "manifests", "repo2")
+	if err := os.MkdirAll(repo2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo2, "hk4e_global.json"), []byte(`{"paths":{"exe_filename":"Repo2Exe.exe"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "storage.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE manifest SET repository_id = 'repo2' WHERE id = 'm1'"); err != nil {
+		t.Fatal(err)
+	}
+	games := twintailIn(dir)
+	g, ok := find(games, library.StoreLocal, "twintail-i1")
+	if !ok {
+		t.Fatalf("twintail game lost with colliding manifest: %+v", games)
+	}
+	if g.Executable != "/home/tester/Games/Genshin/Repo2Exe.exe" {
+		t.Fatalf("repo-scoped lookup picked wrong exe: %q", g.Executable)
+	}
+
+	// Verify prefix handling through twintailIn: drive_c directly vs pfx/.
+	direct := filepath.Join(t.TempDir(), "direct-prefix")
+	if err := os.MkdirAll(filepath.Join(direct, "drive_c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withPfx := filepath.Join(t.TempDir(), "proton-prefix")
+	if err := os.MkdirAll(filepath.Join(withPfx, "pfx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE install SET runner_prefix_path = ? WHERE id = 'i1'", direct); err != nil {
+		t.Fatal(err)
+	}
+	games = twintailIn(dir)
+	g, ok = find(games, library.StoreLocal, "twintail-i1")
+	if !ok || g.Metadata["wine_prefix"] != direct {
+		t.Fatalf("direct drive_c prefix = %q, want %q", g.Metadata["wine_prefix"], direct)
+	}
+	if _, err := db.Exec("UPDATE install SET runner_prefix_path = ? WHERE id = 'i1'", withPfx); err != nil {
+		t.Fatal(err)
+	}
+	games = twintailIn(dir)
+	g, ok = find(games, library.StoreLocal, "twintail-i1")
+	if !ok || g.Metadata["wine_prefix"] != filepath.Join(withPfx, "pfx") {
+		t.Fatalf("pfx prefix = %q, want %q", g.Metadata["wine_prefix"], filepath.Join(withPfx, "pfx"))
+	}
+}
+
+func TestBottlesQuotedArgsAndWindowsPath(t *testing.T) {
+	dir := t.TempDir()
+	bottle := filepath.Join(dir, "bottle.yml")
+	yml := `Name: WinBottle
+External_Programs:
+  win-app:
+    name: WinApp
+    path: 'C:\Games\My Game\app.exe'
+    folder: 'C:\Games\My Game'
+    arguments: "--flag \"hello world\" 'single quoted' plain"
+`
+	if err := os.WriteFile(bottle, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	games := bottlesIn(bottle)
+	g, ok := find(games, library.StoreLocal, "bottles-win-app")
+	if !ok {
+		t.Fatalf("bottles game missing: %+v", games)
+	}
+	wantExe := filepath.Join(dir, "drive_c", "Games", "My Game", "app.exe")
+	if g.Executable != wantExe {
+		t.Fatalf("Executable = %q, want %q", g.Executable, wantExe)
+	}
+	wantFolder := filepath.Join(dir, "drive_c", "Games", "My Game")
+	if g.InstallPath != wantFolder {
+		t.Fatalf("InstallPath = %q, want %q", g.InstallPath, wantFolder)
+	}
+	wantArgs := `["--flag","hello world","single quoted","plain"]`
+	if g.Metadata["args"] != wantArgs {
+		t.Fatalf("args = %q, want %q", g.Metadata["args"], wantArgs)
 	}
 }

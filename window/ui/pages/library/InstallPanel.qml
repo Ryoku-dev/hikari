@@ -54,7 +54,11 @@ ColumnLayout {
 
     FolderDialog {
         id: choose
-        onAccepted: panel.path = Hikari.localPath(choose.selectedFolder)
+        onAccepted: {
+            const picked = Hikari.localPath(choose.selectedFolder)
+            if (!picked) { hikari.notify(Lithic.tr("Only local folders can be selected.")); return }
+            panel.path = picked
+        }
     }
 
     Label { text: Lithic.tr("Install location"); typeRole: "section" }

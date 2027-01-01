@@ -19,11 +19,12 @@ import (
 )
 
 type Spec struct {
-	Title      string   `json:"title"`
-	Executable string   `json:"executable"`
-	Platform   string   `json:"platform"`
-	Args       []string `json:"args,omitempty"`
-	Artwork    string   `json:"artwork,omitempty"`
+	Title       string   `json:"title"`
+	Executable  string   `json:"executable"`
+	Platform    string   `json:"platform"`
+	Args        []string `json:"args,omitempty"`
+	Artwork     string   `json:"artwork,omitempty"`
+	InstallPath string   `json:"install_path,omitempty"`
 }
 
 type Entry struct {
@@ -55,59 +56,16 @@ func (p *Provider) List(ctx context.Context) ([]library.Game, error) {
 	games := make([]library.Game, 0, len(entries))
 	for _, e := range entries {
 		_, statErr := os.Stat(e.Spec.Executable)
-		platform := normalizePlatform(e.Spec.Executable, e.Spec.Platform)
-		g := library.Game{
-			Store:         p.Store(),
-			ID:            e.ID,
-			Title:         e.Spec.Title,
-			Runner:        library.RunnerLocal,
-			Source:        library.SourceHikari,
-			Platform:      platform,
-			Installed:     statErr == nil,
-			Executable:    e.Spec.Executable,
-			InstallPath:   filepath.Dir(e.Spec.Executable),
-			CanRunOffline: true,
-			Metadata:      argsMetadata(e.Spec.Args),
-		}
-		if e.Spec.Artwork != "" {
-			g.Artwork = library.Artwork{Cover: e.Spec.Artwork, Square: e.Spec.Artwork}
-		}
-		games = append(games, g)
+		games = append(games, p.gameFromEntry(e.ID, e.Spec, statErr == nil))
 	}
 	sort.Slice(games, func(i, j int) bool { return games[i].Title < games[j].Title })
 	return games, nil
 }
 
 func (p *Provider) Add(spec Spec) (library.Game, error) {
-	spec.Title = strings.TrimSpace(spec.Title)
-	spec.Executable = strings.TrimSpace(spec.Executable)
-	if spec.Title == "" {
-		return library.Game{}, fmt.Errorf("a title is required")
-	}
-	if !filepath.IsAbs(spec.Executable) {
-		return library.Game{}, fmt.Errorf("the executable path must be absolute")
-	}
-	st, err := os.Stat(spec.Executable)
-	if err != nil || st.IsDir() {
-		return library.Game{}, fmt.Errorf("%s is not an executable file", spec.Executable)
-	}
-	// Clients disagree on casing: the CLI sends "Windows"/"Linux", the window
-	// sends lowercase "windows"/"linux". Accept either and store the canonical
-	// spelling the rest of the daemon compares against.
-	if platform := canonicalPlatform(spec.Platform); platform != "" {
-		spec.Platform = platform
-	} else {
-		return library.Game{}, fmt.Errorf("platform must be Linux or Windows")
-	}
-	spec.Platform = normalizePlatform(spec.Executable, spec.Platform)
-	if spec.Artwork != "" && !strings.HasPrefix(spec.Artwork, "http://") && !strings.HasPrefix(spec.Artwork, "https://") {
-		if !filepath.IsAbs(spec.Artwork) {
-			return library.Game{}, fmt.Errorf("the artwork path must be absolute: %s", spec.Artwork)
-		}
-		st, err := os.Stat(spec.Artwork)
-		if err != nil || st.IsDir() {
-			return library.Game{}, fmt.Errorf("the artwork file does not exist: %s", spec.Artwork)
-		}
+	spec, err := validateSpec(spec)
+	if err != nil {
+		return library.Game{}, err
 	}
 
 	p.mu.Lock()
@@ -129,19 +87,117 @@ func (p *Provider) Add(spec Spec) (library.Game, error) {
 	if err := p.saveLocked(entries); err != nil {
 		return library.Game{}, err
 	}
-	g := library.Game{
-		Store: p.Store(), ID: id, Title: spec.Title, Runner: library.RunnerLocal,
-		Source: library.SourceHikari, Platform: spec.Platform, Installed: true,
-		Executable: spec.Executable, InstallPath: filepath.Dir(spec.Executable),
-		CanRunOffline: true,
+	return p.gameFromEntry(id, spec, true), nil
+}
+
+// Upsert registers spec or updates an existing local entry in place while
+// preserving its ID when an entry matches the same resolved Executable, the
+// same non-empty InstallPath, or the same Title and effective InstallPath.
+func (p *Provider) Upsert(spec Spec) (library.Game, error) {
+	spec, err := validateSpec(spec)
+	if err != nil {
+		return library.Game{}, err
 	}
-	if meta := argsMetadata(spec.Args); meta != nil {
-		g.Metadata = meta
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entries, err := p.loadLocked()
+	if err != nil {
+		return library.Game{}, err
+	}
+
+	exeKey := resolvedPath(spec.Executable)
+	installKey := ""
+	if spec.InstallPath != "" {
+		installKey = resolvedPath(spec.InstallPath)
+	}
+	for i, e := range entries {
+		sameExe := resolvedPath(e.Spec.Executable) == exeKey
+		sameInstall := installKey != "" && strings.TrimSpace(e.Spec.InstallPath) != "" && resolvedPath(e.Spec.InstallPath) == installKey
+		sameTitleInstall := installKey != "" && strings.EqualFold(strings.TrimSpace(e.Spec.Title), spec.Title) && resolvedPath(effectiveInstallPath(e.Spec)) == installKey
+		if sameExe || sameInstall || sameTitleInstall {
+			entries[i].Spec = spec
+			if err := p.saveLocked(entries); err != nil {
+				return library.Game{}, err
+			}
+			return p.gameFromEntry(entries[i].ID, spec, true), nil
+		}
+	}
+
+	id := newID()
+	entries = append(entries, Entry{ID: id, Spec: spec, Added: time.Now()})
+	if err := p.saveLocked(entries); err != nil {
+		return library.Game{}, err
+	}
+	return p.gameFromEntry(id, spec, true), nil
+}
+
+func validateSpec(spec Spec) (Spec, error) {
+	spec.Title = strings.TrimSpace(spec.Title)
+	spec.Executable = strings.TrimSpace(spec.Executable)
+	spec.InstallPath = strings.TrimSpace(spec.InstallPath)
+	if spec.Title == "" {
+		return Spec{}, fmt.Errorf("a title is required")
+	}
+	if !filepath.IsAbs(spec.Executable) {
+		return Spec{}, fmt.Errorf("the executable path must be absolute")
+	}
+	st, err := os.Stat(spec.Executable)
+	if err != nil || st.IsDir() {
+		return Spec{}, fmt.Errorf("%s is not an executable file", spec.Executable)
+	}
+	if spec.InstallPath != "" {
+		if !filepath.IsAbs(spec.InstallPath) {
+			return Spec{}, fmt.Errorf("the install path must be absolute: %s", spec.InstallPath)
+		}
+		spec.InstallPath = filepath.Clean(spec.InstallPath)
+	}
+	// Clients disagree on casing: the CLI sends "Windows"/"Linux", the window
+	// sends lowercase "windows"/"linux". Accept either and store the canonical
+	// spelling the rest of the daemon compares against.
+	if platform := canonicalPlatform(spec.Platform); platform != "" {
+		spec.Platform = platform
+	} else {
+		return Spec{}, fmt.Errorf("platform must be Linux or Windows")
+	}
+	spec.Platform = normalizePlatform(spec.Executable, spec.Platform)
+	if spec.Artwork != "" && !strings.HasPrefix(spec.Artwork, "http://") && !strings.HasPrefix(spec.Artwork, "https://") {
+		if !filepath.IsAbs(spec.Artwork) {
+			return Spec{}, fmt.Errorf("the artwork path must be absolute: %s", spec.Artwork)
+		}
+		st, err := os.Stat(spec.Artwork)
+		if err != nil || st.IsDir() {
+			return Spec{}, fmt.Errorf("the artwork file does not exist: %s", spec.Artwork)
+		}
+	}
+	return spec, nil
+}
+
+func (p *Provider) gameFromEntry(id string, spec Spec, installed bool) library.Game {
+	g := library.Game{
+		Store:         p.Store(),
+		ID:            id,
+		Title:         spec.Title,
+		Runner:        library.RunnerLocal,
+		Source:        library.SourceHikari,
+		Platform:      normalizePlatform(spec.Executable, spec.Platform),
+		Installed:     installed,
+		Executable:    spec.Executable,
+		InstallPath:   effectiveInstallPath(spec),
+		CanRunOffline: true,
+		Metadata:      argsMetadata(spec.Args),
 	}
 	if spec.Artwork != "" {
 		g.Artwork = library.Artwork{Cover: spec.Artwork, Square: spec.Artwork}
 	}
-	return g, nil
+	return g
+}
+
+func effectiveInstallPath(spec Spec) string {
+	if p := strings.TrimSpace(spec.InstallPath); p != "" {
+		return filepath.Clean(p)
+	}
+	return filepath.Dir(spec.Executable)
 }
 
 // argsMetadata stores the argument list as JSON. Joining on spaces cannot

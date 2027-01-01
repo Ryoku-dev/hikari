@@ -98,19 +98,22 @@ func repairDeployState(gamesDir, stagingRoot, oldRoot string) (int, error) {
 		}
 		changed := false
 		if root, _ := context["staging_root"].(map[string]any); root != nil {
-			if path, _ := root["path"].(string); underDir(path, oldGameRoot) {
-				root["path"] = gameRoot
-				// The recorded identity belongs to the folder that just moved.
-				delete(root, "identity")
-				changed = true
+			if path, _ := root["path"].(string); path != "" {
+				if rewritten, ok := rewriteRoot(path, oldGameRoot, gameRoot); ok {
+					root["path"] = rewritten
+					// The recorded identity belongs to the folder that just moved.
+					delete(root, "identity")
+					changed = true
+				}
 			}
 		}
 		for _, key := range []string{"profile_dir", "filemap_path"} {
 			path, _ := context[key].(string)
-			if !underDir(path, oldGameRoot) {
+			rewritten, ok := rewriteRoot(path, oldGameRoot, gameRoot)
+			if !ok {
 				continue
 			}
-			context[key] = filepath.Join(gameRoot, strings.TrimPrefix(filepath.ToSlash(path), filepath.ToSlash(oldGameRoot)+"/"))
+			context[key] = rewritten
 			changed = true
 		}
 		if !changed {
@@ -152,11 +155,16 @@ func copyTree(src, dst string, link bool) (bool, error) {
 			return os.MkdirAll(target, 0o755)
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			link, err := os.Readlink(path)
+			linkTarget, err := os.Readlink(path)
 			if err != nil {
 				return err
 			}
-			return os.Symlink(link, target)
+			if filepath.IsAbs(linkTarget) {
+				if rewritten, ok := rewriteRoot(linkTarget, src, dst); ok {
+					linkTarget = rewritten
+				}
+			}
+			return os.Symlink(linkTarget, target)
 		}
 		if link {
 			if err := os.Link(path, target); err == nil {
@@ -216,10 +224,11 @@ func rewriteStaging(gamesDir, oldRoot, newRoot string) error {
 			continue
 		}
 		staging, _ := data["staging_path"].(string)
-		if !underDir(staging, oldRoot) {
+		rewritten, ok := rewriteRoot(staging, oldRoot, newRoot)
+		if !ok {
 			continue
 		}
-		data["staging_path"] = filepath.Join(newRoot, strings.TrimPrefix(filepath.ToSlash(staging), filepath.ToSlash(oldRoot)+"/"))
+		data["staging_path"] = rewritten
 		updated, err := json.MarshalIndent(data, "", "  ")
 		if err != nil {
 			return err
@@ -231,9 +240,27 @@ func rewriteStaging(gamesDir, oldRoot, newRoot string) error {
 	return nil
 }
 
+func rewriteRoot(path, oldRoot, newRoot string) (string, bool) {
+	if !underDir(path, oldRoot) {
+		return path, false
+	}
+	rel, err := filepath.Rel(filepath.Clean(oldRoot), filepath.Clean(path))
+	if err != nil {
+		return path, false
+	}
+	if rel == "." {
+		return newRoot, true
+	}
+	return filepath.Join(newRoot, rel), true
+}
+
 func underDir(path, dir string) bool {
 	if path == "" || dir == "" {
 		return false
 	}
-	return path == dir || strings.HasPrefix(filepath.ToSlash(path), filepath.ToSlash(dir)+"/")
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

@@ -118,6 +118,19 @@ func TestPlaintextKeyIsMigratedOutOfSettings(t *testing.T) {
 	if strings.Contains(string(rewritten), "plain-key") {
 		t.Fatal("settings.toml still contains the key")
 	}
+
+	// Regression: d.settings used to keep the plaintext key in memory, so a
+	// subsequent scan.set save resurrected it back into settings.toml.
+	if err := d.setSource("lutris", false); err != nil {
+		t.Fatalf("setSource failed: %v", err)
+	}
+	afterScanSet, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterScanSet), "plain-key") {
+		t.Fatalf("settings.toml resurrected the migrated key after scan.set: %s", afterScanSet)
+	}
 }
 
 func TestDeleteSecretOverRPC(t *testing.T) {

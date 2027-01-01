@@ -64,3 +64,14 @@ func TestIniSetPreservesCRLF(t *testing.T) {
 		t.Fatalf("read back %q", got)
 	}
 }
+
+func TestIniGetSkipsComments(t *testing.T) {
+	ini := filepath.Join(t.TempDir(), "OptiScaler.ini")
+	content := "[Upscalers]\n;Dx12Upscaler=commented-semi\n#Dx12Upscaler=commented-hash\nDx12Upscaler=fsr31\n"
+	if err := os.WriteFile(ini, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := IniGet(ini, "Upscalers", "Dx12Upscaler"); got != "fsr31" {
+		t.Fatalf("IniGet returned %q, want fsr31 (comments must be skipped)", got)
+	}
+}

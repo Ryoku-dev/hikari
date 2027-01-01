@@ -28,8 +28,12 @@ type RunOptions struct {
 	Env      map[string]string
 	Dir      string
 	OnLine   func(line string)
-	Sanitize func(line string) string
-	OnStart  func(pid int)
+	OnStderr func(line string)
+	// MaxLineBytes bounds one captured output line. 0 uses the default 1 MiB
+	// cap; a negative value disables line truncation while still draining.
+	MaxLineBytes int
+	Sanitize     func(line string) string
+	OnStart      func(pid int)
 	// Stdin gives the child a pipe to read; OnStdin receives the write end so
 	// the caller can answer a program that asks questions mid-run.
 	Stdin   bool
@@ -139,8 +143,13 @@ func (r *Runner) Run(ctx context.Context, bin string, args []string, opts RunOpt
 	var forward atomic.Bool
 	forward.Store(true)
 
+	maxLine := opts.MaxLineBytes
+	if maxLine == 0 {
+		maxLine = maxLineBytes
+	}
+
 	var cbMu sync.Mutex
-	onLine := func(line string) {
+	onStdout := func(line string) {
 		if opts.OnLine == nil {
 			return
 		}
@@ -150,16 +159,26 @@ func (r *Runner) Run(ctx context.Context, bin string, args []string, opts RunOpt
 			opts.OnLine(line)
 		}
 	}
+	onStderr := onStdout
+	if opts.OnStderr != nil {
+		onStderr = func(line string) {
+			cbMu.Lock()
+			defer cbMu.Unlock()
+			if forward.Load() {
+				opts.OnStderr(line)
+			}
+		}
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		defer stdoutR.Close()
-		stream(stdoutR, &outBuf, onLine, sanitize)
+		stream(stdoutR, &outBuf, onStdout, sanitize, maxLine)
 	}()
 	go func() {
 		defer wg.Done()
 		defer stderrR.Close()
-		stream(stderrR, &errBuf, onLine, sanitize)
+		stream(stderrR, &errBuf, onStderr, sanitize, maxLine)
 	}()
 
 	waitErr := cmd.Wait()
@@ -203,7 +222,7 @@ const drainGrace = 300 * time.Millisecond
 // log line.
 const maxLineBytes = 1 << 20
 
-func stream(pipe io.ReadCloser, buf *syncBuffer, onLine func(string), sanitize func(string) string) {
+func stream(pipe io.ReadCloser, buf *syncBuffer, onLine func(string), sanitize func(string) string, limit int) {
 	r := bufio.NewReaderSize(pipe, 64*1024)
 	var line []byte
 	truncated := false
@@ -226,15 +245,19 @@ func stream(pipe io.ReadCloser, buf *syncBuffer, onLine func(string), sanitize f
 	for {
 		chunk, err := r.ReadSlice('\n')
 		if len(chunk) > 0 {
-			room := maxLineBytes - len(line)
-			if room < 0 {
-				room = 0
-			}
-			if len(chunk) <= room {
+			if limit < 0 {
 				line = append(line, chunk...)
 			} else {
-				line = append(line, chunk[:room]...)
-				truncated = true
+				room := limit - len(line)
+				if room < 0 {
+					room = 0
+				}
+				if len(chunk) <= room {
+					line = append(line, chunk...)
+				} else {
+					line = append(line, chunk[:room]...)
+					truncated = true
+				}
 			}
 		}
 		if err == nil {

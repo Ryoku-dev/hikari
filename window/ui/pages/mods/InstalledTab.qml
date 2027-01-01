@@ -26,55 +26,100 @@ ColumnLayout {
     property var missing: null
     property string checking: ""
     property bool loadingUpdates: false
+    property int _healthSeq: 0
+    property int _missingSeq: 0
+    property int _updatesSeq: 0
+    property int _repairSeq: 0
 
     readonly property bool configured: !!(game && game.configured)
     readonly property var mods: installed ? installed.mods ?? [] : []
     readonly property string currentProfile: (installed && installed.profile) || profile
     readonly property var problems: (health ?? []).filter(f => f.severity !== "info")
     readonly property var target: ({game: game ? game.id : "", profile: profile})
+    readonly property string targetKey: (game ? game.id : "") + "/" + profile
+
+    function resetTransient() {
+        _healthSeq += 1
+        _missingSeq += 1
+        _updatesSeq += 1
+        _repairSeq += 1
+        health = null
+        missing = null
+        checking = ""
+        loadingUpdates = false
+    }
 
     function syncPicker() {
         profilePicker.currentIndex = game ? game.profiles.indexOf(tab.currentProfile) : -1
     }
     onCurrentProfileChanged: syncPicker()
     onGameChanged: syncPicker()
+    onTargetKeyChanged: resetTransient()
 
     Layout.fillWidth: true
     Layout.minimumWidth: 0
     spacing: LithicTokens.space.s3
 
     function checkHealth() {
+        const seq = ++_healthSeq
+        const key = targetKey
         checking = "health"
         Hikari.call("mods.health", target, result => {
+            if (seq !== _healthSeq || key !== targetKey) return
             health = result.findings ?? []
             checking = ""
-        }, error => { checking = ""; tab.failed(error) })
+        }, error => {
+            if (seq !== _healthSeq || key !== targetKey) return
+            checking = ""
+            tab.failed(error)
+        })
     }
 
     function repair() {
         if (checking) return
+        const seq = ++_repairSeq
+        const key = targetKey
         checking = "repair"
         Hikari.call("mods.repair", target, result => {
+            if (seq !== _repairSeq || key !== targetKey) return
             checking = ""
             if (!result.job) tab.note(Hikari.say(result.detail) || Lithic.tr("Nothing to repair"), null)
             else { tab.note(Lithic.tr("Repairing mods"), null); health = null }
-        }, error => { checking = ""; tab.failed(error) })
+        }, error => {
+            if (seq !== _repairSeq || key !== targetKey) return
+            checking = ""
+            tab.failed(error)
+        })
     }
 
     function checkMissing() {
+        const seq = ++_missingSeq
+        const key = targetKey
         checking = "missing"
         Hikari.call("mods.missing", target, result => {
+            if (seq !== _missingSeq || key !== targetKey) return
             missing = result.missing ?? []
             checking = ""
-        }, error => { checking = ""; tab.failed(error) })
+        }, error => {
+            if (seq !== _missingSeq || key !== targetKey) return
+            checking = ""
+            tab.failed(error)
+        })
     }
 
     function checkUpdates() {
+        const seq = ++_updatesSeq
+        const key = targetKey
         loadingUpdates = true
         Hikari.call("mods.updates", target, result => {
+            if (seq !== _updatesSeq || key !== targetKey) return
             loadingUpdates = false
             tab.updatesLoaded(result)
-        }, error => { loadingUpdates = false; tab.failed(error) })
+        }, error => {
+            if (seq !== _updatesSeq || key !== targetKey) return
+            loadingUpdates = false
+            tab.failed(error)
+        })
     }
 
     function toggle(name) {
@@ -97,7 +142,7 @@ ColumnLayout {
     function removeMod(name) {
         hikari.confirm(Lithic.tr("Uninstall mod?"), Lithic.tr("Remove %1 from this profile?").arg(name), () => {
             Hikari.call("mods.remove", Object.assign({}, target, {name: name}), () => {
-                tab.note(Lithic.tr("Uninstalled %1").arg(name), null)
+                tab.note(Lithic.tr("Uninstalling %1...").arg(name), null)
                 tab.reloadRequested()
             }, error => tab.failed(error))
         })

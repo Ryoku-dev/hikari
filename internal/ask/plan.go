@@ -306,6 +306,9 @@ func (s *Store) Drop(id string) bool {
 		return false
 	}
 	err = os.Remove(filepath.Join(dir, id+".json"))
+	if err == nil {
+		_ = os.Remove(filepath.Join(dir, id+".lock"))
+	}
 	return err == nil
 }
 
@@ -359,6 +362,7 @@ func (s *Store) pruneLocked() {
 			if p, loadErr := s.Load(id); loadErr == nil && p.State == StatePlanned {
 				if lock, lockErr := s.Lock(id); lockErr == nil {
 					_ = os.Remove(filepath.Join(dir, name))
+					_ = os.Remove(filepath.Join(dir, id+".lock"))
 					_ = lock.Close()
 					continue
 				}
@@ -377,6 +381,7 @@ func (s *Store) pruneLocked() {
 		}
 		if lock, lockErr := s.Lock(id); lockErr == nil {
 			_ = os.Remove(filepath.Join(dir, old.name))
+			_ = os.Remove(filepath.Join(dir, id+".lock"))
 			_ = lock.Close()
 		}
 	}

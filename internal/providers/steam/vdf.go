@@ -6,6 +6,7 @@ import (
 )
 
 func parseVDF(text string) (map[string]any, error) {
+	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
 	p := &vdfParser{src: text}
 	p.skipSpace()
 	if p.eat('{') {
@@ -47,7 +48,7 @@ func (p *vdfParser) skipSpace() {
 		switch c := p.src[p.pos]; c {
 		case ' ', '\t', '\r', '\n':
 			p.pos++
-		case '/', '-':
+		case '/', '#':
 			if c == '#' || strings.HasPrefix(p.src[p.pos:], "//") {
 				for p.pos < len(p.src) && p.src[p.pos] != '\n' {
 					p.pos++
@@ -166,7 +167,16 @@ func vdfString(m map[string]any, path ...string) string {
 func vdfMaps(m map[string]any, key string) []map[string]any {
 	v, ok := m[key]
 	if !ok {
-		return nil
+		for k, val := range m {
+			if strings.EqualFold(k, key) {
+				v = val
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return nil
+		}
 	}
 	switch t := v.(type) {
 	case map[string]any:

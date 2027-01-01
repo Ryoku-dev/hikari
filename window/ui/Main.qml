@@ -306,6 +306,21 @@ Window {
     }
 
     Connections {
+        target: nativeBridge
+        ignoreUnknownSignals: true
+        function onActivateRequested(page, link) {
+            if (link) {
+                hikari.pendingLink = link
+                hikari.navigate("mods")
+                if (Hikari.daemonState === "live" && stage.item && typeof stage.item.consumeLink === "function") {
+                    stage.item.consumeLink()
+                }
+            } else if (page) {
+                hikari.navigate(page)
+            }
+        }
+    }
+    Connections {
         target: Hikari
         function onNotice(text) { hikari.notify(text) }
         function onDaemonStateChanged() {

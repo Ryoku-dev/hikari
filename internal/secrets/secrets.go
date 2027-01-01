@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/zalando/go-keyring"
 	"hikari/internal/atomicfile"
@@ -54,6 +55,7 @@ type Status struct {
 // Store keeps API keys in the Secret Service, and only falls back to a 0600
 // file when no keyring is running.
 type Store struct {
+	mu   sync.Mutex
 	path string
 }
 
@@ -132,13 +134,14 @@ func (s *Store) Status(name string) Status {
 	if v := strings.TrimSpace(os.Getenv(known[name])); v != "" {
 		return Status{Name: name, Set: true, Encrypted: false, Backend: "environment"}
 	}
-	if v, err := keyringGet(service(), name); err == nil && v != "" {
+	v, err := keyringGet(service(), name)
+	if err == nil && v != "" {
 		return Status{Name: name, Set: true, Encrypted: true, Backend: "keyring"}
 	}
-	if v, ok := s.readFile()[name]; ok && v != "" {
+	if fv, ok := s.readFile()[name]; ok && fv != "" {
 		return Status{Name: name, Set: true, Encrypted: false, Backend: "file"}
 	}
-	if keyringAvailable() {
+	if err == nil || errors.Is(err, keyring.ErrNotFound) {
 		return Status{Name: name, Backend: "keyring"}
 	}
 	return Status{Name: name, Backend: "file"}
@@ -164,16 +167,19 @@ func (s *Store) Migrate(name, plaintext string) (string, error) {
 }
 
 func keyringAvailable() bool {
-	if err := keyringSet(service(), "probe", "1"); err != nil {
-		return false
-	}
-	_ = keyringDelete(service(), "probe")
-	return true
+	_, err := keyringGet(service(), "probe")
+	return err == nil || errors.Is(err, keyring.ErrNotFound)
 }
 
 func service() string { return "hikari" }
 
 func (s *Store) readFile() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readFileLocked()
+}
+
+func (s *Store) readFileLocked() map[string]string {
 	out := map[string]string{}
 	b, err := os.ReadFile(s.path)
 	if err != nil {
@@ -186,7 +192,9 @@ func (s *Store) readFile() map[string]string {
 }
 
 func (s *Store) writeFileKey(name, value string) error {
-	m := s.readFile()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.readFileLocked()
 	m[name] = value
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -199,7 +207,9 @@ func (s *Store) writeFileKey(name, value string) error {
 }
 
 func (s *Store) deleteFileKey(name string) error {
-	m := s.readFile()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.readFileLocked()
 	if _, ok := m[name]; !ok {
 		return nil
 	}

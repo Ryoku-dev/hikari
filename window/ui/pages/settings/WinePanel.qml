@@ -111,7 +111,7 @@ ColumnLayout {
             }
             panel.percent = typeof data.percent === "number" ? data.percent : null
             const pct = typeof data.percent === "number" ? Math.round(data.percent) + "%" : ""
-            panel.status = [Hikari.say(data.phase), pct, data.tag].filter(Boolean).join(" · ")
+            panel.status = [Hikari.say(data.phase), pct, data.name || data.tag].filter(Boolean).join(" · ")
         }
     }
 

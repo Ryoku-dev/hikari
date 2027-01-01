@@ -95,3 +95,41 @@ func TestUserEntryClearsInheritedBooleans(t *testing.T) {
 		t.Fatalf("imported booleans lost without an entry: eac=%v esync=%v", s.EacRuntime, s.EnableEsync)
 	}
 }
+
+func TestUserEntryClearsNonBooleanFields(t *testing.T) {
+	g := epicGame()
+	imported := config.GameSettings{
+		WinePrefix:   "/pfx/imported",
+		TargetExe:    "bin/old.exe",
+		LauncherArgs: "-old",
+		Language:     "ja",
+		SavesPath:    "/saves/imported",
+		Environment:  []config.EnvVar{{Key: "FOO", Value: "bar"}},
+		Wrappers:     []config.Wrapper{{Exe: "mangohud"}},
+		Gamescope:    &config.GamescopeSettings{EnableLimiter: true, FpsLimiter: "60"},
+		MaxSharpness: 3,
+		BeforeScript: "/tmp/before.sh",
+		AfterScript:  "/tmp/after.sh",
+	}
+	entry := &config.GameEntry{SettingsComplete: true, Settings: config.GameSettings{}}
+
+	s := EffectiveSettings(g, config.DefaultsSettings{}, entry, &imported)
+	if s.WinePrefix != "/pfx/imported" {
+		t.Fatalf("empty entry prefix should keep imported prefix, got %q", s.WinePrefix)
+	}
+	if s.TargetExe != "" || s.LauncherArgs != "" || s.Language != "" || s.SavesPath != "" ||
+		len(s.Environment) != 0 || len(s.Wrappers) != 0 || s.Gamescope != nil ||
+		s.MaxSharpness != 0 || s.BeforeScript != "" || s.AfterScript != "" {
+		t.Fatalf("SettingsComplete entry did not clear non-boolean fields: %+v", s)
+	}
+
+	// Partial and complete entries must preserve SavesPath.
+	partial := &config.GameEntry{Settings: config.GameSettings{SavesPath: "/saves/partial"}}
+	if got := EffectiveSettings(g, config.DefaultsSettings{}, partial, nil).SavesPath; got != "/saves/partial" {
+		t.Fatalf("partial entry lost SavesPath: got %q", got)
+	}
+	complete := &config.GameEntry{SettingsComplete: true, Settings: config.GameSettings{SavesPath: "/saves/mine"}}
+	if got := EffectiveSettings(g, config.DefaultsSettings{}, complete, &imported).SavesPath; got != "/saves/mine" {
+		t.Fatalf("complete entry lost SavesPath: got %q", got)
+	}
+}

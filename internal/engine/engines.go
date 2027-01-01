@@ -62,7 +62,7 @@ func (m *Manager) Resolve(e Engine) (string, bool) {
 		override = m.settings.WineBin
 	}
 	if override != "" {
-		if _, err := os.Stat(override); err == nil {
+		if info, err := os.Stat(override); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
 			return override, true
 		}
 		return "", false

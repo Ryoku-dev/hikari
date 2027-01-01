@@ -8,14 +8,22 @@ about this process is Amethyst's CLI contract.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
 import traceback
+import urllib.parse
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 
 sys.dont_write_bytecode = True  # the Amethyst tree is never written to
 
@@ -31,7 +39,17 @@ LOGIN_TIMEOUT = 300
 
 FLAGS = {"--game", "--profile", "--archive", "--url", "--name", "--action",
          "--query", "--sort", "--page", "--mod-id", "--file-id", "--root",
-         "--after", "--until", "--path", "--staging", "--prefix"}
+         "--after", "--until", "--path", "--staging", "--prefix", "--replace",
+         "--clear-key"}
+
+ARCHIVE_EXTS = (".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz",
+                ".tar.bz2", ".tar.zst", ".gz", ".xz", ".bz2", ".zst")
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 class BridgeError(Exception):
@@ -70,7 +88,7 @@ def _one_line(exc: BaseException) -> str:
 def _parse(argv: list) -> tuple:
     if not argv:
         raise BridgeError("usage", "usage: modbridge.py <doctor|games|configure|"
-                                   "deploy|restore|install|nexus|search|files|"
+                                   "deploy|restore|clear-deploy|install|nexus|search|files|"
                                    "account|installed|updates|update|health|lastlog>"
                                    " [--flag value]")
     command, rest = argv[0], argv[1:]
@@ -88,6 +106,11 @@ def _parse(argv: list) -> tuple:
 
 
 def _setup() -> None:
+    if sys.version_info < (3, 12):
+        raise BridgeError(
+            "config",
+            f"Python {sys.version_info.major}.{sys.version_info.minor} is too old; "
+            "the modding backend requires Python 3.12 or newer")
     if not SRC or not os.path.isfile(os.path.join(SRC, "app_bootstrap.py")):
         raise BridgeError(
             "config",
@@ -177,29 +200,75 @@ def _domain(game) -> str:
         return ""
 
 
+@contextlib.contextmanager
+def _nexus_oauth_lock(nexus_oauth):
+    """Serialize OAuth token checks/refreshes across concurrent bridge processes."""
+    lock_path = None
+    token_path_fn = getattr(nexus_oauth, "_token_file_path", None)
+    if callable(token_path_fn):
+        try:
+            lock_path = pathlib.Path(token_path_fn()).with_name("nexus_oauth.lock")
+        except Exception:
+            lock_path = None
+    if lock_path is None:
+        xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+        lock_path = pathlib.Path(xdg) / "AmethystModManager" / "nexus_oauth.lock"
+    fh = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        fh = os.fdopen(fd, "r+", encoding="utf-8")
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fh is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+def _reload_oauth_tokens(nexus_oauth):
+    if hasattr(nexus_oauth, "_token_cache_loaded"):
+        nexus_oauth._token_cache_loaded = False
+    if hasattr(nexus_oauth, "_token_cache"):
+        nexus_oauth._token_cache = None
+    loader = getattr(nexus_oauth, "_load_oauth_tokens_uncached", None)
+    if callable(loader):
+        return loader()
+    return nexus_oauth.load_oauth_tokens()
+
+
 def _nexus_api():
     """Return (api, mode): Amethyst's own OAuth session if it has one, else the stored key."""
     _setup()
     from Nexus import nexus_oauth
     from Nexus.nexus_api import NexusAPI, load_api_key
 
-    try:
-        tokens = nexus_oauth.load_oauth_tokens()
-    except Exception as exc:
-        log(f"ignoring unreadable Nexus login: {_one_line(exc)}")
-        tokens = None
-    if tokens is not None:
+    with _nexus_oauth_lock(nexus_oauth):
         try:
-            return NexusAPI.from_oauth(tokens), "oauth"
-        except nexus_oauth.OAuthRefreshError as exc:
-            if getattr(exc, "token_revoked", False):
-                log("the Nexus login expired; sign in again")
-                try:
-                    nexus_oauth.clear_oauth_tokens()
-                except Exception:
-                    pass
-            else:
-                log(f"could not refresh the Nexus login: {_one_line(exc)}")
+            tokens = _reload_oauth_tokens(nexus_oauth)
+        except Exception as exc:
+            log(f"ignoring unreadable Nexus login: {_one_line(exc)}")
+            tokens = None
+        if tokens is not None:
+            try:
+                return NexusAPI.from_oauth(tokens), "oauth"
+            except nexus_oauth.OAuthRefreshError as exc:
+                if getattr(exc, "token_revoked", False):
+                    log("the Nexus login expired; sign in again")
+                    try:
+                        nexus_oauth.clear_oauth_tokens()
+                    except Exception:
+                        pass
+                else:
+                    log(f"could not refresh the Nexus login: {_one_line(exc)}")
 
     key = load_api_key()
     if not key:
@@ -269,15 +338,57 @@ def _describe(game) -> dict:
     }
 
 
+def _is_native_load_error(exc: BaseException) -> bool:
+    name = exc.__class__.__name__
+    text = str(exc).lower()
+    if "filegraphunavailable" in name.lower():
+        return True
+    if isinstance(exc, (ImportError, OSError)):
+        for needle in ("amethyst_filegraph", "filegraph", ".so", "undefined symbol", "abi"):
+            if needle in text:
+                return True
+    return False
+
+
 def cmd_doctor(_opts: dict) -> dict:
     report = {"python": "%d.%d.%d" % sys.version_info[:3], "src": SRC,
-              "games": 0, "available": False, "reason": ""}
+              "games": 0, "available": False, "reason": "", "kind": ""}
+    if sys.version_info < (3, 12):
+        report["kind"] = "config"
+        report["reason"] = (
+            f"Python {sys.version_info.major}.{sys.version_info.minor} is too old; "
+            "the modding backend requires Python 3.12 or newer")
+        return report
+    missing = [name for name in REQUIRED_MODULES
+               if importlib.util.find_spec(name) is None]
+    if missing:
+        report["missing_modules"] = missing
+        report["kind"] = "unavailable"
+        report["reason"] = (
+            "the modding backend's Python packages are incomplete (" +
+            ", ".join(missing) + "); run `hikari mods setup`")
+        return report
     try:
         report["games"] = len(_bootstrap())
         report["available"] = True
     except BridgeError as exc:
+        report["kind"] = exc.kind
         report["reason"] = str(exc)
+    except ModuleNotFoundError as exc:
+        if _is_native_load_error(exc):
+            report["kind"] = "config"
+            report["native_error"] = _one_line(exc)
+        else:
+            report["kind"] = "unavailable"
+            if getattr(exc, "name", None):
+                report["missing_modules"] = [exc.name]
+        report["reason"] = _one_line(exc)
     except Exception as exc:
+        if _is_native_load_error(exc):
+            report["kind"] = "config"
+            report["native_error"] = _one_line(exc)
+        else:
+            report["kind"] = "failure"
         report["reason"] = _one_line(exc)
     return report
 
@@ -316,6 +427,66 @@ def cmd_restore(opts: dict) -> dict:
     return {"game": game.name, "deployed": False}
 
 
+def cmd_clear_deploy(opts: dict) -> dict:
+    """Clear stale deploy_active / deploy_state.json after game uninstall without touching game files."""
+    games = _bootstrap()
+    key = opts.get("game", "")
+    game = _find(games, key or "")
+    if game is None:
+        raise BridgeError("notfound", f"no handler for '{key}'; `hikari mods games` lists the keys")
+    if hasattr(game, "clear_deploy_active"):
+        try:
+            game.clear_deploy_active()
+        except Exception as exc:
+            log(f"could not clear deploy_active for {game.name}: {_one_line(exc)}")
+    state_file = getattr(game, "_deploy_state_file", None)
+    if state_file is not None:
+        try:
+            pathlib.Path(state_file).unlink(missing_ok=True)
+        except OSError as exc:
+            log(f"could not remove deploy_state.json for {game.name}: {_one_line(exc)}")
+    try:
+        from Utils.filegraph.service import FileGraphService
+        root = game.get_profile_root()
+        profiles_dir = pathlib.Path(root) / "profiles"
+        if profiles_dir.is_dir():
+            for pdir in profiles_dir.iterdir():
+                if not pdir.is_dir():
+                    continue
+                try:
+                    library = FileGraphService.open_library(game, pdir, log_fn=log)
+                    fg_profile = library.open_profile(pdir)
+                    names = sorted({e.mod_name for e in fg_profile.deployed_entries()})
+                    if names:
+                        fg_profile.forget_deployed_mods(names)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return {"game": game.name, "deploy_active": False}
+
+
+def _downloads_dir() -> pathlib.Path:
+    target = os.environ.get("HIKARI_MODS_DOWNLOADS", "")
+    if not target:
+        target = os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or
+            os.path.join(os.path.expanduser("~"), ".cache"),
+            "hikari", "mods", "downloads")
+    return pathlib.Path(target)
+
+
+def _remove_downloaded_archive(archive_path: str) -> None:
+    if not archive_path:
+        return
+    try:
+        p = pathlib.Path(archive_path).resolve()
+        if p.is_relative_to(_downloads_dir().resolve()):
+            p.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
 def _download(url: str) -> str:
     from Nexus.nxm_handler import parse_nxm_url
     link, _collection = parse_nxm_url(url)
@@ -325,14 +496,9 @@ def _download(url: str) -> str:
                           "collections from Amethyst itself")
     from Nexus.nexus_download import NexusDownloader
     api, _mode = _nexus_api()
-    target = os.environ.get("HIKARI_MODS_DOWNLOADS", "")
-    if not target:
-        target = os.path.join(
-            os.environ.get("XDG_CACHE_HOME") or
-            os.path.join(os.path.expanduser("~"), ".cache"),
-            "hikari", "mods", "downloads")
+    target = _downloads_dir()
     os.makedirs(target, exist_ok=True)
-    downloader = NexusDownloader(api, pathlib.Path(target))
+    downloader = NexusDownloader(api, target)
     result = downloader.download_from_nxm(
         link, progress_cb=lambda done, total: progress(done, total))
     if not result.success or not result.file_path:
@@ -471,11 +637,20 @@ def cmd_login(_opts: dict) -> dict:
             "premium": bool(getattr(user, "is_premium", False))}
 
 
-def cmd_logout(_opts: dict) -> dict:
+def cmd_logout(opts: dict) -> dict:
     _setup()
     from Nexus import nexus_oauth
+    from Nexus.nexus_api import clear_api_key
+    had_oauth = False
+    try:
+        had_oauth = nexus_oauth.load_oauth_tokens() is not None
+    except Exception:
+        had_oauth = False
     nexus_oauth.clear_oauth_tokens()
-    return {"stored": False}
+    clear_key = _truthy(opts.get("clear-key")) or _truthy(opts.get("clear_key")) or not had_oauth
+    if clear_key:
+        clear_api_key()
+    return {"stored": False, "cleared_key": bool(clear_key)}
 
 
 def _modlist(profile_dir):
@@ -496,18 +671,22 @@ def cmd_toggle(opts: dict) -> dict:
     game = _require(_bootstrap(), opts.get("game", ""))
     _name, profile_dir = _profile(game, opts.get("profile", ""))
     wanted = opts.get("name", "") or ""
-    path, entries, write_modlist = _modlist(profile_dir)
-    entry = _entry_named(entries, wanted)
-    if entry is None or entry.is_separator:
-        raise BridgeError("notfound", f"the profile has no mod called '{wanted}'")
-    if entry.locked:
-        raise BridgeError("unsupported",
-                          f"'{wanted}' is locked by its own manager and cannot be toggled")
-    entry.enabled = not entry.enabled
-    write_modlist(path, entries)
-    state = "enabled" if entry.enabled else "disabled"
+    from Utils.mods.modlist import modlist_lock, read_modlist, write_modlist
+    path = profile_dir / "modlist.txt"
+    with modlist_lock(path):
+        entries = read_modlist(path)
+        entry = _entry_named(entries, wanted)
+        if entry is None or entry.is_separator:
+            raise BridgeError("notfound", f"the profile has no mod called '{wanted}'")
+        if entry.locked:
+            raise BridgeError("unsupported",
+                              f"'{wanted}' is locked by its own manager and cannot be toggled")
+        entry.enabled = not entry.enabled
+        write_modlist(path, entries)
+        enabled = bool(entry.enabled)
+    state = "enabled" if enabled else "disabled"
     log(f"{wanted} is {state}; deploy the profile to apply it")
-    return {"name": wanted, "enabled": bool(entry.enabled)}
+    return {"name": wanted, "enabled": enabled}
 
 
 def cmd_remove(opts: dict) -> dict:
@@ -517,7 +696,9 @@ def cmd_remove(opts: dict) -> dict:
     wanted = opts.get("name", "") or ""
     game.set_active_profile_dir(profile_dir)
     game.load_paths()
-    path, entries, write_modlist = _modlist(profile_dir)
+    from Utils.mods.modlist import modlist_lock, read_modlist, write_modlist
+    path = profile_dir / "modlist.txt"
+    entries = read_modlist(path)
     entry = _entry_named(entries, wanted)
     if entry is None:
         raise BridgeError("notfound", f"the profile has no mod called '{wanted}'")
@@ -527,9 +708,25 @@ def cmd_remove(opts: dict) -> dict:
     from Utils.mods.remove import remove_mods
     log(f"removing {wanted}")
     remove_mods(game, profile_dir, [wanted], log_fn=log)
-    write_modlist(path, [e for e in entries if e.name != wanted])
-    log(f"{wanted} is gone; deploy the profile to update the game")
-    return {"removed": wanted}
+    with modlist_lock(path):
+        latest = read_modlist(path)
+        write_modlist(path, [e for e in latest if e.name != wanted])
+    deploy_active = bool(game.get_deploy_active())
+    deployed_profile = ""
+    try:
+        deployed_profile = game.get_last_deployed_profile() or ""
+    except Exception:
+        deployed_profile = ""
+    deployed = False
+    if deploy_active and (not deployed_profile or deployed_profile == _name):
+        from Utils.deployment.pipeline import run_deploy_pipeline
+        deployed = bool(run_deploy_pipeline(game, _name, log_fn=log,
+                                            progress_fn=progress))
+    if deployed:
+        log(f"{wanted} is gone and {_name} has been redeployed")
+    else:
+        log(f"{wanted} is gone; deploy the profile to update the game")
+    return {"removed": wanted, "deployed": deployed}
 
 
 def cmd_overrides(opts: dict) -> dict:
@@ -713,6 +910,8 @@ def cmd_health(opts: dict) -> dict:
     """What silently stops mods from loading, and whether a redeploy heals it."""
     game = _require(_bootstrap(), opts.get("game", ""))
     _name, profile_dir = _profile(game, opts.get("profile", ""))
+    game.set_active_profile_dir(profile_dir)
+    game.load_paths()
     staging = pathlib.Path(game.get_effective_mod_staging_path())
     root = pathlib.Path(game.get_game_path() or "")
     data_root = pathlib.Path(game.get_mod_data_path() or root)
@@ -833,6 +1032,8 @@ def cmd_missing(opts: dict) -> dict:
     """Nexus-listed requirements that the installed mods do not satisfy."""
     game = _require(_bootstrap(), opts.get("game", ""))
     _name, profile_dir = _profile(game, opts.get("profile", ""))
+    game.set_active_profile_dir(profile_dir)
+    game.load_paths()
     api, _mode = _nexus_api()
     _key, domain = _nexus_game(_bootstrap(), opts.get("game", ""))
     from Nexus.nexus_requirements import check_missing_requirements
@@ -854,6 +1055,8 @@ def cmd_updates(opts: dict) -> dict:
     """Installed Nexus mods with a newer file published since they were added."""
     game = _require(_bootstrap(), opts.get("game", ""))
     _name, profile_dir = _profile(game, opts.get("profile", ""))
+    game.set_active_profile_dir(profile_dir)
+    game.load_paths()
     api, _mode = _nexus_api()
     _key, domain = _nexus_game(_bootstrap(), opts.get("game", ""))
     from Utils.mods.modlist import read_modlist
@@ -861,9 +1064,11 @@ def cmd_updates(opts: dict) -> dict:
     staging = pathlib.Path(game.get_effective_mod_staging_path())
     enabled = {entry.name for entry in read_modlist(profile_dir / "modlist.txt")
                if entry.enabled and not entry.is_separator}
+    if not enabled:
+        return {"game": game.name, "updates": []}
     found, _missing = check_for_updates(
         api, staging, game_domain=domain, progress_cb=log, save_results=False,
-        enabled_only=enabled or None)
+        enabled_only=enabled)
     updates = []
     for item in found:
         updates.append({
@@ -878,8 +1083,205 @@ def cmd_updates(opts: dict) -> dict:
     return {"game": game.name, "updates": updates}
 
 
+def _remove_modlist_entries(path, names: set) -> None:
+    from Utils.mods.modlist import modlist_lock, read_modlist, write_modlist
+    with modlist_lock(path):
+        entries = read_modlist(path)
+        kept = [e for e in entries if e.name not in names]
+        if len(kept) != len(entries):
+            write_modlist(path, kept)
+
+
+def _cleanup_staged_mod(game, profile_dir, staging, path, stage_name: str) -> None:
+    import shutil
+    _remove_modlist_entries(path, {stage_name})
+    staged_dir = staging / stage_name
+    if staged_dir.is_symlink():
+        try:
+            staged_dir.unlink()
+        except OSError:
+            pass
+    elif staged_dir.is_dir():
+        shutil.rmtree(staged_dir, ignore_errors=True)
+    try:
+        from Utils.filegraph.service import FileGraphService
+        library = FileGraphService.open_library(game, profile_dir, log_fn=log)
+        library.remove_mod(stage_name)
+    except Exception:
+        pass
+
+
+def _swap_staged_mod(game, profile_dir, staging, path, stage_name: str,
+                     target_name: str, slot: int, was_enabled: bool,
+                     deploy_active: bool) -> None:
+    """Atomically swap a newly staged mod folder over an existing one with rollback."""
+    import shutil
+    import uuid
+
+    staged_dir = staging / stage_name
+    target_dir = staging / target_name
+    if not staged_dir.is_dir():
+        _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+        raise BridgeError("failure", f"the new files of {target_name} did not install")
+
+    from Utils.mods.modlist import modlist_lock, read_modlist
+    with modlist_lock(path):
+        current_entries = read_modlist(path)
+        current_entry = _entry_named(current_entries, target_name)
+        if current_entry is not None and not current_entry.is_separator:
+            was_enabled = bool(current_entry.enabled)
+            filtered = [e for e in current_entries if e.name != stage_name]
+            slot = filtered.index(current_entry)
+
+    library = None
+    fg_profile = None
+    try:
+        from Utils.filegraph.service import FileGraphService
+        library = FileGraphService.open_library(game, profile_dir, log_fn=log)
+        fg_profile = library.open_profile(profile_dir)
+    except Exception as exc:
+        log(f"filegraph unavailable during swap: {exc}")
+
+    if stage_name != target_name:
+        if deploy_active and fg_profile is not None:
+            try:
+                from Utils.mods.remove import undeploy_catalog_mods
+                undeploy_catalog_mods(game, fg_profile, staging, [target_name], log_fn=log)
+            except Exception as exc:
+                log(f"undeploy during swap failed: {exc}")
+
+        try:
+            from Utils.mods.remove import _remove_plugins_for_mods
+            _remove_plugins_for_mods(game, profile_dir, staging, [target_name], log,
+                                     preserve_remaining=True)
+        except Exception as exc:
+            log(f"plugin cleanup during swap failed: {exc}")
+
+        backup_dir = staging / f".hikari-backup-{uuid.uuid4().hex[:12]}"
+        was_symlink = target_dir.is_symlink()
+        moved_backup = False
+        try:
+            if target_dir.exists() or target_dir.is_symlink():
+                os.rename(target_dir, backup_dir)
+                moved_backup = True
+            os.rename(staged_dir, target_dir)
+        except BaseException:
+            if moved_backup and not target_dir.exists() and not target_dir.is_symlink():
+                try:
+                    os.rename(backup_dir, target_dir)
+                    from Utils.mods.install import _add_plugins
+                    _add_plugins(game, profile_dir, target_dir, log)
+                except Exception as restore_exc:
+                    log(f"could not restore backup of {target_name}: {restore_exc}")
+            _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+            raise
+
+        if moved_backup:
+            if was_symlink:
+                try:
+                    backup_dir.unlink()
+                    from Utils.mods.links import remove_link_state
+                    remove_link_state(profile_dir, target_name)
+                except OSError as exc:
+                    log(f"could not remove old staging link for '{target_name}': {exc}")
+            elif backup_dir.is_dir():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+
+        if library is not None:
+            try:
+                if fg_profile is not None:
+                    fg_profile.forget_deployed_mods([target_name, stage_name])
+                library.remove_mod(target_name)
+                library.remove_mod(stage_name)
+                library.update_mod_from_disk(profile_dir, target_name)
+            except Exception as exc:
+                log(f"catalog update during swap failed ({exc}) - explicit Refresh will repair it.")
+
+    drop = (stage_name,) if stage_name != target_name else ()
+    _restore_modlist_slot(path, target_name, slot, was_enabled, drop=drop, exact=True)
+
+
+def _install_with_fomod(archive: str, game, profile_dir, *, preferred_name: str,
+                        fomod_for: str = "", on_exists=None, stage_override: str = ""):
+    """Install via prepare_archive + finish_install when available.
+
+    Returns (installed_name, target_name, fomod_defaults_used, saved_fomod_selections).
+    """
+    import Utils.mods.install as install_mod
+
+    has_two_phase = (callable(getattr(install_mod, "prepare_archive", None)) and
+                     callable(getattr(install_mod, "finish_install", None)))
+    if not has_two_phase:
+        use_name = stage_override or preferred_name
+        mod = install_mod.install_archive(archive, game, profile_dir, log_fn=log,
+                                          progress_fn=progress,
+                                          preferred_name=use_name)
+        return mod, (preferred_name or mod or ""), False, None
+
+    prepared = install_mod.prepare_archive(
+        archive, game, profile_dir, log_fn=log, progress_fn=progress,
+        preferred_name=preferred_name)
+    if prepared is None:
+        return None, preferred_name, False, None
+
+    resolved_target = getattr(prepared, "mod_name", "") or preferred_name
+    fomod_selections = None
+    fomod_defaults = False
+    is_fomod = False
+    try:
+        is_fomod = bool(prepared.is_fomod())
+    except Exception:
+        is_fomod = False
+    if is_fomod:
+        if fomod_for and callable(getattr(install_mod, "_read_saved_fomod_selections", None)):
+            try:
+                fomod_selections = install_mod._read_saved_fomod_selections(
+                    game, fomod_for, log, profile_dir=profile_dir)
+            except Exception as exc:
+                log(f"could not read saved FOMOD selections for {fomod_for}: {_one_line(exc)}")
+                fomod_selections = None
+        if fomod_selections is None:
+            fomod_defaults = True
+
+    if stage_override:
+        prepared.mod_name = stage_override
+
+    try:
+        mod = install_mod.finish_install(
+            prepared, fomod_selections, log_fn=log, progress_fn=progress,
+            on_exists=on_exists, interactive=False)
+    except BaseException:
+        if callable(getattr(prepared, "cleanup", None)):
+            try:
+                prepared.cleanup()
+            except Exception:
+                pass
+        raise
+    return mod, resolved_target, fomod_defaults, (fomod_selections if is_fomod else None)
+
+
+def _persist_fomod_for_target(game, profile_dir, stage_name: str, target_name: str,
+                              selections) -> None:
+    if selections is None or stage_name == target_name:
+        return
+    try:
+        import Utils.mods.install as install_mod
+        persist = getattr(install_mod, "_persist_fomod_selection", None)
+        if callable(persist):
+            persist(game, target_name, selections, profile_dir=profile_dir, log_fn=log)
+    except Exception as exc:
+        log(f"could not persist FOMOD selections for {target_name}: {_one_line(exc)}")
+    for sub, suffix in (("fomod", ".json"), ("fomod", ".xml")):
+        try:
+            (pathlib.Path(profile_dir) / sub / f"{stage_name}{suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def cmd_update(opts: dict) -> dict:
     """Install the newer file Nexus published for one installed mod."""
+    import uuid
+
     game = _require(_bootstrap(), opts.get("game", ""))
     profile, profile_dir = _profile(game, opts.get("profile", ""))
     wanted = opts.get("name", "") or ""
@@ -887,10 +1289,12 @@ def cmd_update(opts: dict) -> dict:
         raise BridgeError("usage", "update needs --name <mod>")
     game.set_active_profile_dir(profile_dir)
     game.load_paths()
-    path, entries, write_modlist = _modlist(profile_dir)
+    path, entries, _write_modlist = _modlist(profile_dir)
     entry = _entry_named(entries, wanted)
     if entry is None:
         raise BridgeError("notfound", f"the profile has no mod called '{wanted}'")
+    if entry.is_separator:
+        raise BridgeError("usage", f"'{wanted}' is a separator, not a mod")
     api, _mode = _nexus_api()
     _key, domain = _nexus_game(_bootstrap(), opts.get("game", ""))
     from Nexus.nexus_update_checker import check_for_updates
@@ -901,46 +1305,78 @@ def cmd_update(opts: dict) -> dict:
     if not found or int(found[0].latest_file_id or 0) <= 0:
         raise BridgeError("notfound", f"{wanted} is already the newest file")
     info = found[0]
-    slot = [e for e in entries if not e.is_separator].index(entry)
+    slot = entries.index(entry)
     was_enabled = bool(entry.enabled)
     deploy_active = bool(game.get_deploy_active())
     archive = _download_file(domain, int(info.mod_id), int(info.latest_file_id))
     log(f"{wanted}: {info.installed_version or '?'} -> {info.latest_version or '?'}")
-    from Utils.mods.remove import remove_mods
-    remove_mods(game, profile_dir, [wanted], log_fn=log)
-    write_modlist(path, [e for e in entries if e.name != wanted])
-    from Utils.mods.install import install_archive
-    mod = install_archive(archive, game, profile_dir, log_fn=log,
-                          progress_fn=progress, preferred_name=wanted)
-    if not mod:
+
+    # Install into a temporary staging folder first so a failed download,
+    # extraction, or installer never destroys the installed mod.
+    stage_name = f".hikari-update-{uuid.uuid4().hex[:12]}"
+    try:
+        staged_mod, _target, fomod_defaults, saved_fomod = _install_with_fomod(
+            archive, game, profile_dir, preferred_name=stage_name, fomod_for=wanted)
+    except BaseException:
+        _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+        raise
+    if not staged_mod:
+        _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
         raise BridgeError("failure", f"the new files of {wanted} did not install")
-    _restore_modlist_slot(path, mod, slot, was_enabled)
+
+    if staged_mod != wanted:
+        try:
+            _swap_staged_mod(game, profile_dir, staging, path, staged_mod,
+                             wanted, slot, was_enabled, deploy_active)
+        except BaseException:
+            if staged_mod != stage_name:
+                _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+            raise
+        if staged_mod != stage_name:
+            _remove_modlist_entries(path, {stage_name})
+        _persist_fomod_for_target(game, profile_dir, staged_mod, wanted, saved_fomod)
+    else:
+        _restore_modlist_slot(path, wanted, slot, was_enabled, exact=True)
+
     deployed = False
     if deploy_active:
         from Utils.deployment.pipeline import run_deploy_pipeline
         deployed = bool(run_deploy_pipeline(game, profile, log_fn=log,
                                             progress_fn=progress))
-    return {"game": game.name, "profile": profile, "mod": mod,
-            "from": info.installed_version or "", "to": info.latest_version or "",
-            "deployed": deployed}
+    _remove_downloaded_archive(archive)
+    result = {"game": game.name, "profile": profile, "mod": wanted,
+              "from": info.installed_version or "", "to": info.latest_version or "",
+              "deployed": deployed}
+    if fomod_defaults:
+        result["fomod_defaults"] = True
+    return result
 
 
-def _restore_modlist_slot(path, name, slot, enabled):
+def _restore_modlist_slot(path, name, slot, enabled, *, drop=(), exact=False):
     """Put an updated mod back where it was in the load order, still disabled if it was."""
-    from Utils.mods.modlist import read_modlist, write_modlist
-    entries = read_modlist(path)
-    row = next((e for e in entries if e.name == name), None)
-    if row is None:
-        return
-    row.enabled = enabled
-    rest = [e for e in entries if e.name != name]
-    rows = [e for e in rest if not e.is_separator]
-    if slot < len(rows):
-        index = rest.index(rows[slot])
-    else:
-        index = len(rest)
-    rest.insert(index, row)
-    write_modlist(path, rest)
+    from Utils.mods.modlist import modlist_lock, read_modlist, write_modlist
+    drop_set = set(drop)
+    with modlist_lock(path):
+        entries = read_modlist(path)
+        row = next((e for e in entries if e.name == name), None)
+        if row is None and drop_set:
+            row = next((e for e in entries if e.name in drop_set), None)
+            if row is not None:
+                row.name = name
+        if row is None:
+            return
+        row.enabled = enabled
+        rest = [e for e in entries if e.name != name and e.name not in drop_set]
+        if exact:
+            index = max(0, min(slot, len(rest)))
+        else:
+            rows = [e for e in rest if not e.is_separator]
+            if slot < len(rows):
+                index = rest.index(rows[slot])
+            else:
+                index = len(rest)
+        rest.insert(index, row)
+        write_modlist(path, rest)
 
 
 def cmd_installed(opts: dict) -> dict:
@@ -957,6 +1393,54 @@ def _file_page(domain: str, mod_id: int, file_id: int) -> str:
     """The page whose buttons mint a download key; free accounts need it."""
     return (f"https://www.nexusmods.com/{domain}/mods/{mod_id}"
             f"?tab=files&file_id={file_id}")
+
+
+def _sanitize_preferred_name(raw: str) -> str:
+    """Validate and normalize a user-supplied mod folder name against path traversal."""
+    if not raw:
+        return ""
+    if "\x00" in raw or "/" in raw or "\\" in raw:
+        raise BridgeError("usage", f"invalid mod name '{raw}': path separators are not allowed")
+    stripped = raw.strip()
+    if stripped in ("", ".", ".."):
+        raise BridgeError("usage", f"invalid mod name '{raw}'")
+    try:
+        from Utils.mods.names import sanitize_mod_folder_name
+        clean = sanitize_mod_folder_name(stripped)
+    except Exception:
+        clean = re.sub(r'[<>:"/\\|?*]', "", stripped)
+        clean = "".join(ch for ch in clean if ord(ch) >= 32).rstrip(". ")
+    if not clean or clean in (".", "..") or "/" in clean or "\\" in clean or "\x00" in clean:
+        raise BridgeError("usage", f"invalid mod name '{raw}'")
+    return clean
+
+
+def _ensure_within_staging(staging: pathlib.Path, name: str) -> pathlib.Path:
+    if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+        raise BridgeError("usage", f"invalid mod name '{name}'")
+    root = staging.resolve()
+    target = (staging / name).resolve()
+    if not target.is_relative_to(root) or target == root:
+        raise BridgeError("usage", f"mod name '{name}' escapes the staging folder")
+    return staging / name
+
+
+def _content_disposition_filename(headers) -> str:
+    value = headers.get("Content-Disposition") or headers.get("content-disposition") or ""
+    if not value:
+        return ""
+    match = re.search(r"filename\*=(?:UTF-8''|utf-8'')?([^;\s]+)", value)
+    if match:
+        return urllib.parse.unquote(match.group(1).strip('"\''))
+    match = re.search(r'filename="?([^";]+)"?', value)
+    if match:
+        return match.group(1).strip()
+    return ""
+
+
+def _has_archive_ext(name: str) -> bool:
+    lower = name.lower()
+    return any(lower.endswith(ext) for ext in ARCHIVE_EXTS)
 
 
 def _download_file(domain: str, mod_id: int, file_id: int) -> str:
@@ -978,37 +1462,82 @@ def _download_file(domain: str, mod_id: int, file_id: int) -> str:
         raise
     if not links:
         raise BridgeError("failure", "Nexus returned no download mirror")
-    target = os.environ.get("HIKARI_MODS_DOWNLOADS", "") or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or
-        os.path.join(os.path.expanduser("~"), ".cache"),
-        "hikari", "mods", "downloads")
+    verify = True
+    try:
+        from Utils.ca_bundle import resolve_ca_bundle
+        verify = resolve_ca_bundle() or True
+    except Exception:
+        verify = True
+    target = _downloads_dir()
     os.makedirs(target, exist_ok=True)
-    name = info.file_name or f"nexus-{mod_id}-{file_id}"
-    path = os.path.join(target, name.replace("/", "_"))
-    with requests.get(links[0].URI, stream=True, timeout=60) as resp:
-        resp.raise_for_status()
-        total = int(resp.headers.get("Content-Length") or 0)
-        done = 0
-        with open(path + ".part", "wb") as fh:
-            for chunk in resp.iter_content(chunk_size=1 << 20):
-                if not chunk:
-                    continue
-                fh.write(chunk)
-                done += len(chunk)
-                if total > 0:
-                    progress(done, total)
-    os.replace(path + ".part", path)
-    return path
+    raw_name = os.path.basename((getattr(info, "file_name", "") or "").replace("\\", "/")).strip()
+    safe_name = raw_name if (raw_name and _has_archive_ext(raw_name)) else ""
+    last_exc = None
+    for idx, link in enumerate(links):
+        uri = getattr(link, "URI", "") or ""
+        if not uri:
+            continue
+        part = ""
+        try:
+            with requests.get(uri, stream=True, timeout=60, verify=verify) as resp:
+                resp.raise_for_status()
+                chosen_name = safe_name
+                if not chosen_name:
+                    cd_name = os.path.basename(_content_disposition_filename(resp.headers).replace("\\", "/")).strip()
+                    if cd_name and _has_archive_ext(cd_name):
+                        chosen_name = cd_name
+                if not chosen_name:
+                    # Avoid deriving a mod name from an extensionless CDN UUID path.
+                    chosen_name = f"nexus-{mod_id}-{file_id}.zip"
+                path = os.path.join(str(target), chosen_name.replace("/", "_"))
+                part = path + ".part"
+                total = int(resp.headers.get("Content-Length") or 0)
+                done = 0
+                with open(part, "wb") as fh:
+                    for chunk in resp.iter_content(chunk_size=1 << 20):
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        done += len(chunk)
+                        if total > 0:
+                            progress(done, total)
+            os.replace(part, path)
+            return path
+        except Exception as exc:
+            last_exc = exc
+            if part:
+                try:
+                    os.unlink(part)
+                except OSError:
+                    pass
+            if idx + 1 < len(links):
+                log(f"mirror {idx + 1} failed ({_one_line(exc)}); trying next mirror")
+    raise BridgeError("failure",
+                      f"all Nexus download mirrors failed: {_one_line(last_exc) if last_exc else 'no usable link'}")
 
 
 def cmd_install(opts: dict) -> dict:
+    import uuid
+
+    clean_name = _sanitize_preferred_name(opts.get("name", ""))
+    replace = _truthy(opts.get("replace"))
     game = _require(_bootstrap(), opts.get("game", ""))
     name, profile_dir = _profile(game, opts.get("profile", ""))
     game.set_active_profile_dir(profile_dir)
     game.load_paths()
+    staging = pathlib.Path(game.get_effective_mod_staging_path())
+    if clean_name:
+        target_dir = _ensure_within_staging(staging, clean_name)
+        if not replace and (target_dir.exists() or target_dir.is_symlink()):
+            raise BridgeError(
+                "conflict",
+                f"a mod named '{clean_name}' is already installed; choose a different --name or replace it")
+
     archive = opts.get("archive", "")
+    downloaded = False
     if opts.get("url"):
         archive = _download(opts["url"])
+        downloaded = True
         log(f"Downloaded {os.path.basename(archive)}")
     elif opts.get("mod-id"):
         domain = _domain(game)
@@ -1019,19 +1548,109 @@ def cmd_install(opts: dict) -> dict:
         if mod_id <= 0 or file_id <= 0:
             raise BridgeError("usage", "install needs --mod-id and --file-id")
         archive = _download_file(domain, mod_id, file_id)
+        downloaded = True
         log(f"Downloaded {os.path.basename(archive)}")
     if not archive or not os.path.isfile(archive):
         raise BridgeError("usage", "install needs an existing archive path or "
                                    "an nxm:// url")
-    from Utils.mods.install import install_archive
-    mod = install_archive(archive, game, profile_dir, log_fn=log,
-                          progress_fn=progress,
-                          preferred_name=opts.get("name", ""))
-    if not mod:
-        raise BridgeError("failure",
-                          f"the backend could not install "
-                          f"{os.path.basename(archive)}")
-    return {"game": game.name, "profile": name, "mod": mod, "archive": archive}
+
+    fomod_defaults = False
+    if replace:
+        path, entries, _write = _modlist(profile_dir)
+        stage_name = f".hikari-install-{uuid.uuid4().hex[:12]}"
+        try:
+            staged_mod, resolved_target, fomod_defaults, saved_fomod = _install_with_fomod(
+                archive, game, profile_dir, preferred_name=clean_name,
+                stage_override=stage_name)
+        except BaseException:
+            _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+            raise
+        if not staged_mod:
+            _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+            raise BridgeError("failure",
+                              f"the backend could not install "
+                              f"{os.path.basename(archive)}")
+        final_name = clean_name or _sanitize_preferred_name(resolved_target)
+        if not final_name:
+            _cleanup_staged_mod(game, profile_dir, staging, path, staged_mod)
+            raise BridgeError("failure", f"could not determine a mod name for {os.path.basename(archive)}")
+        _ensure_within_staging(staging, final_name)
+        existing_entry = _entry_named(entries, final_name)
+        slot = entries.index(existing_entry) if existing_entry is not None else len(entries)
+        was_enabled = bool(existing_entry.enabled) if existing_entry is not None else True
+        deploy_active = bool(game.get_deploy_active())
+        if staged_mod != final_name:
+            try:
+                _swap_staged_mod(game, profile_dir, staging, path, staged_mod,
+                                 final_name, slot, was_enabled, deploy_active)
+            except BaseException:
+                if staged_mod != stage_name:
+                    _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+                raise
+            if staged_mod != stage_name:
+                _remove_modlist_entries(path, {stage_name})
+            _persist_fomod_for_target(game, profile_dir, staged_mod, final_name, saved_fomod)
+        mod = final_name
+    else:
+        def refuse_exists(mod_name, _conflict, _prepared):
+            raise BridgeError(
+                "conflict",
+                f"a mod named '{mod_name}' is already installed; choose a different --name or replace it")
+
+        import Utils.mods.install as install_mod
+        has_two_phase = (callable(getattr(install_mod, "prepare_archive", None)) and
+                         callable(getattr(install_mod, "finish_install", None)))
+        if has_two_phase:
+            mod, resolved_target, fomod_defaults, _saved = _install_with_fomod(
+                archive, game, profile_dir, preferred_name=clean_name,
+                on_exists=refuse_exists)
+        else:
+            # Fallback for callers/mocks exposing only install_archive: stage into
+            # a unique folder so an existing mod is never silently wiped by rmtree.
+            path, _entries, _write = _modlist(profile_dir)
+            stage_name = f".hikari-install-{uuid.uuid4().hex[:12]}"
+            try:
+                staged_mod = install_mod.install_archive(
+                    archive, game, profile_dir, log_fn=log,
+                    progress_fn=progress, preferred_name=stage_name)
+            except BaseException:
+                _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+                raise
+            if not staged_mod:
+                _cleanup_staged_mod(game, profile_dir, staging, path, stage_name)
+                raise BridgeError("failure",
+                                  f"the backend could not install "
+                                  f"{os.path.basename(archive)}")
+            final_name = clean_name or _sanitize_preferred_name(pathlib.Path(archive).stem)
+            final_dir = _ensure_within_staging(staging, final_name)
+            if final_dir.exists() or final_dir.is_symlink():
+                _cleanup_staged_mod(game, profile_dir, staging, path, staged_mod)
+                raise BridgeError(
+                    "conflict",
+                    f"a mod named '{final_name}' is already installed; choose a different --name or replace it")
+            staged_dir = staging / staged_mod
+            if staged_dir.is_dir():
+                os.rename(staged_dir, final_dir)
+            from Utils.mods.modlist import modlist_lock, read_modlist, write_modlist
+            with modlist_lock(path):
+                cur = read_modlist(path)
+                for row in cur:
+                    if row.name == staged_mod:
+                        row.name = final_name
+                write_modlist(path, cur)
+            mod = final_name
+
+        if not mod:
+            raise BridgeError("failure",
+                              f"the backend could not install "
+                              f"{os.path.basename(archive)}")
+
+    if downloaded:
+        _remove_downloaded_archive(archive)
+    result = {"game": game.name, "profile": name, "mod": mod, "archive": archive}
+    if fomod_defaults:
+        result["fomod_defaults"] = True
+    return result
 
 
 def cmd_nexus(opts: dict) -> dict:
@@ -1059,6 +1678,7 @@ COMMANDS = {
     "games": cmd_games,
     "deploy": cmd_deploy,
     "restore": cmd_restore,
+    "clear-deploy": cmd_clear_deploy,
     "install": cmd_install,
     "nexus": cmd_nexus,
     "search": cmd_search,

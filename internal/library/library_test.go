@@ -154,3 +154,45 @@ func TestServiceGet(t *testing.T) {
 		t.Fatalf("get failed: %v %+v", err, g)
 	}
 }
+
+func TestAggregatePreservesInstalledOverUninstalled(t *testing.T) {
+	svc := NewService(
+		fakeProvider{store: StoreHeroic, games: []Game{{
+			Store:       StoreEpic,
+			ID:          "app1",
+			Title:       "app1",
+			Installed:   true,
+			InstallPath: "/games/app1",
+			Executable:  "bin/app1.exe",
+			Source:      SourceHeroicImport,
+			Metadata:    map[string]string{"engine_config_dir": "/heroic/legendary"},
+		}}},
+		fakeProvider{store: StoreEpic, games: []Game{{
+			Store:     StoreEpic,
+			ID:        "app1",
+			Title:     "App One",
+			Developer: "Studio One",
+			Installed: false,
+			Source:    SourceHikari,
+			Artwork:   Artwork{Cover: "https://example.test/cover.jpg", Icon: "https://example.test/icon.png"},
+			Metadata:  map[string]string{"other": "ignored"},
+		}}},
+	)
+	games, err := svc.List(context.Background(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(games) != 1 {
+		t.Fatalf("want 1 merged game, got %+v", games)
+	}
+	g := games[0]
+	if !g.Installed || g.InstallPath != "/games/app1" || g.Executable != "bin/app1.exe" || g.Source != SourceHeroicImport {
+		t.Fatalf("uninstalled store entry overwrote installed game: %+v", g)
+	}
+	if g.Metadata["engine_config_dir"] != "/heroic/legendary" {
+		t.Fatalf("installed metadata lost: %+v", g.Metadata)
+	}
+	if g.Title != "App One" || g.Developer != "Studio One" || g.Artwork.Cover != "https://example.test/cover.jpg" {
+		t.Fatalf("missing display metadata not merged: %+v", g)
+	}
+}

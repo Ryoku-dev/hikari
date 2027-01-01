@@ -1219,3 +1219,365 @@ func TestHubcapSyncSkipsActiveInstall(t *testing.T) {
 		}
 	}
 }
+
+func TestHubcapUninstallRejectsBusyJob(t *testing.T) {
+	d, client, _, _ := newHubcapInstallEnv(t)
+	if !d.beginJob("hubcap/1091500") {
+		t.Fatal("failed to hold hubcap/1091500")
+	}
+	defer d.endJob("hubcap/1091500")
+
+	err := client.Call("hubcap.uninstall", map[string]any{"app_id": "1091500"}, &map[string]any{})
+	var rpcErr *api.Error
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("expected busy error, got %v", err)
+	}
+	_ = rpcErr
+}
+
+func TestHubcapInstallDLCMergesPinsAndPreservesBaseMetadata(t *testing.T) {
+	d, client, steamRoot, _ := newHubcapInstallEnv(t)
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	w, _ := zw.Create("1091500.lua")
+	_, _ = w.Write([]byte(`setManifestid(1091502, "999999", 100)`))
+	w, _ = zw.Create("1091502_999999.manifest")
+	_, _ = w.Write([]byte("dlc-manifest"))
+	_ = zw.Close()
+	payload := zipBuf.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/manifest/1091500" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	d.hubcapBaseURL = srv.URL
+
+	if err := d.hubcapRegistry.Add(hubcap.InstalledGame{
+		AppID:        "1091500",
+		Name:         "Cyberpunk 2077",
+		HeaderImage:  "https://cdn.test/base.jpg",
+		ManifestSize: 55555,
+		Pins:         map[string]string{"1091501": "8257246828900712620"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	running, injected := true, true
+	d.hubcapSteam = hubcapSteamHooks{
+		ContractTarget: slsteam.HostContractTarget,
+		State: func() (bool, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return running, injected
+		},
+		Stop: func(context.Context) error {
+			mu.Lock()
+			running, injected = false, false
+			mu.Unlock()
+			return nil
+		},
+		Start: func(context.Context) error {
+			mu.Lock()
+			running, injected = true, true
+			mu.Unlock()
+			return nil
+		},
+		AfterInstallCommand: func(appID string) error {
+			return writeHubcapAppManifest(steamRoot, appID)
+		},
+	}
+
+	progress := make(chan map[string]any, 16)
+	client.OnEvent = func(method string, params json.RawMessage) {
+		if method == "hubcap.progress" {
+			var ev map[string]any
+			_ = json.Unmarshal(params, &ev)
+			progress <- ev
+		}
+	}
+	if err := client.Subscribe("hubcap.progress"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("hubcap.install", map[string]any{
+		"app_id": "1091500", "name": "DLC Override Attempt", "content": "dlc",
+		"header_image": "https://cdn.test/dlc.jpg", "manifest_size": 10,
+	}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	waitHubcapProgress(t, client, progress, "done")
+
+	got, ok := d.hubcapRegistry.Get("1091500")
+	if !ok {
+		t.Fatal("entry missing from registry")
+	}
+	if got.Name != "Cyberpunk 2077" || got.HeaderImage != "https://cdn.test/base.jpg" || got.ManifestSize != 55555 {
+		t.Fatalf("DLC install overwrote base metadata: %+v", got)
+	}
+	if got.Pins["1091501"] != "8257246828900712620" || got.Pins["1091502"] != "999999" {
+		t.Fatalf("DLC install did not merge pins: %+v", got.Pins)
+	}
+}
+
+func TestHubcapSyncRegistersCancelFuncAndEmitsErrorEvent(t *testing.T) {
+	d, client, _, _ := newHubcapInstallEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/manifest/1091500/contents" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"app_id": "1091500", "zip_exists": true, "manifest_count": 1, "file_size": 123,
+				"manifests": []map[string]string{
+					{"depot_id": "1091501", "manifest_id": "new-gid", "filename": "1091501_new-gid.manifest"},
+				},
+			})
+			return
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	d.hubcapBaseURL = srv.URL
+
+	if err := d.hubcapRegistry.Add(hubcap.InstalledGame{
+		AppID: "1091500", Name: "Cyberpunk 2077",
+		Pins: map[string]string{"1091501": "old-gid"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	progress := make(chan map[string]any, 16)
+	client.OnEvent = func(method string, params json.RawMessage) {
+		if method == "hubcap.progress" {
+			var ev map[string]any
+			_ = json.Unmarshal(params, &ev)
+			progress <- ev
+		}
+	}
+	if err := client.Subscribe("hubcap.progress", "hubcap.synced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("hubcap.sync", nil, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	ev := waitHubcapProgress(t, client, progress, "error")
+	if ev["phase"] != "sync" || ev["app_id"] != "1091500" {
+		t.Fatalf("unexpected sync error event: %+v", ev)
+	}
+
+	// Verify sync registers a non-nil cancel func on hubcap/<appID>.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	d.hubcapSteam = hubcapSteamHooks{
+		State: func() (bool, bool) { return true, true },
+		Stop: func(ctx context.Context) error {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return nil
+			}
+		},
+		Start: func(context.Context) error { return nil },
+	}
+	srv2 := newHubcapInstallServer(t)
+	d.hubcapBaseURL = srv2.URL
+	if err := client.Call("hubcap.sync", nil, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync never reached Stop hook")
+	}
+	defer close(release)
+	d.jobsMu.Lock()
+	job := d.jobs["hubcap/1091500"]
+	hasCancel := job != nil && job.cancel != nil
+	d.jobsMu.Unlock()
+	if !hasCancel {
+		t.Fatal("hubcap.sync did not register a cancel func on hubcap/1091500")
+	}
+	if err := client.Call("game.install.cancel", map[string]any{"store": "hubcap", "id": "1091500"}, &map[string]any{}); err != nil {
+		t.Fatalf("could not cancel synced app job: %v", err)
+	}
+	waitHubcapProgress(t, client, progress, "canceled")
+}
+
+func TestHubcapCancelRPCAndSyncedEventOnCancel(t *testing.T) {
+	d, client, _, _ := newHubcapInstallEnv(t)
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	d.hubcapBaseURL = srv.URL
+
+	if err := d.hubcapRegistry.Add(hubcap.InstalledGame{
+		AppID: "1091500", Name: "Cyberpunk 2077",
+		Pins: map[string]string{"1091501": "old-gid"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	syncedCh := make(chan map[string]any, 4)
+	client.OnEvent = func(method string, params json.RawMessage) {
+		if method == "hubcap.synced" {
+			var ev map[string]any
+			_ = json.Unmarshal(params, &ev)
+			syncedCh <- ev
+		}
+	}
+	if err := client.Subscribe("hubcap.synced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("hubcap.sync", nil, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync never contacted server")
+	}
+	if err := client.Call("hubcap.cancel", nil, &map[string]any{}); err != nil {
+		t.Fatalf("hubcap.cancel failed: %v", err)
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		_, _ = client.AwaitEvent("hubcap.synced", 25*time.Millisecond)
+		select {
+		case ev := <-syncedCh:
+			if ev["canceled"] != true {
+				t.Fatalf("expected canceled:true on hubcap.synced, got %+v", ev)
+			}
+			return
+		case <-deadline.C:
+			t.Fatal("timed out waiting for hubcap.synced after cancel")
+		default:
+		}
+	}
+}
+
+func TestHubcapSyncPreservesDLCPins(t *testing.T) {
+	d, client, steamRoot, _ := newHubcapInstallEnv(t)
+	srv := newHubcapInstallServer(t)
+	d.hubcapBaseURL = srv.URL
+
+	if err := d.hubcapRegistry.Add(hubcap.InstalledGame{
+		AppID: "1091500", Name: "Cyberpunk 2077",
+		Pins:    map[string]string{"1091501": "old-gid", "1091599": "dlc-gid"},
+		DLCPins: map[string]string{"1091599": "dlc-gid"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	running, injected := true, true
+	d.hubcapSteam = hubcapSteamHooks{
+		ContractTarget: slsteam.HostContractTarget,
+		State: func() (bool, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return running, injected
+		},
+		Stop: func(context.Context) error {
+			mu.Lock()
+			running, injected = false, false
+			mu.Unlock()
+			return nil
+		},
+		Start: func(context.Context) error {
+			mu.Lock()
+			running, injected = true, true
+			mu.Unlock()
+			return nil
+		},
+		AfterInstallCommand: func(appID string) error {
+			return writeHubcapAppManifest(steamRoot, appID)
+		},
+	}
+
+	syncedCh := make(chan map[string]any, 4)
+	client.OnEvent = func(method string, params json.RawMessage) {
+		if method == "hubcap.synced" {
+			var ev map[string]any
+			_ = json.Unmarshal(params, &ev)
+			syncedCh <- ev
+		}
+	}
+	if err := client.Subscribe("hubcap.synced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("hubcap.sync", nil, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		_, _ = client.AwaitEvent("hubcap.synced", 25*time.Millisecond)
+		select {
+		case ev := <-syncedCh:
+			if ev["updated"] != float64(1) {
+				t.Fatalf("expected updated=1, got %+v", ev)
+			}
+			g, ok := d.hubcapRegistry.Get("1091500")
+			if !ok {
+				t.Fatal("entry missing")
+			}
+			if g.Pins["1091501"] != "8257246828900712620" || g.Pins["1091599"] != "dlc-gid" {
+				t.Fatalf("sync wiped DLC pins: %+v", g.Pins)
+			}
+			return
+		case <-deadline.C:
+			t.Fatal("timed out waiting for hubcap.synced")
+		default:
+		}
+	}
+}
+
+func TestWaitForSteamContentIgnoresStallWhilePausedOrQueued(t *testing.T) {
+	d, _, steamRoot, _ := newHubcapInstallEnv(t)
+	d.hubcapStallTimeout = 40 * time.Millisecond
+	d.hubcapContentTimeout = 5 * time.Second
+
+	var mu sync.Mutex
+	calls := 0
+	d.hubcapSteam.FindManifest = func(appID string) (slsteam.AppManifest, error) {
+		mu.Lock()
+		calls++
+		c := calls
+		mu.Unlock()
+		switch {
+		case c <= 15:
+			// Simulate paused for > stallTimeout (15 * 2ms + scheduling)
+			return slsteam.AppManifest{AppID: appID, StateFlags: slsteam.StateUpdatePaused}, nil
+		case c <= 35:
+			// Simulate queued
+			return slsteam.AppManifest{AppID: appID, StateFlags: slsteam.StateUpdateQueued}, nil
+		default:
+			if err := writeHubcapAppManifest(steamRoot, appID); err != nil {
+				return slsteam.AppManifest{}, err
+			}
+			return slsteam.FindAppManifest(appID)
+		}
+	}
+	target, err := slsteam.HostContractTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.waitForSteamContent(context.Background(), target, "1091500", func(string, map[string]any) {}); err != nil {
+		t.Fatalf("paused/queued download tripped stall guard: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package scan
 import (
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -10,17 +11,22 @@ import (
 	"hikari/internal/library"
 )
 
+type lutrisDB struct {
+	path    string
+	flatpak bool
+}
+
 // lutrisDBs are the native and Flatpak locations of Lutris' game database.
-func lutrisDBs(home string) []string {
-	return []string{
-		filepath.Join(home, ".local", "share", "lutris", "pga.db"),
-		filepath.Join(home, ".var", "app", "net.lutris.Lutris", "data", "lutris", "pga.db"),
+func lutrisDBs(home string) []lutrisDB {
+	return []lutrisDB{
+		{path: filepath.Join(home, ".local", "share", "lutris", "pga.db"), flatpak: false},
+		{path: filepath.Join(home, ".var", "app", "net.lutris.Lutris", "data", "lutris", "pga.db"), flatpak: true},
 	}
 }
 
 func lutrisPresent(home string) bool {
 	for _, db := range lutrisDBs(home) {
-		if fileExists(db) {
+		if fileExists(db.path) {
 			return true
 		}
 	}
@@ -30,7 +36,7 @@ func lutrisPresent(home string) bool {
 func (p *Provider) lutris() []library.Game {
 	var games []library.Game
 	for _, db := range lutrisDBs(p.home) {
-		games = append(games, lutrisIn(db)...)
+		games = append(games, lutrisIn(db.path, db.flatpak)...)
 	}
 	return games
 }
@@ -38,11 +44,16 @@ func (p *Provider) lutris() []library.Game {
 // lutrisIn reads the installed games from one pga.db and hands them back to
 // Lutris to launch (lutris:rungameid/<id>), so Lutris keeps owning the runner
 // and the Wine prefix. Steam-runner entries are left to the Steam provider.
-func lutrisIn(dbPath string) []library.Game {
+func lutrisIn(dbPath string, flatpak bool) []library.Game {
 	if !fileExists(dbPath) {
 		return nil
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil
+	}
+	uri := (&url.URL{Scheme: "file", Path: absPath, RawQuery: "mode=ro"}).String()
+	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return nil
 	}
@@ -53,9 +64,14 @@ func lutrisIn(dbPath string) []library.Game {
 	}
 	defer rows.Close()
 
-	lutrisBin := "lutris"
-	if path, err := exec.LookPath("lutris"); err == nil {
-		lutrisBin = path
+	exe := "lutris"
+	if flatpak {
+		exe = "flatpak"
+		if path, err := exec.LookPath("flatpak"); err == nil {
+			exe = path
+		}
+	} else if path, err := exec.LookPath("lutris"); err == nil {
+		exe = path
 	}
 	var games []library.Game
 	for rows.Next() {
@@ -68,14 +84,20 @@ func lutrisIn(dbPath string) []library.Game {
 		if runner == "steam" || name == "" {
 			continue
 		}
-		args, _ := json.Marshal([]string{"lutris:rungameid/" + strconv.Itoa(id)})
+		gameID := "lutris-" + strconv.Itoa(id)
+		launchArgs := []string{"lutris:rungameid/" + strconv.Itoa(id)}
+		if flatpak {
+			gameID = "lutris-flatpak-" + strconv.Itoa(id)
+			launchArgs = []string{"run", "net.lutris.Lutris", "lutris:rungameid/" + strconv.Itoa(id)}
+		}
+		args, _ := json.Marshal(launchArgs)
 		games = append(games, library.Game{
 			Store:         library.StoreLocal,
-			ID:            "lutris-" + strconv.Itoa(id),
+			ID:            gameID,
 			Title:         name,
 			Installed:     true,
 			Platform:      "Linux",
-			Executable:    lutrisBin,
+			Executable:    exe,
 			Runner:        library.RunnerLocal,
 			Source:        library.SourceScanImport,
 			CanRunOffline: true,

@@ -26,6 +26,7 @@ ColumnLayout {
     signal openMod(int modId, string name)
     signal apiKeyRequested()
     signal setFolderRequested()
+    signal setStagingRequested()
     signal profileSelected(string profile)
     signal signedOut()
 
@@ -33,6 +34,8 @@ ColumnLayout {
     property var installed: null
     property var updates: null
     property bool ready: false
+    property int _installedSeq: 0
+    property int _updatesSeq: 0
     readonly property string targetKey: (game ? game.id : "") + "/" + profile
 
     Layout.fillWidth: true
@@ -40,17 +43,21 @@ ColumnLayout {
     spacing: LithicTokens.space.s3
 
     function loadInstalled() {
+        const seq = ++_installedSeq
         if (!game || !game.configured) { installed = null; return }
+        const key = targetKey
         Hikari.call("mods.installed", {game: game.id, profile: profile},
-            result => installed = result,
-            error => { installed = null; view.failed(error) })
+            result => { if (seq === _installedSeq && key === targetKey) installed = result },
+            error => { if (seq === _installedSeq && key === targetKey) { installed = null; view.failed(error) } })
     }
 
     function loadUpdates() {
+        const seq = ++_updatesSeq
         if (!game || !game.configured) { updates = null; return }
+        const key = targetKey
         Hikari.call("mods.updates", {game: game.id, profile: profile},
-            result => updates = result,
-            () => updates = null)
+            result => { if (seq === _updatesSeq && key === targetKey) updates = result },
+            () => { if (seq === _updatesSeq && key === targetKey) updates = null })
     }
 
     function load() { loadInstalled(); loadUpdates() }
@@ -185,7 +192,13 @@ ColumnLayout {
                 Action {
                     text: Lithic.tr("Sign out")
                     kind: "quiet"
-                    onClicked: Hikari.call("mods.logout", {}, () => view.signedOut(), error => view.failed(error))
+                    onClicked: {
+                        const isKey = view.account && view.account.mode === "key"
+                        Hikari.call(isKey ? "mods.nexus" : "mods.logout",
+                            isKey ? {action: "clear"} : {},
+                            () => view.signedOut(),
+                            error => view.failed(error))
+                    }
                 }
             }
         }
@@ -215,6 +228,14 @@ ColumnLayout {
                 glyph: "archive"
                 enabled: !view.busy
                 onClicked: archivePick.open()
+            }
+            Action {
+                visible: !!(view.game && view.game.configured)
+                text: Lithic.tr("Staging folder")
+                kind: "quiet"
+                glyph: "folder_open"
+                enabled: !view.busy
+                onClicked: view.setStagingRequested()
             }
             Action {
                 visible: !!(view.game && view.game.deploy_active)

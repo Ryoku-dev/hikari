@@ -21,21 +21,52 @@ Item {
     property int decodeHeight: 0
 
     readonly property real ratio: variant === "banner" ? 16 / 9 : variant === "thumb" ? 1 : 3 / 4
+    readonly property bool isStoreRemote: {
+        const g = game || {}
+        const st = String(g.store || "").toLowerCase()
+        if (st !== "epic" && st !== "gog" && st !== "amazon") return false
+        const local = g.artwork_local || {}
+        const remote = g.artwork || {}
+        const hasLocal = !!(variant === "banner" ? (local.cover || local.square) : (local.square || local.cover))
+        const hasRemote = !!(variant === "banner" ? (remote.cover || remote.square) : (remote.square || remote.cover))
+        return !hasLocal && hasRemote
+    }
     readonly property string raw: {
         const g = game || {}
         const local = g.artwork_local || {}
         const remote = g.artwork || {}
-        const lazy = g.store === "sources" ? LibraryData.coverFor(g)
+        const storeLazy = g.store === "sources" ? LibraryData.coverFor(g)
             : g.store === "hubcap" ? LibraryData.hubcapCoverFor(g) : ""
-        return lazy || local.cover || local.square || remote.cover || remote.square || ""
+        if (storeLazy) return storeLazy
+        const resolved = LibraryData.resolvedCoverFor(g)
+        if (resolved) return resolved
+        const localPick = variant === "banner" ? (local.cover || local.square) : (local.square || local.cover)
+        if (localPick) return localPick
+        // Avoid firing dozens of raw multi-MB remote CDN loads at once when the
+        // daemon supports batched artwork.covers thumbnail fetching.
+        if (isStoreRemote && Hikari.daemonState === "live"
+            && !LibraryData.artworkCoversUnsupported && !LibraryData.isCoverFallback(g)) {
+            return ""
+        }
+        return variant === "banner" ? (remote.cover || remote.square || "") : (remote.square || remote.cover || "")
     }
-    readonly property url source: {
-        if (!raw) return ""
-        if (/^(https?:|data:)/.test(raw)) return raw
-        return "file://" + raw
-    }
+    readonly property url source: Hikari.fileUrl(raw)
     readonly property bool thumb: variant === "thumb"
     readonly property url resolvedSource: picture.status === Image.Ready ? picture.source : ""
+
+    function requestThumb() {
+        if (art.isStoreRemote) LibraryData.requestCover(art.game, art.variant)
+    }
+    Component.onCompleted: requestThumb()
+    onGameChanged: requestThumb()
+    onVariantChanged: requestThumb()
+
+    Connections {
+        target: Hikari
+        function onDaemonStateChanged() {
+            if (Hikari.daemonState === "live") art.requestThumb()
+        }
+    }
 
     implicitWidth: 200
     implicitHeight: Math.round(width / ratio)
@@ -57,7 +88,11 @@ Item {
             anchors.fill: parent
             visible: picture.status !== Image.Ready && picture.implicitWidth <= 0
 
-            Hatch { anchors.fill: parent; visible: Lithic.style.look.engraved }
+            Loader {
+                anchors.fill: parent
+                active: picture.status !== Image.Ready && Lithic.style.look.engraved
+                sourceComponent: Hatch {}
+            }
 
             StoreMark {
                 anchors.centerIn: parent
@@ -106,10 +141,10 @@ Item {
             cache: true
             sourceSize.width: art.decodeWidth > 0
                 ? art.decodeWidth
-                : Math.min(1024, Math.ceil(Math.max(1, art.width) * Screen.devicePixelRatio))
+                : (art.variant === "banner" ? 640 : art.variant === "thumb" ? 128 : 360)
             sourceSize.height: art.decodeHeight > 0
                 ? art.decodeHeight
-                : Math.min(1024, Math.ceil(Math.max(1, art.height) * Screen.devicePixelRatio))
+                : (art.variant === "banner" ? 360 : art.variant === "thumb" ? 128 : 480)
             ChiselNumberBehavior on opacity { duration: Lithic.style.motion.hoverIn }
         }
     }

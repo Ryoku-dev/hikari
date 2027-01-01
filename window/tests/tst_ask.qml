@@ -28,6 +28,9 @@ TestCase {
             selected: { id: "ryoni/pool/free", harness: "ryoni", provider: "pool", model: "free", name: "Ryoni Free", group: "ryoni", tools: true }
         })
         property int chatSeq: 0
+        property bool holdNextChat: false
+        property int heldChatId: -1
+        property var heldChatReq: null
         property var chatResult: ({ turn: "turn-1", harness: "ryoni", provider: "pool", model: "free" })
         property var viewResult: ({
             id: "ABCDEF234567",
@@ -63,6 +66,12 @@ TestCase {
             }
             if (method === "ask.models") { response(id, JSON.stringify(modelsResult), ""); return }
             if (method === "ask.chat") {
+                if (holdNextChat && heldChatId === -1) {
+                    heldChatId = id
+                    heldChatReq = JSON.parse(params)
+                    holdNextChat = false
+                    return
+                }
                 chatSeq++
                 const req = JSON.parse(params)
                 const cid = req.chat_id || ("CHATA" + String(chatSeq).padStart(7, "A"))
@@ -120,6 +129,9 @@ TestCase {
         nativeBridge.calls = []
         nativeBridge.savedChats = []
         nativeBridge.chatSeq = 0
+        nativeBridge.holdNextChat = false
+        nativeBridge.heldChatId = -1
+        nativeBridge.heldChatReq = null
         Lithic.reduceMotion = true
         Lithic.undo = null
     }
@@ -555,6 +567,87 @@ TestCase {
         const sealedEntry = sidebar.entries.find(e => e.kind === "assistant" && e.turn === "turn-2")
         verify(sealedEntry)
         compare(sealedEntry.text, "Running check.")
+        win.close()
+    }
+
+    function test_earlyNewChatEventsNotDroppedAndRetryDoesNotDuplicate() {
+        const win = createTemporaryObject(app, testCase)
+        verify(win)
+        nativeBridge.daemonEvent("daemon.state", JSON.stringify({ state: "live" }))
+        findChild(win.contentItem, "askButton").clicked()
+        const sidebar = findChild(win.contentItem, "ryoniSidebar")
+        verify(sidebar)
+
+        // Hold ask.chat reply to simulate early activity/stream arriving first on a brand-new chat.
+        nativeBridge.holdNextChat = true
+
+        sidebar.sendPrompt("First prompt on fresh chat")
+        tryVerify(() => nativeBridge.heldChatId >= 0)
+        const heldChatId = nativeBridge.heldChatId
+        const heldChatReq = nativeBridge.heldChatReq
+        verify(heldChatReq.chat_id && heldChatReq.chat_id.length === 12, "client must supply valid 12-char chat_id")
+
+        // Emit activity + delta BEFORE ask.chat reply returns.
+        nativeBridge.daemonEvent("ask.activity", JSON.stringify({
+            id: "act-early", turn: "turn-early", chat_id: heldChatReq.chat_id,
+            phase: "start", tool: "hikari_inspect", title: "Early inspect"
+        }))
+        nativeBridge.daemonEvent("ask.stream", JSON.stringify({
+            turn: "turn-early", chat_id: heldChatReq.chat_id, delta: "Early delta!"
+        }))
+        sidebar.flushDeltaBuffer()
+        verify(sidebar.entries.some(e => e.kind === "action" && e.actId === "act-early"),
+            "early ask.activity was dropped")
+        verify(sidebar.entries.some(e => e.kind === "assistant" && e.text === "Early delta!"),
+            "early ask.stream delta was dropped")
+
+        // Finish with an error so Retry button appears.
+        nativeBridge.daemonEvent("ask.stream", JSON.stringify({
+            turn: "turn-early", chat_id: heldChatReq.chat_id, error: "Temporary failure", done: true
+        }))
+        nativeBridge.response(heldChatId, JSON.stringify({
+            turn: "turn-early", chat_id: heldChatReq.chat_id, harness: "ryoni", provider: "pool", model: "free"
+        }), "")
+
+        // Wait for error Retry button, click it, and verify user bubble is NOT duplicated.
+        const retryBtn = findChild(sidebar, "ryoniErrorRetry") || (function() {
+            let found = null
+            function walk(item) {
+                if (found || !item) return
+                if (item.text === "Retry" && typeof item.clicked === "function") { found = item; return }
+                for (const c of item.children || []) walk(c)
+            }
+            walk(sidebar)
+            return found
+        })()
+        verify(retryBtn, "error Retry button should be visible")
+        retryBtn.clicked()
+        tryVerify(() => callsTo("ask.chat").length === 2)
+        compare(sidebar.entries.filter(e => e.kind === "user").length, 1,
+            "Retry must regenerate instead of duplicating the user bubble")
+
+        // Failed ask.again must keep plan state 'back' so Redo remains available.
+        const prevAgain = nativeBridge.againResult
+        nativeBridge.againResult = { ok: false, said: "Redo failed temporarily" }
+        nativeBridge.daemonEvent("ask.stream", JSON.stringify({
+            turn: "turn-1", chat_id: sidebar.chatId, plan: nativeBridge.viewResult
+        }))
+        nativeBridge.daemonEvent("ask.stream", JSON.stringify({
+            turn: "turn-1", chat_id: sidebar.chatId, done: true
+        }))
+        findChild(sidebar, "ryoniPlanApply").clicked()
+        tryVerify(() => callsTo("ask.apply").length === 1)
+        findChild(sidebar, "ryoniPlanUndo").clicked()
+        tryVerify(() => callsTo("ask.undo").length === 1)
+        const redoBtn = findChild(sidebar, "ryoniPlanRedo")
+        tryCompare(redoBtn, "visible", true)
+        redoBtn.clicked()
+        tryVerify(() => callsTo("ask.again").length === 1)
+        const planEntry = sidebar.entries.find(e => e.kind === "plan")
+        compare(planEntry.plan.state, "back", "failed ask.again must keep card in 'back' state")
+        compare(planEntry.said, "Redo failed temporarily")
+        verify(redoBtn.visible, "Redo button must stay visible after failed ask.again")
+        nativeBridge.againResult = prevAgain
         win.close()
     }
 }

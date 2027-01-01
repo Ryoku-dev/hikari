@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -195,5 +196,48 @@ func TestEnsureDoesNotCachePartialExtraction(t *testing.T) {
 	}
 	if string(b) != "full" {
 		t.Fatalf("cached DLL = %q, want the freshly extracted %q", b, "full")
+	}
+}
+
+func TestEnsureConcurrentSafe(t *testing.T) {
+	t.Setenv("HIKARI_RYOGET", "0")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/doitsujin/dxvk/releases/latest":
+			body := map[string]any{
+				"tag_name": "v9.9.9",
+				"assets": []map[string]any{
+					{"name": "dxvk-9.9.9.tar.gz", "browser_download_url": "http://" + r.Host + "/dxvk", "size": 3},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(body)
+		case "/dxvk":
+			time.Sleep(10 * time.Millisecond)
+			_, _ = w.Write([]byte("abc"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	i := NewInstaller(t.TempDir(), slog.New(slog.DiscardHandler))
+	i.APIBase = srv.URL
+	i.Extract = fakeExtract(t, "v9.9.9", "x32")
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for n := 0; n < 8; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, _, err := i.Ensure(context.Background(), DXVK); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent Ensure failed: %v", err)
 	}
 }

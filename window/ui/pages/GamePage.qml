@@ -28,6 +28,7 @@ PageView {
     // the shared copy, so a job that ran while this page was closed shows
     readonly property var installProgress: LibraryData.installFor({store: page.store, id: page.gameId})
     property var runState: null
+    property string installedLocalId: ""
     property var wineList: []
     property string pickedOptionName: ""
     // Unapplied drafts live here, above the tab Loader, so a tab switch
@@ -51,14 +52,17 @@ PageView {
     property var settingsWrite: Promise.resolve()
 
     readonly property bool running: !!runState
-    readonly property bool installing: !!installProgress && installProgress.state !== "failed"
+    readonly property bool installing: !!installProgress && installProgress.state !== "failed" && installProgress.state !== "warning" && installProgress.state !== "done"
     readonly property string tone: running ? "alive"
         : (installProgress?.state === "failed" || crashed) ? "failed"
+        : installProgress?.state === "warning" ? "attention"
         : installProgress ? "becoming"
         : game?.update_available ? "attention"
         : game?.installed ? "alive" : "idle"
     readonly property string stateWord: running ? Lithic.tr("Running")
         : installProgress?.state === "failed" ? Lithic.tr("Install failed")
+        : installProgress?.state === "warning" ? Lithic.tr("Warning")
+        : installProgress?.phase === "extract" ? Lithic.tr("Extracting")
         : installProgress ? Lithic.tr("Installing")
         : crashed ? Lithic.tr("Exited unexpectedly")
         : game?.update_available ? Lithic.tr("Update ready")
@@ -222,7 +226,8 @@ PageView {
         })
     }
     function cancelInstall() {
-        Hikari.call("game.install.cancel", {store: store, id: gameId}, () => {}, error => {
+        const cancelId = page.store === "sources" && page.installProgress ? page.installProgress.id : page.gameId
+        Hikari.call("game.install.cancel", {store: store, id: cancelId}, () => {}, error => {
             hikari.notify(Lithic.tr("Cancel failed: %1").arg(error))
         })
     }
@@ -341,11 +346,23 @@ PageView {
                     }
                 }
             }
+            if (name === "sources.progress" && data && data.state === "done" && page.store === "sources") {
+                const match = data.game_id === page.gameId || data.id === page.gameId || data.catalog_id === page.gameId
+                if (match && data.added_game_id) {
+                    page.installedLocalId = String(data.added_game_id)
+                    reloadGame()
+                }
+            }
             if (name === "library.changed") {
                 const moved = (data.updated ?? []).concat(data.removed ?? [])
+                const added = data.added ?? []
                 // Source catalogs report the whole "sources" store as changed
                 // (no ids), so a source title refreshes its release list.
                 if (data.store === "sources" && page.store === "sources") reloadGame()
+                else if (page.store === "sources" && (!data.store || data.store === "local")) {
+                    if (added.length > 0 && !page.installedLocalId) page.installedLocalId = String(added[0])
+                    reloadGame()
+                }
                 else if ((!data.store || data.store === page.store) && moved.includes(page.gameId)) reloadGame()
             }
         }
@@ -429,7 +446,30 @@ PageView {
         onRemoveLocal: page.removeLocal()
         onToggleFavorite: page.toggleFavorite()
         onViewLogs: page.tab = 2
-        onPrepareInstall: { page.tab = 0; page.contentY = 0 }
+        onPrepareInstall: {
+            page.tab = 0
+            if (page.store === "sources") {
+                if (page.installedLocalId) {
+                    hikari.navigate("game/local/" + encodeURIComponent(page.installedLocalId))
+                    return
+                }
+                Qt.callLater(() => {
+                    const target = overviewLoader.item && overviewLoader.item.sourceOptionsPanel
+                    if (!target) return
+                    const pos = target.mapToItem(page.contentItem, 0, 0)
+                    const maxY = Math.max(0, page.contentHeight - page.height)
+                    const destY = Math.max(0, Math.min(pos.y - LithicTokens.space.s3, maxY))
+                    const alreadyVisible = pos.y >= page.contentY - 24 && pos.y <= page.contentY + page.height * 0.65
+                    if (alreadyVisible && target.canAutoDownloadDefault()) {
+                        target.startDefaultDownload()
+                    } else {
+                        page.contentY = destY
+                    }
+                })
+            } else {
+                page.contentY = 0
+            }
+        }
     }
 
     Tabs {

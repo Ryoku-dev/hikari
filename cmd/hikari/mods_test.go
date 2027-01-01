@@ -83,6 +83,8 @@ func TestNxmDomain(t *testing.T) {
 	cases := map[string]string{
 		"nxm://cyberpunk2077/mods/7054/files/91915?key=a&expires=1": "cyberpunk2077",
 		"nxm://skyrimspecialedition/mods/2014/files/1234":           "skyrimspecialedition",
+		"NXM://cyberpunk2077/mods/7054/files/91915":                 "cyberpunk2077",
+		"Nxm://skyrimspecialedition/mods/2014/files/1234":           "skyrimspecialedition",
 		"https://www.nexusmods.com/cyberpunk2077/mods/7054":         "",
 		"nxm://":      "",
 		"nxm://nomod": "",

@@ -699,20 +699,12 @@ func TestSourceCoverAllMissingStoresNegative(t *testing.T) {
 	}
 }
 
-// sources.add against a dead catalog URL still adds the source but reports
-// the fetch failure instead of failing the whole call.
+// sources.add against a dead catalog URL rolls back the source and returns an error.
 func TestSourcesAddReportsBadCatalog(t *testing.T) {
 	_, client := startDaemon(t)
-	var addRes struct {
-		Source  sources.Source `json:"source"`
-		Fetched bool           `json:"fetched"`
-		Error   string         `json:"error"`
-	}
-	if err := client.Call("sources.add", map[string]any{"url": "http://127.0.0.1:1/catalog.json"}, &addRes); err != nil {
-		t.Fatal(err)
-	}
-	if addRes.Fetched || addRes.Error == "" {
-		t.Fatalf("add: %+v", addRes)
+	var addRes map[string]any
+	if err := client.Call("sources.add", map[string]any{"url": "http://127.0.0.1:1/catalog.json"}, &addRes); err == nil {
+		t.Fatalf("expected sources.add to fail on unreachable catalog, got %+v", addRes)
 	}
 	var list struct {
 		Sources []sources.Source `json:"sources"`
@@ -720,8 +712,8 @@ func TestSourcesAddReportsBadCatalog(t *testing.T) {
 	if err := client.Call("sources.list", nil, &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Sources) != 1 {
-		t.Fatalf("sources.list: %+v", list.Sources)
+	if len(list.Sources) != 0 {
+		t.Fatalf("expected failed source to be rolled back, got %+v", list.Sources)
 	}
 }
 
@@ -872,13 +864,16 @@ func TestSourcesMergedStoreOptionsAndRouting(t *testing.T) {
 	// Progress events captured through OnEvent, including events buffered
 	// while the sources.download reply arrives.
 	var events []map[string]any
+	localChanged := make(chan json.RawMessage, 4)
 	client.OnEvent = func(method string, params json.RawMessage) {
-		if method != "sources.progress" {
-			return
-		}
-		var m map[string]any
-		if json.Unmarshal(params, &m) == nil {
-			events = append(events, m)
+		switch method {
+		case "sources.progress":
+			var m map[string]any
+			if json.Unmarshal(params, &m) == nil {
+				events = append(events, m)
+			}
+		case "library.changed":
+			localChanged <- append(json.RawMessage(nil), params...)
 		}
 	}
 	waitDone := func() {
@@ -930,10 +925,12 @@ func TestSourcesMergedStoreOptionsAndRouting(t *testing.T) {
 	if !sawBeta {
 		t.Fatalf("merged download did not route to BetaRip: %+v", events)
 	}
-	// The done event adds the extracted/downloaded game to the local library.
-	localAdded, err := client.AwaitEvent("library.changed", 5*time.Second)
-	if err != nil {
-		t.Fatalf("waiting for local library.changed: %v", err)
+	// The local library entry is added before done is emitted.
+	var localAdded json.RawMessage
+	select {
+	case localAdded = <-localChanged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiting for local library.changed: timed out")
 	}
 	var localEv struct {
 		Store string   `json:"store"`
@@ -1023,7 +1020,7 @@ func TestSourcesMirrorSelectionAndModeFilter(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"name":"Mixed","downloads":[
 				{"title":"Multi Game Free Download","uris":["%s/blocked","%s/good.zip"]},
-				{"title":"Browser Only Game","uris":["https://megadb.net/xyz","https://bzzhr.to/abc"]}
+				{"title":"Browser Only Game","uris":["https://megadb.net/xyz","https://1fichier.com/?abc"]}
 			]}`, base, base)
 		case "/blocked":
 			http.Error(w, "nope", http.StatusForbidden)
@@ -1072,7 +1069,7 @@ func TestSourcesMirrorSelectionAndModeFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := client.Call("sources.download", map[string]any{
-		"id": "multi-game", "option": 0, "uri": base + "/blocked", "add_game": false,
+		"id": "multi-game", "option": 0, "uri": base + "/blocked", "strict": true, "add_game": false,
 	}, &map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1097,7 +1094,35 @@ func TestSourcesMirrorSelectionAndModeFilter(t *testing.T) {
 		t.Fatal("did not receive error event for blocked mirror")
 	}
 
-	// Selecting mirror 1 (/good.zip) succeeds directly.
+	// Non-strict selection of /blocked falls back automatically to /good.zip.
+	if err := client.Call("sources.download", map[string]any{
+		"id": "multi-game", "option": 0, "uri": base + "/blocked", "add_game": false,
+	}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(15 * time.Second)
+	gotFallback := false
+	for time.Now().Before(deadline) {
+		raw, err := client.AwaitEvent("sources.progress", time.Until(deadline))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev map[string]any
+		_ = json.Unmarshal(raw, &ev)
+		if ev["state"] == "error" {
+			t.Fatalf("non-strict fallback failed: %+v", ev)
+		}
+		if ev["state"] == "done" {
+			gotFallback = true
+			break
+		}
+	}
+	if !gotFallback {
+		t.Fatal("did not complete non-strict fallback download")
+	}
+
+	// Verify catalog_id is resolved even when raw url is supplied, and re-download
+	// uses Upsert cleanly while keeping defaultCommandArgs and InstallPath.
 	if err := client.Call("sources.download", map[string]any{
 		"id": "multi-game", "option": 0, "mirror": 1, "add_game": false,
 	}, &map[string]any{}); err != nil {
@@ -1119,4 +1144,388 @@ func TestSourcesMirrorSelectionAndModeFilter(t *testing.T) {
 		}
 	}
 	t.Fatal("timed out waiting for mirror 1 download")
+}
+
+func TestSourcesCatalogAcceptsSourceName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/alpha.json":
+			_, _ = w.Write([]byte(`{"name":"AlphaName","downloads":[{"title":"Alpha Game","uris":["https://example.test/a.exe"]}]}`))
+		case "/beta.json":
+			_, _ = w.Write([]byte(`{"name":"BetaName","downloads":[{"title":"Beta Game","uris":["https://example.test/b.exe"]}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	_, client := startDaemon(t)
+	for _, u := range []string{srv.URL + "/alpha.json", srv.URL + "/beta.json"} {
+		if err := client.Call("sources.add", map[string]any{"url": u}, &map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var res struct {
+		Games []library.Game `json:"games"`
+		Total int            `json:"total"`
+	}
+	if err := client.Call("sources.catalog", map[string]any{"url": "AlphaName"}, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 1 || len(res.Games) != 1 || res.Games[0].Title != "Alpha Game" {
+		t.Fatalf("catalog filter by source name failed: %+v", res)
+	}
+}
+
+func TestResolveSourceDownloadPrefersOptionIndexForDuplicateTitles(t *testing.T) {
+	dir := t.TempDir()
+	catPath := filepath.Join(dir, "dup.json")
+	body := `{"games":[{"id":"g1","title":"Dup Game","download_options":[
+		{"title":"Same Title","name":"First","uris":["https://example.test/first.exe"]},
+		{"title":"Same Title","name":"Second","uris":["https://example.test/second.exe"]}
+	]}]}`
+	if err := os.WriteFile(catPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := startDaemon(t)
+	src, err := d.srcs.Add("Dup", catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srcs.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	res, err := d.resolveSourceDownload(context.Background(), cat[0].ID, "", 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.optIndex != 1 || len(res.opt.URIs) != 1 || res.opt.URIs[0] != "https://example.test/second.exe" {
+		t.Fatalf("expected option index 1, got idx=%d opt=%+v", res.optIndex, res.opt)
+	}
+}
+
+func TestSourcesCancelRPC(t *testing.T) {
+	d, client := startDaemon(t)
+	srcURL := "https://example.test/src.json"
+	key := "sources/" + srcURL + "/mygame"
+	if !d.beginJob(key) {
+		t.Fatal("beginJob failed")
+	}
+	defer d.endJob(key)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if !d.ownJob(key, &installJob{id: "j1", cancel: cancel}) {
+		t.Fatal("ownJob failed")
+	}
+	if err := client.Call("sources.cancel", map[string]any{"id": "mygame"}, &map[string]any{}); err != nil {
+		t.Fatalf("sources.cancel by raw id failed: %v", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("sources.cancel did not cancel job context")
+	}
+
+	// Exact URL match also works.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	key2 := "sources/" + srcURL + "/other"
+	if !d.beginJob(key2) {
+		t.Fatal("beginJob2 failed")
+	}
+	defer d.endJob(key2)
+	if !d.ownJob(key2, &installJob{id: "j2", cancel: cancel2}) {
+		t.Fatal("ownJob2 failed")
+	}
+	if err := client.Call("sources.cancel", map[string]any{"id": "other", "url": srcURL}, &map[string]any{}); err != nil {
+		t.Fatalf("sources.cancel with url failed: %v", err)
+	}
+	select {
+	case <-ctx2.Done():
+	case <-time.After(time.Second):
+		t.Fatal("sources.cancel with url did not cancel job context")
+	}
+}
+
+func TestSourcesDownloadRejectsConcurrentSameSlug(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/a.json":
+			_, _ = w.Write([]byte(`{"name":"A","downloads":[{"title":"Same Game","uris":["` + "http://" + r.Host + `/a.exe"]}]}`))
+		case "/b.json":
+			_, _ = w.Write([]byte(`{"name":"B","downloads":[{"title":"Same Game","uris":["` + "http://" + r.Host + `/b.exe"]}]}`))
+		case "/a.exe", "/b.exe":
+			_, _ = w.Write([]byte("MZ"))
+		}
+	}))
+	defer srv.Close()
+
+	d, client := startDaemon(t)
+	if err := client.Call("sources.add", map[string]any{"url": srv.URL + "/a.json"}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("sources.add", map[string]any{"url": srv.URL + "/b.json"}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	slug := sources.Slug("same-game-Same Game")
+	if !d.beginJob("sources-dest/" + slug) {
+		t.Fatal("failed to hold slug slot")
+	}
+	defer d.endJob("sources-dest/" + slug)
+
+	err := client.Call("sources.download", map[string]any{
+		"id": "same-game", "url": srv.URL + "/b.json", "option": 0,
+	}, &map[string]any{})
+	if err == nil {
+		t.Fatal("expected busy error when another download owns the destination slug")
+	}
+	// The per-source key must have been released on busy rejection.
+	srcKey := "sources/" + srv.URL + "/b.json/same-game"
+	if !d.beginJob(srcKey) {
+		t.Fatal("per-source job key leaked after slug conflict")
+	}
+	d.endJob(srcKey)
+}
+
+func TestResolveSourceDownloadRejectsStaleOptionIndex(t *testing.T) {
+	dir := t.TempDir()
+	catPath := filepath.Join(dir, "shift.json")
+	body := `{"games":[{"id":"g1","title":"Shift Game","download_options":[
+		{"title":"Release A","name":"A","uris":["https://example.test/a.exe"]},
+		{"title":"Release B","name":"B","uris":["https://example.test/b.exe"]}
+	]}]}`
+	if err := os.WriteFile(catPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := startDaemon(t)
+	src, err := d.srcs.Add("Shift", catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srcs.Fetch(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	// Replace cached source manifest with Release C at index 1 without
+	// invalidating the merged catalog (simulates catalog shifting between UI
+	// render and download click).
+	shifted := `{"games":[{"id":"g1","title":"Shift Game","download_options":[
+		{"title":"Release A","name":"A","uris":["https://example.test/a.exe"]},
+		{"title":"Release C","name":"C","uris":["https://example.test/c.exe"]}
+	]}]}`
+	cacheEntries, err := os.ReadDir(filepath.Join(d.paths.DataDir, "sources-cache"))
+	if err != nil || len(cacheEntries) == 0 {
+		t.Fatalf("cache missing: %v %v", cacheEntries, err)
+	}
+	for _, e := range cacheEntries {
+		if strings.HasSuffix(e.Name(), ".json") {
+			if err := os.WriteFile(filepath.Join(d.paths.DataDir, "sources-cache", e.Name()), []byte(shifted), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := d.resolveSourceDownload(context.Background(), cat[0].ID, "", 1, ""); err == nil || !strings.Contains(err.Error(), "no longer offered") {
+		t.Fatalf("expected NotFound for stale OptionIndex, got %v", err)
+	}
+}
+
+func TestSourcesDownloadUsesResolvedCoverAndAddsBeforeDone(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", os.DevNull)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cat.json":
+			_, _ = w.Write([]byte(`{"name":"Cov","downloads":[{"title":"Cover Game","uris":["` + "http://" + r.Host + `/CoverGame.exe"]}]}`))
+		case "/CoverGame.exe":
+			_, _ = w.Write([]byte("MZ"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d, client := startDaemon(t)
+	if err := client.Call("sources.add", map[string]any{"url": srv.URL + "/cat.json"}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	const resolvedCover = "https://cdn.example.test/resolved-cover.jpg"
+	if err := d.srcs.SetCover(cat[0].ID, resolvedCover); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Subscribe("sources.progress", "library.changed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Call("sources.download", map[string]any{"id": cat[0].ID, "option": 0}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := client.AwaitEvent("sources.progress", time.Until(deadline))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev struct {
+			State string `json:"state"`
+		}
+		if json.Unmarshal(raw, &ev) != nil {
+			continue
+		}
+		if ev.State == "error" {
+			t.Fatalf("download error: %s", raw)
+		}
+		if ev.State == "done" {
+			// Local library MUST already contain the game when "done" arrives.
+			var list struct {
+				Games []library.Game `json:"games"`
+			}
+			if err := client.Call("library.list", map[string]any{"store": "local"}, &list); err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Games) != 1 || list.Games[0].Artwork.Cover != resolvedCover {
+				t.Fatalf("expected game added with resolved cover before done, got %+v", list.Games)
+			}
+			return
+		}
+	}
+	t.Fatal("timed out waiting for done")
+}
+
+func makeZipBytes(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestSourcesDownloadCatalogIDWithURLAndReinstallUpsert(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/7z"); err != nil {
+		t.Skip("7z not installed")
+	}
+	t.Setenv("HIKARI_RYOGET", "0")
+	t.Setenv("XDG_CACHE_HOME", os.DevNull)
+	payload := makeZipBytes(t, map[string]string{"UpsertGame.exe": "MZupsert"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cat.json":
+			_, _ = w.Write([]byte(`{"name":"Ups","downloads":[{"title":"Upsert Game (v1.0)","uris":["http://` + r.Host + `/game.zip"],"defaultCommandArgs":"-dx11 --flag \"a b\""}]}`))
+		case "/game.zip":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	d, client := startDaemon(t)
+	catURL := srv.URL + "/cat.json"
+	if err := client.Call("sources.add", map[string]any{"url": catURL}, &map[string]any{}); err != nil {
+		t.Fatal(err)
+	}
+	cat := d.srcs.Catalog()
+	if len(cat) != 1 {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	wantCatalogID := cat[0].ID
+
+	// Resolve with explicit raw URL -> catalog_id MUST still be populated.
+	res, err := d.resolveSourceDownload(context.Background(), cat[0].Options[0].SourceGameID, catURL, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.catalogID != wantCatalogID {
+		t.Fatalf("catalogID = %q, want %q", res.catalogID, wantCatalogID)
+	}
+
+	// Verify splitCommandArgs preserves quoted tokens.
+	if args := splitCommandArgs(`-dx11 --flag "a b"`); len(args) != 3 || args[0] != "-dx11" || args[1] != "--flag" || args[2] != "a b" {
+		t.Fatalf("splitCommandArgs = %#v", args)
+	}
+
+	if err := client.Subscribe("sources.progress"); err != nil {
+		t.Fatal(err)
+	}
+	// Download twice to prove Upsert cleanly replaces instead of failing with "already in the library".
+	var firstAddedID string
+	for run := 0; run < 2; run++ {
+		if err := client.Call("sources.download", map[string]any{
+			"id": cat[0].Options[0].SourceGameID, "url": catURL, "option": 0,
+		}, &map[string]any{}); err != nil {
+			t.Fatalf("run %d call failed: %v", run, err)
+		}
+		deadline := time.Now().Add(15 * time.Second)
+		gotDone := false
+		sawExtract := false
+		for time.Now().Before(deadline) {
+			raw, err := client.AwaitEvent("sources.progress", time.Until(deadline))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ev map[string]any
+			_ = json.Unmarshal(raw, &ev)
+			if ev["catalog_id"] != wantCatalogID {
+				t.Fatalf("run %d progress missing catalog_id %q: %+v", run, wantCatalogID, ev)
+			}
+			if ev["phase"] == "extract" {
+				sawExtract = true
+				if _, hasBytes := ev["bytes_done"]; hasBytes {
+					t.Fatalf("extract phase should omit unknown bytes_done: %+v", ev)
+				}
+			}
+			if ev["state"] == "error" {
+				t.Fatalf("run %d error: %+v", run, ev)
+			}
+			if ev["state"] == "done" {
+				if w, ok := ev["warning"]; ok {
+					t.Fatalf("run %d warning on upsert: %v", run, w)
+				}
+				id := fmt.Sprint(ev["added_game_id"])
+				if run == 0 {
+					firstAddedID = id
+				} else if id != firstAddedID {
+					t.Fatalf("re-download changed local game ID: %q vs %q", firstAddedID, id)
+				}
+				gotDone = true
+				break
+			}
+		}
+		if !gotDone {
+			t.Fatalf("run %d timed out", run)
+		}
+		if !sawExtract {
+			t.Fatalf("run %d did not emit extract phase", run)
+		}
+	}
+	entry, ok := d.local.Entry(firstAddedID)
+	if !ok {
+		t.Fatal("local entry missing")
+	}
+	if entry.Spec.InstallPath == "" {
+		t.Fatalf("expected InstallPath set on upserted entry: %+v", entry.Spec)
+	}
+	if len(entry.Spec.Args) != 3 || entry.Spec.Args[2] != "a b" {
+		t.Fatalf("expected defaultCommandArgs saved on entry: %+v", entry.Spec.Args)
+	}
 }

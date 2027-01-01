@@ -52,20 +52,21 @@ type modsChangePayload struct {
 }
 
 type prefixChangePayload struct {
-	Action      string             `json:"action"`
-	Target      prefixTargetParams `json:"target"`
-	Overrides   map[string]string  `json:"overrides,omitempty"`
-	Font        string             `json:"font,omitempty"`
-	Locale      string             `json:"locale,omitempty"`
-	WinVersion  string             `json:"win_version,omitempty"`
-	Resolution  string             `json:"resolution,omitempty"`
-	DesktopName string             `json:"desktop_name,omitempty"`
-	RegSection  string             `json:"reg_section,omitempty"`
-	RegValues   map[string]string  `json:"reg_values,omitempty"`
-	Tools       []string           `json:"tools,omitempty"`
-	Verbs       []string           `json:"verbs,omitempty"`
-	Backup      string             `json:"backup,omitempty"`
-	Prefix      string             `json:"prefix,omitempty"`
+	Action       string                 `json:"action"`
+	Target       prefixTargetParams     `json:"target"`
+	Overrides    map[string]string      `json:"overrides,omitempty"`
+	Font         string                 `json:"font,omitempty"`
+	Locale       string                 `json:"locale,omitempty"`
+	WinVersion   string                 `json:"win_version,omitempty"`
+	Resolution   string                 `json:"resolution,omitempty"`
+	DesktopName  string                 `json:"desktop_name,omitempty"`
+	RegSection   string                 `json:"reg_section,omitempty"`
+	RegValues    map[string]string      `json:"reg_values,omitempty"`
+	Tools        []string               `json:"tools,omitempty"`
+	Verbs        []string               `json:"verbs,omitempty"`
+	Backup       string                 `json:"backup,omitempty"`
+	Prefix       string                 `json:"prefix,omitempty"`
+	UndoSettings *settingsChangePayload `json:"undo_settings,omitempty"`
 }
 
 type wineBuildPayload struct {
@@ -139,7 +140,7 @@ func (d *daemon) applyAskPlan(ctx context.Context, id string) ask.ApplyResult {
 			if cleanRollback {
 				plan.State = ask.StatePlanned
 				_ = d.askStore.Save(plan)
-				d.publishAskJob(plan.ID, "gone", plan.Window)
+				d.publishAskJob(plan.ID, ask.StatePlanned, plan.Window)
 			} else {
 				plan.State = "failed"
 				_ = d.askStore.Save(plan)
@@ -426,6 +427,13 @@ func (d *daemon) undoAskChange(ctx context.Context, ch *ask.Change) (string, err
 				return "", err
 			}
 			return fmt.Sprintf("Restored prefix backup to %s", ask.PlaceName(u.Prefix)), nil
+		}
+		if u.Action == "restore_settings" && u.UndoSettings != nil {
+			raw, _ := json.Marshal(u.UndoSettings)
+			rev := *ch
+			rev.Kind = "game.settings"
+			rev.Params = raw
+			return d.executeAskChange(ctx, &rev)
 		}
 		rev := *ch
 		rev.Params = ch.Undo
@@ -727,8 +735,15 @@ func (d *daemon) executePrefixAction(ctx context.Context, ch *ask.Change) (strin
 		}); err != nil {
 			return "", err
 		}
-		ch.Undo, _ = json.Marshal(settingsChangePayload{Store: g.Store, ID: g.ID, Settings: before})
-		ch.Kind = "game.settings"
+		ch.Undo, _ = json.Marshal(prefixChangePayload{
+			Action: "restore_settings",
+			Target: p.Target,
+			UndoSettings: &settingsChangePayload{
+				Store:    g.Store,
+				ID:       g.ID,
+				Settings: before,
+			},
+		})
 		if d.askServer != nil {
 			d.askServer.Publish("library.changed", map[string]any{"store": g.Store, "updated": []string{g.ID}})
 		}

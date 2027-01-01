@@ -264,3 +264,58 @@ func TestGalaxyEmptyLibraryKeepsCache(t *testing.T) {
 		t.Fatal("an empty library with nothing installed should report an error")
 	}
 }
+
+func TestRefreshAndUsernameRetryAfter401(t *testing.T) {
+	script := `#!/bin/sh
+if [ "$1" = "--auth-config-path" ]; then AUTH="$2"; shift 2; fi
+if [ "$1" = "auth" ]; then
+  printf '{"access_token":"fresh-tok","refresh_token":"r","user_id":"u-7"}' > "$AUTH"
+  exit 0
+fi
+exit 1
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fresh-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/users/u-7/releases"):
+			w.Write([]byte(`{"items":[{"platform_id":"gog","external_id":"1423049311","owned":true}]}`))
+		case strings.Contains(r.URL.Path, "/external_releases/1423049311"):
+			w.Write([]byte(gamesdbCyberpunk))
+		case r.URL.Path == "/users/u-7":
+			w.Write([]byte(`{"username":"RefreshedUser","userId":"u-7"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldUsers := usersBase
+	usersBase = srv.URL
+	defer func() { usersBase = oldUsers }()
+
+	p, paths := newProviderWithGogdl(t, script)
+	p.galaxy = NewGalaxyClient()
+	p.galaxy.libBase = srv.URL
+	p.galaxy.dbBase = srv.URL
+	authPath := filepath.Join(paths.EngineGOG, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"access_token":"expired-tok","refresh_token":"r","user_id":"u-7"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := p.Username(context.Background())
+	if err != nil || name != "RefreshedUser" {
+		t.Fatalf("Username after 401 refresh = %q, err=%v", name, err)
+	}
+
+	// Reset to expired token and verify Refresh also refreshes and retries.
+	if err := os.WriteFile(authPath, []byte(`{"access_token":"expired-tok","refresh_token":"r","user_id":"u-7"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n, err := p.Refresh(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("Refresh after 401 = %d, err=%v", n, err)
+	}
+}

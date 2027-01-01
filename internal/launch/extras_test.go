@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -159,5 +160,43 @@ func TestPrepareRuntimesOnlyWhenMissing(t *testing.T) {
 	PrepareRuntimes(context.Background(), f, log, s, WineNative)
 	if len(f.ensured) != 0 {
 		t.Fatalf("native launch fetched runtimes: %v", f.ensured)
+	}
+}
+
+type regCapturingTools struct {
+	fakeTools
+	regErr error
+}
+
+func (f *regCapturingTools) InstallInto(ctx context.Context, prefix string, tool dxvk.Tool, version, tree string, reg dxvk.RegFunc) ([]string, error) {
+	f.installs = append(f.installs, tool)
+	if reg != nil {
+		f.regErr = reg(ctx, "d3d11")
+		if f.regErr != nil {
+			return nil, f.regErr
+		}
+	}
+	return []string{"d3d11.dll"}, nil
+}
+
+func TestPrepareExtrasRegCanceledReturnsError(t *testing.T) {
+	dir := t.TempDir()
+	wine := filepath.Join(dir, "wine")
+	if err := os.WriteFile(wine, []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefix := t.TempDir()
+	s := FactorySettings(config.DefaultsSettings{})
+	s.WinePrefix = prefix
+	s.WineVersion = config.WineVersion{Bin: wine, Type: "wine"}
+	s.AutoInstallDxvk = true
+
+	tools := &regCapturingTools{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	PrepareExtras(ctx, testRunnerForExtras(), nil, tools, slog.New(slog.DiscardHandler), s, WinePlain, map[string]string{"WINEPREFIX": prefix})
+
+	if !errors.Is(tools.regErr, context.Canceled) {
+		t.Fatalf("reg callback err = %v, want wrapped context.Canceled", tools.regErr)
 	}
 }

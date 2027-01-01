@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"hikari/internal/api"
@@ -42,7 +43,59 @@ func (d *daemon) refreshModsSettings() {
 	d.mods.ApplySettings(settings.Mods.Python, settings.Mods.Filegraph)
 	d.modsMu.Lock()
 	d.modsSettingsAt = info.ModTime()
+	d.modsSetupTried = false
 	d.modsMu.Unlock()
+	clearSetupBackoff(d)
+}
+
+type setupRetryState struct {
+	attempts int
+	nextTry  time.Time
+}
+
+var (
+	setupBackoffMu sync.Mutex
+	setupBackoff   = map[*daemon]setupRetryState{}
+)
+
+const (
+	setupBackoffInitial = time.Second
+	setupBackoffMax     = 5 * time.Minute
+)
+
+func recordSetupFailure(d *daemon) {
+	setupBackoffMu.Lock()
+	st, existed := setupBackoff[d]
+	st.attempts++
+	delay := setupBackoffInitial
+	for i := 1; i < st.attempts && delay < setupBackoffMax; i++ {
+		delay *= 2
+		if delay > setupBackoffMax {
+			delay = setupBackoffMax
+		}
+	}
+	st.nextTry = time.Now().Add(delay)
+	setupBackoff[d] = st
+	setupBackoffMu.Unlock()
+	if !existed && d.baseCtx != nil {
+		go func() {
+			<-d.baseCtx.Done()
+			clearSetupBackoff(d)
+		}()
+	}
+}
+
+func setupBackoffActive(d *daemon) bool {
+	setupBackoffMu.Lock()
+	defer setupBackoffMu.Unlock()
+	st, ok := setupBackoff[d]
+	return ok && time.Now().Before(st.nextTry)
+}
+
+func clearSetupBackoff(d *daemon) {
+	setupBackoffMu.Lock()
+	delete(setupBackoff, d)
+	setupBackoffMu.Unlock()
 }
 
 func (d *daemon) registerMods(srv *api.Server) {
@@ -53,8 +106,8 @@ func (d *daemon) registerMods(srv *api.Server) {
 	// The setup handler must not trigger the automatic setup it implements.
 	loadOnly := func() { d.refreshModsSettings() }
 	srv.Register("mods.status", func(c context.Context, params json.RawMessage) (any, error) {
-		load(c)
-		status := d.mods.Status(c)
+		d.refreshModsSettings()
+		status := d.ensureBackend(c, srv)
 		d.modsMu.Lock()
 		settingUp := d.modsJob == "setting up"
 		d.modsMu.Unlock()
@@ -184,6 +237,18 @@ func (d *daemon) registerMods(srv *api.Server) {
 			return nil, api.Errorf(api.CodeInvalidParams, "params must be {game, name, profile?}")
 		}
 		load(c)
+		d.modsMu.Lock()
+		if running := d.modsJob; running != "" {
+			d.modsMu.Unlock()
+			return nil, api.Errorf(api.CodeBusy, "a mods job (%s) is already running", running)
+		}
+		d.modsJob = "toggling"
+		d.modsMu.Unlock()
+		defer func() {
+			d.modsMu.Lock()
+			d.modsJob = ""
+			d.modsMu.Unlock()
+		}()
 		enabled, err := d.mods.Toggle(c, p.Game, p.Profile, p.Name)
 		if err != nil {
 			return nil, modsError(err)
@@ -411,7 +476,8 @@ func (d *daemon) deployAfterInstall(ctx context.Context, sink mods.Sink, game, p
 		return err
 	}
 	for _, g := range games {
-		if g.ID != game && g.Name != game {
+		if !strings.EqualFold(g.ID, game) && !strings.EqualFold(g.Name, game) &&
+			(g.SteamAppID == "" || !strings.EqualFold(g.SteamAppID, game)) {
 			continue
 		}
 		if !g.DeployActive || g.DeployedProfile == "" {
@@ -426,17 +492,52 @@ func (d *daemon) deployAfterInstall(ctx context.Context, sink mods.Sink, game, p
 	return nil
 }
 
+func isUnfixableBackendStatus(status mods.Status) bool {
+	if status.Kind == mods.KindConfig {
+		return true
+	}
+	r := strings.ToLower(status.Reason)
+	for _, needle := range []string{
+		"python 3.12",
+		"is too old",
+		"python3 was not found",
+		"amethyst_filegraph",
+		"filegraph",
+		"undefined symbol",
+		"abi",
+		".so:",
+	} {
+		if strings.Contains(r, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 // ensureBackend runs the one-time Python package install on a fresh machine, so
-// opening the Mods page does not stop at "run hikari mods setup".
-func (d *daemon) ensureBackend(c context.Context, srv *api.Server) {
+// opening the Mods page does not stop at "run hikari mods setup". It returns
+// the status it probed so callers do not invoke the backend twice.
+func (d *daemon) ensureBackend(c context.Context, srv *api.Server) mods.Status {
 	status := d.mods.Status(c)
-	if status.Available || status.Reason == "" {
-		return
+	if status.Available {
+		clearSetupBackoff(d)
+		return status
+	}
+	if status.Reason == "" {
+		return status
+	}
+	if isUnfixableBackendStatus(status) {
+		d.log.Debug("mods: skipping automatic setup for non-pip error", "kind", status.Kind, "reason", status.Reason)
+		return status
 	}
 	d.modsMu.Lock()
 	if d.modsSetupTried || d.modsJob != "" {
 		d.modsMu.Unlock()
-		return
+		return status
+	}
+	if setupBackoffActive(d) {
+		d.modsMu.Unlock()
+		return status
 	}
 	d.modsSetupTried = true
 	d.modsMu.Unlock()
@@ -445,23 +546,32 @@ func (d *daemon) ensureBackend(c context.Context, srv *api.Server) {
 		ctx := context.WithoutCancel(c)
 		_, err := d.startModsJob(ctx, srv, "", "setting up", func(job context.Context, sink mods.Sink) (string, error) {
 			err := d.mods.Setup(job, sink)
-			if err != nil {
-				// Setup is asynchronous: startModsJob only reports a failure to
-				// *start* the job, so a failed setup has to clear the guard here
-				// or the Mods page stays unavailable until the daemon restarts.
-				d.modsMu.Lock()
-				d.modsSetupTried = false
-				d.modsMu.Unlock()
+			if err == nil {
+				clearSetupBackoff(d)
+				return "", nil
 			}
+			// Setup is asynchronous: startModsJob only reports a failure to
+			// *start* the job, so a transient failure backs off and clears
+			// the guard for a later retry. Unrecoverable config failures stay
+			// latched until settings.toml changes or manual mods.setup runs.
+			if mods.KindOf(err) == mods.KindConfig {
+				return "", err
+			}
+			recordSetupFailure(d)
+			d.modsMu.Lock()
+			d.modsSetupTried = false
+			d.modsMu.Unlock()
 			return "", err
 		})
 		if err != nil {
 			d.log.Warn("mods: cannot start the backend setup", "err", err)
+			recordSetupFailure(d)
 			d.modsMu.Lock()
 			d.modsSetupTried = false
 			d.modsMu.Unlock()
 		}
 	}()
+	return status
 }
 
 func (d *daemon) startModsJob(
@@ -509,6 +619,7 @@ func (d *daemon) startModsJob(
 				})
 			},
 		}
+		sink.Progress(mods.Progress{Current: 0, Total: 0, Message: phase})
 		mod, err := work(ctx, sink)
 		event := map[string]any{"job": job, "game": game, "ok": err == nil}
 		if mod != "" {

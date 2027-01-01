@@ -25,6 +25,7 @@ PageView {
     property var profiles: ({})
     property string selectedId: ""
     property var waiting: null
+    property bool pollInFlight: false
     property bool loading: false
     property bool loaded: false
     property bool captureLogin: false
@@ -91,7 +92,7 @@ PageView {
             account = result
             if ((captureState === "browse" || captureState === "files") && result && !result.stored && !captureLogin) {
                 captureLogin = true
-                Hikari.call("mods.login", {})
+                Hikari.call("mods.login", {}, null, message => fail(message))
             }
             settle()
         }, message => { reportOnce(message); settle() })
@@ -102,10 +103,10 @@ PageView {
 
     // The query carries a short lived download key, so the url is never rebuilt from parts.
     function parseNxm(raw) {
-        if (!raw.startsWith("nxm://")) return null
+        if (!raw || !/^nxm:\/\//i.test(raw)) return null
         const path = raw.slice("nxm://".length).split("?")[0]
         const parts = path.split("/").filter(part => part.length > 0)
-        if (parts.length < 5 || parts[1] !== "mods" || parts[3] !== "files") return null
+        if (parts.length < 5 || parts[1].toLowerCase() !== "mods" || parts[3].toLowerCase() !== "files") return null
         const domain = parts[0]
         const modId = Number(parts[2])
         const fileId = Number(parts[4] ?? 0)
@@ -117,13 +118,25 @@ PageView {
         const link = parseNxm(raw)
         if (!link) return
         Hikari.call("mods.games", {}, result => {
-            const match = (result.games ?? []).find(g => g.nexus_domain === link.domain)
+            const domain = (link.domain || "").toLowerCase()
+            const match = (result.games ?? []).find(g => (g.nexus_domain || "").toLowerCase() === domain)
             if (!match) {
                 hikari.notify(Lithic.tr("No game in the backend matches %1").arg(link.domain))
                 return
             }
             hikari.navigate("mods/" + encodeURIComponent(match.id))
-            Hikari.call("mods.install", {game: match.id, url: link.url})
+            if (!match.configured) {
+                fail(Lithic.tr("Set the game folder for %1 before installing Nexus links.").arg(match.name))
+                return
+            }
+            const req = {game: match.id, url: link.url}
+            const prof = page.profileOf(match)
+            if (prof) req.profile = prof
+            if (waiting && waiting.gameId === match.id && waiting.modId === link.modId
+                    && (!waiting.fileId || !link.fileId || waiting.fileId === link.fileId)) {
+                waiting = null
+            }
+            Hikari.call("mods.install", req, null, message => fail(message))
             refreshMods()
         }, message => {
             hikari.pendingLink = raw
@@ -155,12 +168,35 @@ PageView {
         }, message => fail(message))
     }
 
+    function setStaging(g) {
+        if (!g || !g.configured || !g.path) return
+        stagingPick.target = g
+        stagingPick.open()
+    }
+
+    function configureStaging(g, staging) {
+        if (!g || !g.path || !staging) return
+        Hikari.call("mods.configure", {game: g.id, path: g.path, staging: staging}, result => {
+            if (result.problems && result.problems.length > 0) fail(result.problems.map(p => Hikari.say(p)).join("; "))
+            else {
+                say(Lithic.tr("%1: Staging folder saved").arg(g.name))
+                error = ""
+            }
+            refreshMods()
+        }, message => fail(message))
+    }
+
     function installFile(file) {
         if (!game) return
+        if (!account || !account.stored) {
+            fail(Lithic.tr("Sign in to Nexus before installing files."))
+            Hikari.call("mods.account", {}, result => { account = result }, () => {})
+            return
+        }
         filesDialog.close()
         const target = {game: game.id, profile: profileOf(game)}
         const domain = game.nexus_domain ?? ""
-        if (account && !account.premium) {
+        if (!account.premium) {
             if (!domain) {
                 fail(Lithic.tr("This game has no Nexus domain, so the file page cannot be opened."))
                 return
@@ -176,31 +212,67 @@ PageView {
             message => fail(message))
     }
 
+    function pollIntervalFor(ticks) {
+        if (ticks < 5) return 3000
+        if (ticks < 12) return 6000
+        if (ticks < 24) return 10000
+        return 15000
+    }
+
     function pollDownload() {
-        if (!waiting) return
+        if (!waiting || pollInFlight) return
+        pollInFlight = true
+        pollTimer.stop()
         pollTimer.ticks += 1
+        pollTimer.elapsedMs += pollTimer.interval
         const w = waiting
         Hikari.call("mods.downloads", {game: w.gameId, profile: "", mod_id: w.modId, file_id: w.fileId}, result => {
-            if (!waiting) return
+            pollInFlight = false
+            if (!waiting || waiting !== w) return
+            pollTimer.errors = 0
             if (result.found) {
                 waiting = null
                 Hikari.call("mods.install", {game: w.gameId, profile: w.profile, archive: result.found},
                     null, message => fail(message))
-            } else if (pollTimer.ticks >= 300) {
+            } else if (pollTimer.ticks >= 300 || pollTimer.elapsedMs >= 900000) {
                 waiting = null
                 fail(Lithic.tr("Nothing arrived from the browser in 15 minutes; retry from the open Nexus tab if needed."))
+            } else {
+                pollTimer.interval = pollIntervalFor(pollTimer.ticks)
+                pollTimer.restart()
             }
-        }, message => { waiting = null; fail(message) })
+        }, message => {
+            pollInFlight = false
+            if (!waiting || waiting !== w) return
+            pollTimer.errors += 1
+            if (pollTimer.errors >= 5 || pollTimer.ticks >= 300 || pollTimer.elapsedMs >= 900000) {
+                waiting = null
+                fail(message)
+            } else {
+                pollTimer.interval = pollIntervalFor(pollTimer.ticks + pollTimer.errors)
+                pollTimer.restart()
+            }
+        })
+    }
+
+    onWaitingChanged: {
+        pollTimer.stop()
+        pollInFlight = false
+        pollTimer.ticks = 0
+        pollTimer.elapsedMs = 0
+        pollTimer.errors = 0
+        pollTimer.interval = pollIntervalFor(0)
+        if (waiting) pollTimer.restart()
     }
 
     Timer {
         id: pollTimer
         objectName: "pollTimer"
         interval: 3000
-        repeat: true
-        running: !!page.waiting
+        repeat: false
         property int ticks: 0
-        onRunningChanged: ticks = 0
+        property int elapsedMs: 0
+        property int errors: 0
         onTriggered: page.pollDownload()
     }
 
@@ -231,14 +303,13 @@ PageView {
             else if (name === "mods.auth_url") {
                 if (data && data.url) {
                     page.authUrl = data.url
-                    if (!hikari.capturing) page.openExternal(data.url)
                 }
             } else if (name === "mods.done") {
                 page.job = null
                 page.authUrl = ""
                 page.logLine = ""
-                if (data && data.ok) { page.revision += 1; page.refreshMods() }
-                else if (data && data.error) page.error = Hikari.say(data.error)
+                if (data && (data.ok || data.mod)) { page.revision += 1; page.refreshMods() }
+                if (data && !data.ok && data.error) page.error = Hikari.say(data.error)
             } else if (name === "daemon.state") {
                 if (data.state === "live") {
                     page.consumeLink()
@@ -289,7 +360,7 @@ PageView {
                 text: Lithic.tr("Set up backend")
                 primary: true
                 enabled: !page.busy
-                onClicked: Hikari.call("mods.setup", {})
+                onClicked: Hikari.call("mods.setup", {}, null, message => page.fail(message))
             }
         }
     }
@@ -412,6 +483,7 @@ PageView {
                 onOpenMod: (modId, name) => filesDialog.openFor(modId, name)
                 onApiKeyRequested: keyDialog.open()
                 onSetFolderRequested: page.setFolder(page.game)
+                onSetStagingRequested: page.setStaging(page.game)
                 onProfileSelected: profile => {
                     page.profiles = Object.assign({}, page.profiles, {[page.game.id]: profile})
                 }
@@ -428,7 +500,23 @@ PageView {
         objectName: "folderPick"
         property var target: null
         title: Lithic.tr("Choose the game folder")
-        onAccepted: page.configureFolder(target, Hikari.localPath(selectedFolder))
+        onAccepted: {
+            const path = Hikari.localPath(selectedFolder)
+            if (!path) { hikari.notify(Lithic.tr("Only local folders can be selected.")); return }
+            page.configureFolder(target, path)
+        }
+    }
+
+    FolderDialog {
+        id: stagingPick
+        objectName: "stagingPick"
+        property var target: null
+        title: Lithic.tr("Choose the mod staging folder")
+        onAccepted: {
+            const path = Hikari.localPath(selectedFolder)
+            if (!path) { hikari.notify(Lithic.tr("Only local folders can be selected.")); return }
+            page.configureStaging(target, path)
+        }
     }
 
     ModFilesDialog {

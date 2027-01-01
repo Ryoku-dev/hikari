@@ -3,6 +3,7 @@ package gog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +12,8 @@ import (
 
 	"hikari/internal/library"
 )
+
+var errUnauthorized = errors.New("GOG authorization expired (401)")
 
 type GalaxyClient struct {
 	libBase string
@@ -113,6 +116,9 @@ func (c *GalaxyClient) GameMeta(ctx context.Context, creds Credentials, external
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, nil
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, errUnauthorized
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("gamesdb: status %d for %s", resp.StatusCode, externalID)
 	}
@@ -134,6 +140,9 @@ func (c *GalaxyClient) getJSON(ctx context.Context, url, token string, out any) 
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("galaxy library: %w", errUnauthorized)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("galaxy library: status %d", resp.StatusCode)
 	}

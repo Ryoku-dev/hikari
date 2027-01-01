@@ -238,7 +238,7 @@ TestCase {
             state: "done", percent: 100
         }))
         tryVerify(() => findText(win.contentItem, "Cracked Quest downloaded into your library"))
-        tryVerify(() => findTextWith(win.contentItem, "Cracked Quest · downloaded"))
+        tryVerify(() => findTextWith(win.contentItem, "Cracked Quest · installed in your library"))
         win.close()
     }
 
@@ -327,6 +327,65 @@ TestCase {
         verify(betaHit)
         compare(betaHit.progress && betaHit.progress.percent, 55.0)
         compare(alphaHit.progress, null)
+        win.close()
+    }
+
+    function test_headerRefreshCallsSourcesRefresh() {
+        const win = openSources()
+        tryVerify(() => findText(win.contentItem, "Demo Catalog"))
+        const btn = findChild(win.contentItem, "sourcesRefreshAll")
+        verify(btn)
+        btn.clicked()
+        tryVerify(() => called("sources.refresh").length === 1)
+        const params = JSON.parse(called("sources.refresh")[0][1] || "{}")
+        verify(!params.url, "header refresh should refresh all sources")
+        tryVerify(() => called("sources.list").length >= 2)
+        win.close()
+    }
+
+    function test_cancelAndOpenInBrowserAndVirtualizedSearch() {
+        nativeBridge.hitList = [
+            {source: "Demo Catalog", source_url: "https://demo.test/catalog.json", game: {
+                id: "browser-game", title: "Browser Only Game",
+                download_options: [
+                    {name: "MegaDB", size: "1 GB", uris: ["https://megadb.net/abc123"],
+                     mirrors: [{uri: "https://megadb.net/abc123", host: "megadb", label: "MegaDB", mode: "browser", auto: false}]},
+                    {name: "Direct", size: "1 GB", uris: ["https://demo.test/direct.zip"]}
+                ]
+            }}
+        ]
+        const win = openSources()
+        const searchList = findChild(win.contentItem, "sourcesSearchList")
+        verify(searchList && searchList.reuseItems === true, "search results must use virtualized ListView")
+
+        findChild(win.contentItem, "sourcesQuery").text = "browser"
+        findChild(win.contentItem, "sourcesSearch").clicked()
+        tryVerify(() => findText(win.contentItem, "Browser Only Game"))
+
+        // Browser-only option must NOT call sources.download
+        const browserBtn = findButton(win.contentItem, "MegaDB · 1 GB · Browser")
+        verify(browserBtn)
+        browserBtn.clicked()
+        compare(called("sources.download").length, 0, "browser-only option should open in browser instead of calling sources.download")
+
+        // Start direct download, verify Cancel button calls sources.cancel
+        findButton(win.contentItem, "Direct · 1 GB").clicked()
+        tryVerify(() => called("sources.download").length === 1)
+        const dlKey = "https://demo.test/catalog.json|browser-game"
+        const cancelBtn = findChild(win.contentItem, "downloadCancel-" + dlKey)
+        verify(cancelBtn && shown(cancelBtn))
+        cancelBtn.clicked()
+        tryVerify(() => called("sources.cancel").length === 1)
+        compare(JSON.parse(called("sources.cancel")[0][1]).id, "browser-game")
+
+        // Error with browser_url shows Open in browser in Downloads section
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "browser-game", game_id: "browser-game", title: "Browser Only Game",
+            source_url: "https://demo.test/catalog.json", option: 1,
+            state: "error", message: "blocked", browser_url: "https://bzzhr.to/manual"
+        }))
+        const openErr = findChild(win.contentItem, "downloadOpenBrowser-" + dlKey)
+        verify(openErr && shown(openErr), "Open in browser button missing in Downloads section")
         win.close()
     }
 }

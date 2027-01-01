@@ -18,7 +18,11 @@ func Wrappers(s config.GameSettings, umuBin string) []string {
 		}
 	}
 	for _, w := range s.Wrappers {
-		wrappers = append(wrappers, w.Exe)
+		exe := strings.TrimSpace(w.Exe)
+		if exe == "" {
+			continue
+		}
+		wrappers = append(wrappers, exe)
 		if w.Args != "" {
 			wrappers = append(wrappers, splitArgs(w.Args)...)
 		}
@@ -36,6 +40,26 @@ func Wrappers(s config.GameSettings, umuBin string) []string {
 		wrappers = append(wrappers, umuBin)
 	}
 	return wrappers
+}
+
+func gamescopeActive(s config.GameSettings) bool {
+	if s.Gamescope == nil || (!s.Gamescope.EnableLimiter && !s.Gamescope.EnableUpscaling) {
+		return false
+	}
+	_, err := exec.LookPath("gamescope")
+	return err == nil
+}
+
+func gamescopeExposesWayland(s config.GameSettings) bool {
+	if s.Gamescope == nil || s.Gamescope.AdditionalOptions == "" {
+		return false
+	}
+	for _, arg := range splitArgs(s.Gamescope.AdditionalOptions) {
+		if arg == "--expose-wayland" {
+			return true
+		}
+	}
+	return false
 }
 
 func gamescopeArgs(g *config.GamescopeSettings) ([]string, bool) {
@@ -145,7 +169,16 @@ func shellQuote(s string) string {
 	if s == "" {
 		return "''"
 	}
-	if strings.ContainsAny(s, ` "'\`) {
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			strings.IndexByte("_./:=,@+-", c) >= 0) {
+			safe = false
+			break
+		}
+	}
+	if !safe {
 		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 	}
 	return s

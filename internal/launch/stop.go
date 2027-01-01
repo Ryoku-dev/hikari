@@ -26,15 +26,19 @@ func StopPrefix(ctx context.Context, r *engine.Runner, eng *engine.Manager, sett
 
 	var argv []string
 	if settings.WineVersion.Type == "proton" {
-
-		if settings.WineVersion.Bin == "" {
-			return fmt.Errorf("proton prefix but no proton binary set; set wine_version.bin")
-		}
-		argv = []string{settings.WineVersion.Bin, "run", "wineboot", "-k"}
 		env["STEAM_COMPAT_DATA_PATH"] = settings.WinePrefix
 		env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = filepath.Join(userHomeDir(), ".steam", "steam")
-		if dir := filepath.Dir(settings.WineVersion.Bin); dir != "" {
-			env["PROTONPATH"] = dir
+		if settings.WineVersion.Bin != "" {
+			argv = []string{settings.WineVersion.Bin, "run", "wineboot", "-k"}
+			if dir := filepath.Dir(settings.WineVersion.Bin); dir != "" {
+				env["PROTONPATH"] = dir
+			}
+		} else {
+			umuBin, err := eng.Require(engine.Umu)
+			if err != nil {
+				return fmt.Errorf("proton prefix but no proton binary set and umu-run unavailable: set wine_version.bin (%w)", err)
+			}
+			argv = []string{umuBin, "wineboot", "-k"}
 		}
 	} else {
 		bin := settings.WineVersion.Bin
@@ -52,6 +56,13 @@ func StopPrefix(ctx context.Context, r *engine.Runner, eng *engine.Manager, sett
 	runCtx, cancel := context.WithTimeout(ctx, stopTimeout)
 	defer cancel()
 	res := r.Run(runCtx, argv[0], argv[1:], engine.RunOptions{Env: env})
+	if res.Canceled {
+		err := runCtx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return fmt.Errorf("wine shutdown canceled (%s): %w", filepath.Base(argv[0]), err)
+	}
 	if res.Err != nil {
 		return fmt.Errorf("wine shutdown failed (%s): %s", filepath.Base(argv[0]), common.FirstLines(res.Stderr, 3))
 	}

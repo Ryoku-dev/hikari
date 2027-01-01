@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/zalando/go-keyring"
@@ -168,5 +169,73 @@ func TestSetReportsAnUnremovablePlaintextCopy(t *testing.T) {
 	}
 	if v, err := keyring.Get(service(), SteamGridDB); err != nil || v != "new" {
 		t.Fatalf("the new key was not stored in the keyring: %q %v", v, err)
+	}
+}
+
+// Regression: concurrent fallback file writes used to race on read-modify-write
+// and silently drop one of the keys from secrets.json.
+func TestConcurrentFallbackFileWritesDoNotLoseKeys(t *testing.T) {
+	keyring.MockInitWithError(errors.New("no keyring here"))
+	t.Cleanup(keyring.MockInit)
+	t.Setenv("HIKARI_SGDB_KEY", "")
+	t.Setenv("HIKARI_HUBCAP_KEY", "")
+
+	s := New(filepath.Join(t.TempDir(), "secrets.json"))
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if err := s.Set(SteamGridDB, "sgdb-val"); err != nil {
+				t.Errorf("Set SteamGridDB: %v", err)
+			}
+			_, _ = s.Get(SteamGridDB)
+		}()
+		go func() {
+			defer wg.Done()
+			if err := s.Set(HubcapDB, "hubcap-val"); err != nil {
+				t.Errorf("Set HubcapDB: %v", err)
+			}
+			_ = s.Status(HubcapDB)
+		}()
+	}
+	wg.Wait()
+
+	m := s.readFile()
+	if m[SteamGridDB] != "sgdb-val" || m[HubcapDB] != "hubcap-val" {
+		t.Fatalf("lost a key under concurrent writes: %+v", m)
+	}
+}
+
+// Regression: Status, Encrypted and Delete used to probe keyring availability
+// by calling keyringSet("probe", "1") and keyringDelete("probe") on every call.
+func TestStatusEncryptedDeleteDoNotProbeKeyringWithMutations(t *testing.T) {
+	t.Setenv("HIKARI_SGDB_KEY", "")
+	restore := SwapKeyringForTest(
+		func(service, user string) (string, error) {
+			return "", keyring.ErrNotFound
+		},
+		func(service, user, password string) error {
+			t.Fatalf("unexpected keyringSet(%q, %q)", service, user)
+			return nil
+		},
+		func(service, user string) error {
+			if user == "probe" {
+				t.Fatalf("unexpected keyringDelete(%q, %q)", service, user)
+			}
+			return keyring.ErrNotFound
+		},
+	)
+	t.Cleanup(restore)
+
+	s := New(filepath.Join(t.TempDir(), "secrets.json"))
+	if st := s.Status(SteamGridDB); st.Backend != "keyring" || st.Set {
+		t.Fatalf("status = %+v, want unset keyring", st)
+	}
+	if !s.Encrypted() {
+		t.Fatal("Encrypted() = false, want true when keyring responds with ErrNotFound")
+	}
+	if err := s.Delete(SteamGridDB); err != nil {
+		t.Fatalf("Delete failed: %v", err)
 	}
 }

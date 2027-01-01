@@ -217,9 +217,12 @@ TestCase {
         const win = createTemporaryObject(app, testCase)
         win.notify("Hikari 0.9.5 is available", "Settings", () => {}, {tone: "attention", sticky: true})
         win.notify("Plain note.")
-        wait(5600)
+        verify(findText(win.contentItem, "Plain note."))
+        // QML Timer uses CoarseTimer (up to 5% jitter on 5500ms -> ~5775ms plus
+        // frame overhead under software rendering); wait cleanly for dismissal.
+        tryVerify(() => !findText(win.contentItem, "Plain note."), 7500, "the timed notice stayed")
+        wait(200)
         verify(findText(win.contentItem, "Hikari 0.9.5 is available"), "the sticky notice expired")
-        verify(!findText(win.contentItem, "Plain note."), "the timed notice stayed")
         win.close()
     }
 

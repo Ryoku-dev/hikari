@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"hikari/internal/archive"
@@ -34,7 +35,7 @@ type spec struct {
 var specs = map[Tool]spec{
 	DXVK:  {repo: "doitsujin/dxvk", archive: "dxvk-", suffix: ".tar.gz", x86Dir: "x32"},
 	VKD3D: {repo: "HansKristian-Work/vkd3d-proton", archive: "vkd3d-proton-", suffix: ".tar.zst", x86Dir: "x86"},
-	NVAPI: {repo: "jp7677/dxvk-nvapi", archive: "dxvk-nvapi-", suffix: ".tar.gz", x86Dir: "x86"},
+	NVAPI: {repo: "jp7677/dxvk-nvapi", archive: "dxvk-nvapi-", suffix: ".tar.gz", x86Dir: "x32"},
 }
 
 func ToolFromString(s string) (Tool, bool) {
@@ -51,6 +52,8 @@ type Installer struct {
 	Client   *http.Client
 	Log      *slog.Logger
 	Extract  func(ctx context.Context, archive, dest string) error
+
+	mu sync.Mutex
 }
 
 func NewInstaller(cacheDir string, log *slog.Logger) *Installer {
@@ -99,6 +102,8 @@ func (i *Installer) Cached(tool Tool, version string) (string, bool) {
 }
 
 func (i *Installer) Ensure(ctx context.Context, tool Tool) (string, string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	sp, ok := specs[tool]
 	if !ok {
 		return "", "", fmt.Errorf("unknown tool %q", tool)
@@ -115,19 +120,21 @@ func (i *Installer) Ensure(ctx context.Context, tool Tool) (string, string, erro
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return "", "", err
 	}
-	archive := dir + ".part"
+	af, err := os.CreateTemp(filepath.Dir(dir), filepath.Base(dir)+".part-*")
+	if err != nil {
+		return "", "", err
+	}
+	archive := af.Name()
+	_ = af.Close()
+	defer os.Remove(archive)
 	if err := i.download(ctx, assetURL, archive, size); err != nil {
 		return "", "", err
 	}
-	defer os.Remove(archive)
 	// Extract into a sibling temp dir and publish it only once a complete tree
 	// is there. A partial tree at the final path would be found by Locate and
 	// cached forever.
-	tmp := dir + ".extract"
-	if err := os.RemoveAll(tmp); err != nil {
-		return "", "", err
-	}
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
+	tmp, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".extract-*")
+	if err != nil {
 		return "", "", err
 	}
 	defer os.RemoveAll(tmp)

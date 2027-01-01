@@ -72,16 +72,15 @@ func (d *daemon) setArtCover(title, url string) error {
 		return nil
 	}
 	d.artCoverMu.Lock()
+	defer d.artCoverMu.Unlock()
 	d.loadArtCoversLocked()
 	if old, ok := d.artCovers[key]; ok && old.URL == url {
 		if url != "" || (!old.Checked.IsZero() && time.Since(old.Checked) < artCoverNegativeTTL) {
-			d.artCoverMu.Unlock()
 			return nil
 		}
 	}
 	d.artCovers[key] = artCoverEntry{URL: url, Checked: time.Now().UTC()}
 	data, err := json.MarshalIndent(d.artCovers, "", "  ")
-	d.artCoverMu.Unlock()
 	if err != nil {
 		return err
 	}

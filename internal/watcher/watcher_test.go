@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -183,5 +184,89 @@ func waitForPath(events <-chan []string, want string) bool {
 		case <-deadline:
 			return false
 		}
+	}
+}
+
+func TestWatcherSkipsFullScanForLargeUnchangedDir(t *testing.T) {
+	dir := t.TempDir()
+	count := largeDirThreshold + 5
+	for i := 0; i < count; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("game-%d.json", i)), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := New(10*time.Millisecond, nil)
+	w.Add(dir)
+	w.Snapshot()
+
+	// Rewrite one existing file in place with a future mtime while keeping the
+	// directory's own mtime and size unchanged. Because entryCount >
+	// largeDirThreshold and deepScanInterval hasn't elapsed, poll skips the
+	// expensive full directory walk.
+	dirInfoBefore, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "game-0.json")
+	future := time.Now().Add(5 * time.Second)
+	if err := os.Chtimes(target, future, future); err != nil {
+		t.Fatal(err)
+	}
+	dirInfoAfter, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dirInfoBefore.ModTime().Equal(dirInfoAfter.ModTime()) || dirInfoBefore.Size() != dirInfoAfter.Size() {
+		t.Skip("filesystem changed dir mtime/size on file chtimes")
+	}
+	if changed := w.poll(); len(changed) != 0 {
+		t.Fatalf("large unchanged dir triggered full walk: %v", changed)
+	}
+
+	// Adding a new file updates the directory mtime and must trigger immediately.
+	if err := os.WriteFile(filepath.Join(dir, "added.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed := w.poll(); len(changed) != 1 || changed[0] != dir {
+		t.Fatalf("adding file to large dir did not trigger: %v", changed)
+	}
+}
+
+func TestWatcherDebouncesRapidConsecutiveChanges(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "meta.json")
+	if err := os.WriteFile(file, []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan []string, 8)
+	w := New(25*time.Millisecond, func(changed []string) { events <- changed })
+	w.Add(file)
+	w.Snapshot()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	// Touch the file across multiple consecutive ticks.
+	for i := 1; i <= 3; i++ {
+		future := time.Now().Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(file, future, future); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	select {
+	case changed := <-events:
+		if len(changed) != 1 || changed[0] != file {
+			t.Fatalf("debounced event = %v, want [%s]", changed, file)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for debounced event")
+	}
+	select {
+	case extra := <-events:
+		t.Fatalf("expected single coalesced event after settling, got extra: %v", extra)
+	case <-time.After(120 * time.Millisecond):
 	}
 }

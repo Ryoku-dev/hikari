@@ -79,6 +79,8 @@ func main() {
 	d.logPath = paths.Log
 	d.version = version
 	d.commit = commit
+	d.socketPath = path
+	d.stopFn = stop
 	d.register(srv, ctx)
 
 	if err := serve(ctx, log, d, srv, ln); err != nil {
@@ -102,6 +104,7 @@ func boot(log *slog.Logger, demoMode bool, socket string) (*daemon, *api.Server,
 		_ = ln.Close()
 		return nil, nil, nil, err
 	}
+	d.socketPath = socket
 	return d, srv, ln, nil
 }
 

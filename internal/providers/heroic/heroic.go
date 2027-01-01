@@ -11,11 +11,22 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"hikari/internal/config"
 	"hikari/internal/library"
 	"hikari/internal/providers/common"
 )
+
+type fileStamp struct {
+	modTime time.Time
+	size    int64
+}
+
+type cachedFile struct {
+	stamp fileStamp
+	value any
+}
 
 type Importer struct {
 	roots []string
@@ -23,14 +34,47 @@ type Importer struct {
 	// disabled source lists nothing. nil means always on.
 	Enabled func() bool
 
-	mu    sync.Mutex
-	cache map[string]library.Game
+	mu        sync.Mutex
+	cache     map[string]library.Game
+	fileCache map[string]cachedFile
 }
 
 // New reads one or more Heroic config roots, native first and Flatpak after.
 // Games are merged by key so a title present in both roots appears once.
 func New(roots ...string) *Importer {
-	return &Importer{roots: roots, cache: map[string]library.Game{}}
+	return &Importer{
+		roots:     roots,
+		cache:     map[string]library.Game{},
+		fileCache: map[string]cachedFile{},
+	}
+}
+
+func (i *Importer) getCached(path string, stamp fileStamp) (any, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.fileCache == nil {
+		return nil, false
+	}
+	entry, ok := i.fileCache[path]
+	if !ok || entry.stamp != stamp {
+		return nil, false
+	}
+	return entry.value, true
+}
+
+func (i *Importer) putCached(path string, stamp fileStamp, value any) {
+	i.mu.Lock()
+	if i.fileCache == nil {
+		i.fileCache = map[string]cachedFile{}
+	}
+	i.fileCache[path] = cachedFile{stamp: stamp, value: value}
+	i.mu.Unlock()
+}
+
+func (i *Importer) dropCached(path string) {
+	i.mu.Lock()
+	delete(i.fileCache, path)
+	i.mu.Unlock()
 }
 
 func (i *Importer) Store() string { return library.StoreHeroic }
@@ -111,7 +155,8 @@ func (i *Importer) listRoot(root string, games map[string]library.Game, dlc map[
 		"gog_library.json":       "gog",
 		"nile_library.json":      "nile",
 	} {
-		entries, err := readHeroicGameInfos(filepath.Join(root, "store_cache", cacheFile), cacheListKey(runner))
+		path := filepath.Join(root, "store_cache", cacheFile)
+		entries, err := i.readCachedGameInfos(path, cacheListKey(runner))
 		if err != nil {
 			slog.Warn("heroic: skipping unreadable library cache", "file", cacheFile, "err", err)
 			continue
@@ -120,8 +165,11 @@ func (i *Importer) listRoot(root string, games map[string]library.Game, dlc map[
 			if store, ok := runnerToStore[runner]; ok && e.IsDLCCheck() && e.AppName != "" {
 				dlc[store+"/"+e.AppName] = true
 			}
-			g, ok := i.convert(e, runner)
+			g, ok := i.convert(e, runner, root)
 			if !ok {
+				continue
+			}
+			if prev, exists := games[g.Key()]; exists && prev.Installed && !g.Installed {
 				continue
 			}
 			games[g.Key()] = g
@@ -134,7 +182,7 @@ func (i *Importer) listRoot(root string, games map[string]library.Game, dlc map[
 	i.mergeSideload(root, games)
 }
 
-func (i *Importer) convert(e HeroicGameInfo, runner string) (library.Game, bool) {
+func (i *Importer) convert(e HeroicGameInfo, runner, root string) (library.Game, bool) {
 	store, ok := runnerToStore[runner]
 	if !ok || e.AppName == "" || e.IsDLCCheck() {
 		return library.Game{}, false
@@ -162,16 +210,36 @@ func (i *Importer) convert(e HeroicGameInfo, runner string) (library.Game, bool)
 		Logo:   e.ArtLogo,
 		Icon:   e.ArtIcon,
 	}
-	if e.Namespace != "" || e.StoreURL != "" {
-		g.Metadata = map[string]string{}
-		if e.Namespace != "" {
-			g.Metadata["namespace"] = e.Namespace
-		}
-		if e.StoreURL != "" {
-			g.Metadata["store_url"] = e.StoreURL
-		}
+	g.Metadata = map[string]string{}
+	if e.Namespace != "" {
+		g.Metadata["namespace"] = e.Namespace
+	}
+	if e.StoreURL != "" {
+		g.Metadata["store_url"] = e.StoreURL
+	}
+	setEngineConfigMeta(&g, root)
+	if len(g.Metadata) == 0 {
+		g.Metadata = nil
 	}
 	return g, true
+}
+
+func setEngineConfigMeta(g *library.Game, root string) {
+	if root == "" {
+		return
+	}
+	if g.Metadata == nil {
+		g.Metadata = map[string]string{}
+	}
+	switch g.Store {
+	case library.StoreEpic:
+		g.Metadata["engine_config_dir"] = filepath.Join(root, "legendaryConfig", "legendary")
+	case library.StoreGOG:
+		g.Metadata["engine_config_dir"] = filepath.Join(root, "gog_store")
+		g.Metadata["gog_auth_config"] = filepath.Join(root, "gog_store", "auth.json")
+	case library.StoreAmazon:
+		g.Metadata["engine_config_dir"] = filepath.Join(root, "nile_config", "nile")
+	}
 }
 
 func (e HeroicGameInfo) IsDLCCheck() bool { return e.Install.IsDLC }
@@ -195,6 +263,28 @@ func cacheListKey(runner string) string {
 		return "games"
 	}
 	return "library"
+}
+
+func (i *Importer) readCachedGameInfos(path, listKey string) ([]HeroicGameInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		i.dropCached(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("heroic: read %s: %w", path, err)
+	}
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	if cached, ok := i.getCached(path, stamp); ok {
+		return cached.([]HeroicGameInfo), nil
+	}
+	entries, err := readHeroicGameInfos(path, listKey)
+	if err != nil {
+		i.dropCached(path)
+		return nil, err
+	}
+	i.putCached(path, stamp, entries)
+	return entries, nil
 }
 
 // readHeroicGameInfos decodes a Heroic store cache. Heroic wraps the entries in
@@ -253,20 +343,36 @@ func (s *heroicSize) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type legendaryInstalledEntry struct {
+	InstallPath string     `json:"install_path"`
+	Executable  string     `json:"executable"`
+	Version     string     `json:"version"`
+	Platform    string     `json:"platform"`
+	InstallSize heroicSize `json:"install_size"`
+}
+
 func (i *Importer) mergeLegendaryInstalled(root string, games map[string]library.Game, dlc map[string]bool) {
-	b, err := os.ReadFile(filepath.Join(root, "legendaryConfig", "legendary", "installed.json"))
+	path := filepath.Join(root, "legendaryConfig", "legendary", "installed.json")
+	info, err := os.Stat(path)
 	if err != nil {
+		i.dropCached(path)
 		return
 	}
-	var installed map[string]struct {
-		InstallPath string     `json:"install_path"`
-		Executable  string     `json:"executable"`
-		Version     string     `json:"version"`
-		Platform    string     `json:"platform"`
-		InstallSize heroicSize `json:"install_size"`
-	}
-	if json.Unmarshal(b, &installed) != nil {
-		return
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	var installed map[string]legendaryInstalledEntry
+	if cached, ok := i.getCached(path, stamp); ok {
+		installed = cached.(map[string]legendaryInstalledEntry)
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			i.dropCached(path)
+			return
+		}
+		if json.Unmarshal(b, &installed) != nil {
+			i.dropCached(path)
+			return
+		}
+		i.putCached(path, stamp, installed)
 	}
 	for app, meta := range installed {
 		key := library.StoreEpic + "/" + app
@@ -278,37 +384,70 @@ func (i *Importer) mergeLegendaryInstalled(root string, games map[string]library
 			if g.InstallPath == "" {
 				g.InstallPath = meta.InstallPath
 			}
+			if g.Executable == "" {
+				g.Executable = meta.Executable
+			}
+			if g.Platform == "" {
+				g.Platform = meta.Platform
+			}
+			if g.Version == "" {
+				g.Version = meta.Version
+			}
+			if g.InstallSize == "" {
+				g.InstallSize = string(meta.InstallSize)
+			}
+			setEngineConfigMeta(&g, root)
 			games[key] = g
 			continue
 		}
-		games[key] = library.Game{
+		g := library.Game{
 			Store: library.StoreEpic, ID: app, Title: app,
 			Installed: true, InstallPath: meta.InstallPath,
 			Platform: meta.Platform, Version: meta.Version,
 			Executable: meta.Executable, InstallSize: string(meta.InstallSize),
 			Runner: library.RunnerLegendary, Source: library.SourceHeroicImport,
 		}
+		setEngineConfigMeta(&g, root)
+		games[key] = g
 	}
 }
 
+type gogInstalledEntry struct {
+	AppName     string `json:"appName"`
+	InstallPath string `json:"install_path"`
+	Platform    string `json:"platform"`
+	Version     string `json:"version"`
+	Executable  string `json:"executable"`
+}
+
 func (i *Importer) mergeGOGInstalled(root string, games map[string]library.Game, dlc map[string]bool) {
-	b, err := os.ReadFile(filepath.Join(root, "gog_store", "installed.json"))
+	path := filepath.Join(root, "gog_store", "installed.json")
+	info, err := os.Stat(path)
 	if err != nil {
+		i.dropCached(path)
 		return
 	}
-	var wrapper struct {
-		Installed []struct {
-			AppName     string `json:"appName"`
-			InstallPath string `json:"install_path"`
-			Platform    string `json:"platform"`
-			Version     string `json:"version"`
-			Executable  string `json:"executable"`
-		} `json:"installed"`
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	var records []gogInstalledEntry
+	if cached, ok := i.getCached(path, stamp); ok {
+		records = cached.([]gogInstalledEntry)
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			i.dropCached(path)
+			return
+		}
+		var wrapper struct {
+			Installed []gogInstalledEntry `json:"installed"`
+		}
+		if json.Unmarshal(b, &wrapper) != nil {
+			i.dropCached(path)
+			return
+		}
+		records = wrapper.Installed
+		i.putCached(path, stamp, records)
 	}
-	if json.Unmarshal(b, &wrapper) != nil {
-		return
-	}
-	for _, meta := range wrapper.Installed {
+	for _, meta := range records {
 		if meta.AppName == "" {
 			continue
 		}
@@ -321,31 +460,59 @@ func (i *Importer) mergeGOGInstalled(root string, games map[string]library.Game,
 			if g.InstallPath == "" {
 				g.InstallPath = meta.InstallPath
 			}
+			if g.Executable == "" {
+				g.Executable = meta.Executable
+			}
+			if g.Platform == "" {
+				g.Platform = meta.Platform
+			}
+			if g.Version == "" {
+				g.Version = meta.Version
+			}
+			setEngineConfigMeta(&g, root)
 			games[key] = g
 			continue
 		}
-		games[key] = library.Game{
+		g := library.Game{
 			Store: library.StoreGOG, ID: meta.AppName, Title: meta.AppName,
 			Installed: true, InstallPath: meta.InstallPath,
 			Platform: meta.Platform, Version: meta.Version,
 			Executable: meta.Executable,
 			Runner:     library.RunnerGogdl, Source: library.SourceHeroicImport,
 		}
+		setEngineConfigMeta(&g, root)
+		games[key] = g
 	}
 }
 
+type nileInstalledEntry struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	Path    string `json:"path"`
+}
+
 func (i *Importer) mergeNileInstalled(root string, games map[string]library.Game, dlc map[string]bool) {
-	b, err := os.ReadFile(filepath.Join(root, "nile_config", "nile", "installed.json"))
+	path := filepath.Join(root, "nile_config", "nile", "installed.json")
+	info, err := os.Stat(path)
 	if err != nil {
+		i.dropCached(path)
 		return
 	}
-	var installed []struct {
-		ID      string `json:"id"`
-		Version string `json:"version"`
-		Path    string `json:"path"`
-	}
-	if json.Unmarshal(b, &installed) != nil {
-		return
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	var installed []nileInstalledEntry
+	if cached, ok := i.getCached(path, stamp); ok {
+		installed = cached.([]nileInstalledEntry)
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			i.dropCached(path)
+			return
+		}
+		if json.Unmarshal(b, &installed) != nil {
+			i.dropCached(path)
+			return
+		}
+		i.putCached(path, stamp, installed)
 	}
 	for _, meta := range installed {
 		if meta.ID == "" {
@@ -360,15 +527,24 @@ func (i *Importer) mergeNileInstalled(root string, games map[string]library.Game
 			if g.InstallPath == "" {
 				g.InstallPath = meta.Path
 			}
+			if g.Platform == "" {
+				g.Platform = "Windows"
+			}
+			if g.Version == "" {
+				g.Version = meta.Version
+			}
+			setEngineConfigMeta(&g, root)
 			games[key] = g
 			continue
 		}
-		games[key] = library.Game{
+		g := library.Game{
 			Store: library.StoreAmazon, ID: meta.ID, Title: meta.ID,
 			Installed: true, InstallPath: meta.Path,
 			Platform: "Windows", Version: meta.Version,
 			Runner: library.RunnerNile, Source: library.SourceHeroicImport,
 		}
+		setEngineConfigMeta(&g, root)
+		games[key] = g
 	}
 }
 
@@ -493,17 +669,33 @@ func (i *Importer) Root() string {
 // they become local games launched with the exe and Wine prefix Heroic records
 // for them in GamesConfig.
 func (i *Importer) mergeSideload(root string, games map[string]library.Game) {
-	b, err := os.ReadFile(filepath.Join(root, "sideload_apps", "library.json"))
+	path := filepath.Join(root, "sideload_apps", "library.json")
+	info, err := os.Stat(path)
 	if err != nil {
+		i.dropCached(path)
 		return
 	}
-	var wrapper struct {
-		Games []HeroicGameInfo `json:"games"`
+	stamp := fileStamp{modTime: info.ModTime(), size: info.Size()}
+	var entries []HeroicGameInfo
+	if cached, ok := i.getCached(path, stamp); ok {
+		entries = cached.([]HeroicGameInfo)
+	} else {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			i.dropCached(path)
+			return
+		}
+		var wrapper struct {
+			Games []HeroicGameInfo `json:"games"`
+		}
+		if json.Unmarshal(b, &wrapper) != nil {
+			i.dropCached(path)
+			return
+		}
+		entries = wrapper.Games
+		i.putCached(path, stamp, entries)
 	}
-	if json.Unmarshal(b, &wrapper) != nil {
-		return
-	}
-	for _, e := range wrapper.Games {
+	for _, e := range entries {
 		if e.AppName == "" || e.IsDLCCheck() {
 			continue
 		}
@@ -532,6 +724,9 @@ func (i *Importer) mergeSideload(root string, games map[string]library.Game) {
 			CanRunOffline: e.CanRunOffline,
 		}
 		g.Artwork = library.Artwork{Cover: e.ArtCover, Square: e.ArtSquare}
+		if prev, exists := games[g.Key()]; exists && prev.Installed && !g.Installed {
+			continue
+		}
 		games[g.Key()] = g
 	}
 }

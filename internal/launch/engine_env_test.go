@@ -68,3 +68,58 @@ func TestPlanEnablesNvapiForPlainWine(t *testing.T) {
 		t.Fatalf("nvapi env missing: %v", plan.Env)
 	}
 }
+
+func TestPlanUsesImportedEngineConfigAndGOGAuth(t *testing.T) {
+	withFakeBins(t, "umu-run", "legendary", "gogdl", "nile")
+	eng, paths := testManager(t)
+
+	epicDir := t.TempDir()
+	eg := epicGame()
+	eg.Metadata = map[string]string{"engine_config_dir": epicDir}
+	ep, err := Build(eg, protonSettings(), paths, eng, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Env["LEGENDARY_CONFIG_PATH"] != epicDir {
+		t.Fatalf("LEGENDARY_CONFIG_PATH = %q, want %q", ep.Env["LEGENDARY_CONFIG_PATH"], epicDir)
+	}
+
+	gogDir := t.TempDir()
+	gogAuth := filepath.Join(gogDir, "heroic-auth.json")
+	gg := library.Game{
+		Store: library.StoreGOG, ID: "123", Title: "GOG", Platform: "Windows",
+		Installed: true, InstallPath: "/games/gog", Runner: library.RunnerGogdl,
+		Metadata: map[string]string{"engine_config_dir": gogDir, "gog_auth_config": gogAuth},
+	}
+	gp, err := Build(gg, protonSettings(), paths, eng, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gp.Env["GOGDL_CONFIG_PATH"] != gogDir {
+		t.Fatalf("GOGDL_CONFIG_PATH = %q, want %q", gp.Env["GOGDL_CONFIG_PATH"], gogDir)
+	}
+	foundAuth := false
+	for i := 0; i+1 < len(gp.Argv); i++ {
+		if gp.Argv[i] == "--auth-config-path" && gp.Argv[i+1] == gogAuth {
+			foundAuth = true
+			break
+		}
+	}
+	if !foundAuth {
+		t.Fatalf("gogdl argv missing imported auth path %q: %v", gogAuth, gp.Argv)
+	}
+
+	amazonDir := t.TempDir()
+	ag := library.Game{
+		Store: library.StoreAmazon, ID: "amzn-1", Title: "Amazon", Platform: "Windows",
+		Installed: true, InstallPath: "/games/amzn", Runner: library.RunnerNile,
+		Metadata: map[string]string{"engine_config_dir": amazonDir},
+	}
+	ap, err := Build(ag, protonSettings(), paths, eng, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ap.Env["NILE_CONFIG_PATH"] != amazonDir {
+		t.Fatalf("NILE_CONFIG_PATH = %q, want %q", ap.Env["NILE_CONFIG_PATH"], amazonDir)
+	}
+}

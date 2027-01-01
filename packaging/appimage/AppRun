@@ -149,6 +149,35 @@ for _ in $(seq 1 40); do
 	sleep 0.1
 done
 
+# pgrep -x compares the process name (comm), not the command line.
+# nxm://<game>/mods/<id>/files/<id>?key=... must go to the daemon, not to a
+# second window: that one loses the single-instance lock and the link with it.
+window_up() {
+	command -v pgrep >/dev/null 2>&1 && pgrep -x hikari-ui >/dev/null 2>&1
+}
+
+if window_up; then
+	for arg in "$@"; do
+		case "$arg" in
+			nxm://*)
+				exec "$bin/hikari" mods nxm "$arg"
+				;;
+		esac
+	done
+	exit 0
+fi
+
+# Save the original LD_LIBRARY_PATH so hikari-ui can restore it if it ever
+# respawns the daemon after the image's own copy has exited.
+if [ "${LD_LIBRARY_PATH+x}" = x ]; then
+	HIKARI_ORIG_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+	HIKARI_ORIG_LD_LIBRARY_PATH_SET=1
+else
+	HIKARI_ORIG_LD_LIBRARY_PATH=""
+	HIKARI_ORIG_LD_LIBRARY_PATH_SET=0
+fi
+export HIKARI_ORIG_LD_LIBRARY_PATH HIKARI_ORIG_LD_LIBRARY_PATH_SET
+
 # The window runs against the Qt bundled in this image, not the host's. Point
 # it at the bundled libraries, plugins and QML modules (linuxdeploy-plugin-qt).
 # The daemon was started above, so these only reach the window.

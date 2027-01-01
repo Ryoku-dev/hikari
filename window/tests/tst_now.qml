@@ -437,4 +437,20 @@ TestCase {
         verify(bar.active, "the sweep never runs without active")
         win.close()
     }
+
+    function test_sourceInstallMatchesFeaturedGame() {
+        const srcGame = {store: "sources", id: "cat-src", title: "Source Odyssey", installed: false}
+        nativeBridge.games = nativeBridge.games.concat([srcGame])
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => page(win).games.length === 4)
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "raw-src", game_id: "raw-src", catalog_id: "cat-src",
+            source_url: "https://example.test/cat.json", state: "running",
+            phase: "download", percent: 55
+        }))
+        tryVerify(() => page(win).featured && page(win).featured.id === "cat-src")
+        tryVerify(() => page(win).featuredInstall && page(win).featuredInstall.percent === 55)
+        compare(page(win).featuredClaim, "Installing")
+        win.close()
+    }
 }

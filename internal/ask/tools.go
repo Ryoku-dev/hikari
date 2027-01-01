@@ -53,6 +53,7 @@ func gameSettingsProps() map[string]any {
 			"target_exe":              str("Alternate executable path inside the game folder"),
 			"launcher_args":           str("Extra launch arguments string"),
 			"wine_prefix":             str("Custom Wine prefix directory path"),
+			"saves_path":              str("Custom folder used when syncing cloud saves"),
 			"enable_esync":            boolean("Enable Wine ESYNC"),
 			"enable_fsync":            boolean("Enable Wine FSYNC"),
 			"enable_fsr":              boolean("Enable FSR upscaling"),

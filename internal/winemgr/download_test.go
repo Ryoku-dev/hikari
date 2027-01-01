@@ -78,3 +78,11 @@ func TestShortChecksumReportsMismatch(t *testing.T) {
 		t.Fatal("abbrevChecksum did not shorten safely")
 	}
 }
+
+func TestDownloadRejectsTraversalName(t *testing.T) {
+	m := NewForTest(t.TempDir(), t.TempDir(), nil)
+	m.rels = []Release{{Tag: "evil", Name: "../escaped", Kind: "proton"}}
+	if _, err := m.Download(context.Background(), "evil", nil); err == nil {
+		t.Fatal("Download accepted release with traversal Name")
+	}
+}

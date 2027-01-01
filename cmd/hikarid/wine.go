@@ -13,6 +13,7 @@ import (
 	"hikari/internal/api"
 	"hikari/internal/config"
 	"hikari/internal/dxvk"
+	"hikari/internal/engine"
 	"hikari/internal/launch"
 	"hikari/internal/library"
 	"hikari/internal/winemgr"
@@ -64,6 +65,33 @@ func (d *daemon) resolvePrefixTarget(ctx context.Context, p prefixTargetParams) 
 		}
 	}
 	return prefix, settings, wt, nil, nil
+}
+
+func (d *daemon) setupWineLibEnv(settings config.GameSettings, wineType string, env map[string]string) {
+	if wineType != launch.WinePlain {
+		return
+	}
+	wineBin := settings.WineVersion.Bin
+	if wineBin == "" {
+		wineBin, _ = d.eng.Require(engine.Wine)
+	}
+	launch.SetupWineLibEnv(settings, wineType, wineBin, env)
+}
+
+func (d *daemon) guardUserRegWrite(ctx context.Context, prefix string, settings config.GameSettings) error {
+	pids := launch.PrefixProcesses(prefix)
+	if len(pids) == 0 {
+		return nil
+	}
+	for _, pid := range pids {
+		if !launch.IsWineInfraProcess(pid) {
+			return api.Errorf(api.CodeBusy, "a process (pid %d) is running in prefix %s; stop the game before editing user.reg", pid, prefix)
+		}
+	}
+	if err := launch.StopPrefix(ctx, d.run, d.eng, settings); err != nil {
+		return api.Errorf(api.CodeBusy, "wineserver is still running in prefix %s and could not be stopped before editing user.reg: %s", prefix, err)
+	}
+	return nil
 }
 
 func (d *daemon) registerWine(srv *api.Server) {
@@ -205,6 +233,7 @@ func (d *daemon) registerWine(srv *api.Server) {
 		if err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}
+		d.setupWineLibEnv(settings, wineType, env)
 		if err := launch.EnsurePrefix(c, d.run, d.eng, settings, wineType, env); err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}
@@ -227,6 +256,7 @@ func (d *daemon) registerWine(srv *api.Server) {
 		if err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}
+		d.setupWineLibEnv(settings, wineType, env)
 		if err := launch.EnsurePrefix(c, d.run, d.eng, settings, wineType, env); err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}
@@ -234,6 +264,9 @@ func (d *daemon) registerWine(srv *api.Server) {
 		launch.PrepareRuntimes(c, d.runtimes, d.log, settings, wineType)
 		if g != nil {
 			if overrides := d.modOverrides(c, *g); len(overrides) > 0 {
+				if err := d.guardUserRegWrite(c, prefix, settings); err != nil {
+					return nil, err
+				}
 				root := launch.PrefixRoot(prefix, wineType)
 				_, _ = launch.SetPrefixDLLOverrides(root, overrides)
 			}
@@ -270,6 +303,7 @@ func (d *daemon) registerWine(srv *api.Server) {
 				}
 				return nil, api.Errorf(api.CodeNotAvailable, "%s", envErr)
 			}
+			d.setupWineLibEnv(settings, wineType, env)
 			if initErr := launch.EnsurePrefix(c, d.run, d.eng, settings, wineType, env); initErr != nil {
 				// Restore the backup if fresh initialization failed so nothing is lost.
 				if backup != "" {
@@ -332,6 +366,9 @@ func (d *daemon) registerWine(srv *api.Server) {
 		if wineType == launch.WineNative {
 			return nil, api.Errorf(api.CodeUnsupported, "this is a native Linux game and has no Wine prefix")
 		}
+		if err := d.guardUserRegWrite(c, prefix, settings); err != nil {
+			return nil, err
+		}
 		root := launch.PrefixRoot(prefix, wineType)
 		previous, err := launch.SetPrefixDLLOverrides(root, p.Set)
 		if err != nil {
@@ -378,6 +415,7 @@ func (d *daemon) registerWine(srv *api.Server) {
 		if err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}
+		d.setupWineLibEnv(settings, wineType, env)
 		launch.PrepareExtras(c, d.run, d.eng, d.tools, d.log, settings, launch.WinePlain, env)
 		return launch.InspectPrefix(prefix, settings.WineVersion.Bin, wineType), nil
 	})

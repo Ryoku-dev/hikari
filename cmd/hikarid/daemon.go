@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -57,10 +58,12 @@ type daemon struct {
 	wine     *winemgr.Manager
 	started  time.Time
 
-	logPath string
-	logRing *logging.Ring
-	version string
-	commit  string
+	logPath    string
+	logRing    *logging.Ring
+	version    string
+	commit     string
+	socketPath string
+	stopFn     func()
 
 	// baseCtx lives as long as the daemon, not as long as one client
 	// connection. Long running launches are started from it so a window that
@@ -69,6 +72,11 @@ type daemon struct {
 
 	fetchMu      sync.Mutex
 	fetchPending map[string]bool
+
+	// Bounded, deduplicated on-demand artwork.covers fetcher (8 workers).
+	artFetchMu      sync.Mutex
+	artFetchPending map[string]bool
+	artCoverSem     chan struct{}
 
 	demo     map[string]*demo.Provider
 	local    *local.Provider
@@ -170,6 +178,9 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 	}
 	state, err := config.LoadState(paths)
 	if err != nil {
+		if !errors.Is(err, config.ErrCorruptState) {
+			return nil, err
+		}
 		_ = os.Rename(paths.State, paths.State+".corrupt")
 		log.Error("state.json was corrupt; moved aside and started fresh", "file", paths.State+".corrupt", "err", err)
 		state, err = config.LoadState(paths)
@@ -220,20 +231,22 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		wine:     winemgr.New(paths.DataDir),
 		started:  time.Now(),
 
-		fetchPending:   map[string]bool{},
-		opti:           optiMgr,
-		mods:           modsService,
-		local:          localGames,
-		tools:          dxvk.NewInstaller(filepath.Join(paths.DataDir, "tools"), log),
-		runtimes:       runtimes.NewInstaller(filepath.Join(paths.DataDir, "runtimes"), log),
-		jobs:           map[string]*installJob{},
-		srcs:           sources.NewStore(paths.ConfigDir, paths.DataDir),
-		hubcapRegistry: hubcap.NewRegistry(filepath.Join(paths.DataDir, "hubcap.json")),
-		coverPending:   map[string]bool{},
-		coverSem:       make(chan struct{}, 32),
-		askStore:       ask.NewStore(""),
-		askHistory:     ask.NewHistoryStore(""),
-		askTurns:       map[string]*askTurn{},
+		fetchPending:    map[string]bool{},
+		artFetchPending: map[string]bool{},
+		artCoverSem:     make(chan struct{}, 8),
+		opti:            optiMgr,
+		mods:            modsService,
+		local:           localGames,
+		tools:           dxvk.NewInstaller(filepath.Join(paths.DataDir, "tools"), log),
+		runtimes:        runtimes.NewInstaller(filepath.Join(paths.DataDir, "runtimes"), log),
+		jobs:            map[string]*installJob{},
+		srcs:            sources.NewStore(paths.ConfigDir, paths.DataDir),
+		hubcapRegistry:  hubcap.NewRegistry(filepath.Join(paths.DataDir, "hubcap.json")),
+		coverPending:    map[string]bool{},
+		coverSem:        make(chan struct{}, 32),
+		askStore:        ask.NewStore(""),
+		askHistory:      ask.NewHistoryStore(""),
+		askTurns:        map[string]*askTurn{},
 
 		secretsLoaded: make(chan struct{}),
 	}
@@ -271,6 +284,21 @@ func newDaemon(log *slog.Logger, demoMode bool) (*daemon, error) {
 		gogProvider.RunInPrefix = func(ctx context.Context, settings config.GameSettings, argv []string, installDir string) error {
 			return launch.RunInPrefix(ctx, runner, settings, eng, argv, installDir)
 		}
+		gogProvider.SettingsFor = func(id string) config.GameSettings {
+			g := library.Game{
+				Store:    library.StoreGOG,
+				ID:       id,
+				Platform: "Windows",
+				Runner:   library.RunnerGogdl,
+				Source:   library.SourceHikari,
+			}
+			if d.library != nil {
+				if found, err := d.library.Get(context.Background(), library.StoreGOG, id); err == nil {
+					g = found
+				}
+			}
+			return d.settingsFor(g)
+		}
 		steamProvider := steam.New()
 		steamProvider.Enabled = func() bool { return d.sourceEnabled(scan.SourceSteam) }
 		providers = append(providers,
@@ -299,9 +327,34 @@ func heroicFlatpakRoot(home string) string {
 // need the key are answered while the read is parked, and the SteamGridDB key
 // reaches the searcher when the keyring answers. The file fallback still works
 // when no keyring is running.
+func (d *daemon) socket() string {
+	if d.socketPath != "" {
+		return d.socketPath
+	}
+	return config.SocketPath()
+}
+
+func (d *daemon) requestShutdown() {
+	if d.stopFn != nil {
+		d.stopFn()
+		return
+	}
+	_ = syscall.Kill(syscall.Getpid(), syscall.SIGTERM)
+}
+
 func (d *daemon) loadSecrets() {
+	d.scanMu.Lock()
 	settings := d.settings
+	d.scanMu.Unlock()
+	plain := settings.Library.SteamGridDBKey
 	migrateSecrets(d.log, d.secrets, d.paths, &settings)
+	if settings.Library.SteamGridDBKey != plain {
+		d.scanMu.Lock()
+		if d.settings.Library.SteamGridDBKey == plain {
+			d.settings.Library.SteamGridDBKey = settings.Library.SteamGridDBKey
+		}
+		d.scanMu.Unlock()
+	}
 	if key, ok := d.secrets.Get(secrets.SteamGridDB); ok {
 		d.artwork.SetKey(key)
 	}
@@ -425,7 +478,7 @@ func (d *daemon) handleStatus(c context.Context, params json.RawMessage) (any, e
 		"version":        version,
 		"commit":         commit,
 		"uptime_seconds": int(time.Since(d.started).Seconds()),
-		"socket":         config.SocketPath(),
+		"socket":         d.socket(),
 		"stores":         stores,
 		"engines":        d.eng.Status(c),
 		"hubcap_enabled": d.sourceEnabled("hubcap"),

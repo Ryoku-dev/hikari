@@ -44,11 +44,7 @@ PageView {
 
     // A cover may be a remote URL or a cached file on disk (demo mode offers
     // the latter); a bare path needs the file scheme to load.
-    function artSource(value) {
-        if (!value) return ""
-        if (/^(https?:|data:|file:)/.test(value)) return value
-        return "file://" + value
-    }
+    function artSource(value) { return Hikari.fileUrl(value) }
 
     function onTitleEdited(next) {
         if (next !== title) {

@@ -3,6 +3,7 @@ package scan
 import (
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,11 @@ func (p *Provider) twintail() []library.Game {
 	return games
 }
 
+type twintailManifestRef struct {
+	repo     string
+	filename string
+}
+
 // twintailIn reads one TwinTail data dir. The install table names the game
 // folder and the runner prefix; the exe file name lives in the game manifest,
 // so join install -> manifest -> manifests/<repo>/<file>.
@@ -46,19 +52,32 @@ func twintailIn(dir string) []library.Game {
 	if !fileExists(dbPath) {
 		return nil
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	absPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil
+	}
+	uri := (&url.URL{Scheme: "file", Path: absPath, RawQuery: "mode=ro"}).String()
+	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return nil
 	}
 	defer db.Close()
 
-	exeByFile := twintailManifestExes(dir)
-	fileByID := map[string]string{}
-	if rows, err := db.Query("SELECT id, filename FROM manifest"); err == nil {
+	exeByRepoFile, exesByBase := twintailManifestExes(dir)
+	refByID := map[string]twintailManifestRef{}
+	if rows, err := db.Query("SELECT id, repository_id, filename FROM manifest"); err == nil {
+		for rows.Next() {
+			var id, repo, filename string
+			if rows.Scan(&id, &repo, &filename) == nil {
+				refByID[id] = twintailManifestRef{repo: repo, filename: filename}
+			}
+		}
+		rows.Close()
+	} else if rows, err := db.Query("SELECT id, filename FROM manifest"); err == nil {
 		for rows.Next() {
 			var id, filename string
 			if rows.Scan(&id, &filename) == nil {
-				fileByID[id] = filename
+				refByID[id] = twintailManifestRef{filename: filename}
 			}
 		}
 		rows.Close()
@@ -80,7 +99,14 @@ func twintailIn(dir string) []library.Game {
 		if steamImported || directory == "" {
 			continue
 		}
-		exe := exeByFile[fileByID[manifestID]]
+		ref := refByID[manifestID]
+		exe := ""
+		if ref.repo != "" {
+			exe = exeByRepoFile[ref.repo+"/"+ref.filename]
+		}
+		if exe == "" {
+			exe = pickTwinTailExe(directory, exesByBase[ref.filename])
+		}
 		if exe == "" {
 			continue
 		}
@@ -97,17 +123,23 @@ func twintailIn(dir string) []library.Game {
 			Source:      library.SourceScanImport,
 		}
 		if prefix != "" {
-			g.Metadata = map[string]string{"wine_prefix": filepath.Join(prefix, "pfx")}
+			pfxDir := filepath.Join(prefix, "pfx")
+			if dirExists(pfxDir) || !dirExists(filepath.Join(prefix, "drive_c")) {
+				prefix = pfxDir
+			}
+			g.Metadata = map[string]string{"wine_prefix": prefix}
 		}
 		games = append(games, g)
 	}
 	return games
 }
 
-// twintailManifestExes maps a manifest file name to its game exe, read from the
-// manifests/<repo>/<file>.json tree. A broken manifest is skipped on its own.
-func twintailManifestExes(dir string) map[string]string {
-	out := map[string]string{}
+// twintailManifestExes maps manifests/<repo>/<file>.json to its game exe,
+// keyed by both "<repo>/<file>" and basename candidates so two repos shipping
+// the same filename do not overwrite each other.
+func twintailManifestExes(dir string) (byRepoFile map[string]string, byBase map[string][]string) {
+	byRepoFile = map[string]string{}
+	byBase = map[string][]string{}
 	matches, _ := filepath.Glob(filepath.Join(dir, "manifests", "*", "*.json"))
 	for _, path := range matches {
 		b, err := os.ReadFile(path)
@@ -122,7 +154,27 @@ func twintailManifestExes(dir string) map[string]string {
 		if json.Unmarshal(b, &manifest) != nil || manifest.Paths.ExeFilename == "" {
 			continue
 		}
-		out[filepath.Base(path)] = strings.TrimSpace(manifest.Paths.ExeFilename)
+		exe := strings.TrimSpace(manifest.Paths.ExeFilename)
+		base := filepath.Base(path)
+		repo := filepath.Base(filepath.Dir(path))
+		byRepoFile[repo+"/"+base] = exe
+		byBase[base] = append(byBase[base], exe)
 	}
-	return out
+	return byRepoFile, byBase
+}
+
+func pickTwinTailExe(dir string, candidates []string) string {
+	switch len(candidates) {
+	case 0:
+		return ""
+	case 1:
+		return candidates[0]
+	default:
+		for _, exe := range candidates {
+			if fileExists(filepath.Join(dir, exe)) {
+				return exe
+			}
+		}
+		return candidates[0]
+	}
 }

@@ -357,25 +357,86 @@ func mergeKnownGPUs(gpus *[]GPUInfo, known []GPUInfo) {
 		return
 	}
 	used := make([]bool, len(known))
+	matched := make([]bool, len(*gpus))
+
+	apply := func(g *GPUInfo, k GPUInfo) {
+		if k.Name != "" {
+			g.Name = k.Name
+		}
+		if g.Vendor == "unknown" && k.Vendor != "" {
+			g.Vendor = strings.ToLower(k.Vendor)
+		}
+		if g.VRAMMB == 0 && k.VRAMMB > 0 {
+			g.VRAMMB = k.VRAMMB
+		}
+	}
+
+	// Pass 1: same vendor and matching integrated/discrete role (using sysfs
+	// VRAM carveout as a strong signal on dual-AMD systems so a dGPU name is
+	// never applied onto an iGPU or vice versa).
 	for i := range *gpus {
+		g := &(*gpus)[i]
+		if g.VRAMMB == 0 {
+			continue
+		}
+		gIGPU := isLikelyIntegratedGPU(*g)
+		bestJ := -1
+		bestDiff := int(^uint(0) >> 1)
+		for j, k := range known {
+			if used[j] || !strings.EqualFold(g.Vendor, k.Vendor) {
+				continue
+			}
+			kIGPU := isLikelyIntegratedGPU(k)
+			if kIGPU != gIGPU {
+				continue
+			}
+			if k.VRAMMB > 0 {
+				diff := g.VRAMMB - k.VRAMMB
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff < bestDiff {
+					bestDiff = diff
+					bestJ = j
+				}
+			} else if bestJ < 0 {
+				bestJ = j
+			}
+		}
+		if bestJ >= 0 {
+			apply(g, known[bestJ])
+			used[bestJ] = true
+			matched[i] = true
+		}
+	}
+
+	// Pass 2: match remaining cards by vendor (skipping obvious iGPU/dGPU VRAM
+	// contradictions).
+	for i := range *gpus {
+		if matched[i] {
+			continue
+		}
 		g := &(*gpus)[i]
 		for j, k := range known {
 			if used[j] {
 				continue
 			}
-			if strings.EqualFold(g.Vendor, k.Vendor) || g.Vendor == "unknown" {
-				if k.Name != "" {
-					g.Name = k.Name
-				}
-				if g.Vendor == "unknown" && k.Vendor != "" {
-					g.Vendor = strings.ToLower(k.Vendor)
-				}
-				if g.VRAMMB == 0 && k.VRAMMB > 0 {
-					g.VRAMMB = k.VRAMMB
-				}
-				used[j] = true
-				break
+			if !strings.EqualFold(g.Vendor, k.Vendor) && g.Vendor != "unknown" {
+				continue
 			}
+			if g.VRAMMB > 0 && strings.EqualFold(g.Vendor, k.Vendor) {
+				kIGPU := isLikelyIntegratedGPU(k)
+				if kIGPU && g.VRAMMB >= 4096 {
+					continue
+				}
+				if !kIGPU && g.VRAMMB <= 2048 {
+					continue
+				}
+			}
+			apply(g, k)
+			used[j] = true
+			matched[i] = true
+			break
 		}
 	}
 	for j, k := range known {

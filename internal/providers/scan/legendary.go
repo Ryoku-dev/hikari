@@ -65,6 +65,7 @@ func legendaryIn(root string) []library.Game {
 			Executable:  meta.Executable,
 			Runner:      library.RunnerLegendary,
 			Source:      library.SourceScanImport,
+			Metadata:    map[string]string{"engine_config_dir": root},
 		})
 	}
 	return games

@@ -13,6 +13,7 @@ PageView {
     property var sources: []
     property bool loading: false
     property bool loaded: false
+    property bool refreshingAll: false
     property bool adding: false
     property string error: ""
     property string query: ""
@@ -27,7 +28,29 @@ PageView {
     readonly property int totalGames: sources.reduce((sum, s) => sum + (s.game_count || 0), 0)
     readonly property string captureState: hikari.capturing ? Lithic.environment("HIKARI_CAPTURE_STATE") : ""
 
-    function refresh() { load() }
+    function refresh() { refreshAll() }
+
+    function refreshAll() {
+        if (refreshingAll) return
+        if (sources.length === 0) { load(); return }
+        refreshingAll = true
+        Hikari.call("sources.refresh", {}, result => {
+            refreshingAll = false
+            const rows = (result && result.refreshed) || []
+            const bad = rows.filter(r => r && r.ok === false)
+            if (bad.length > 0) {
+                hikari.notify(Lithic.tr("Refresh failed: %1").arg(Hikari.say(bad[0].error) || Lithic.tr("unknown error")))
+            } else {
+                hikari.notify(Lithic.tr("Sources refreshed"))
+            }
+            load()
+        }, message => {
+            refreshingAll = false
+            error = message
+            hikari.notify(Lithic.tr("Refresh failed: %1").arg(message))
+            load()
+        })
+    }
 
     function load() {
         if (!loaded) loading = true
@@ -118,7 +141,41 @@ PageView {
 
     function downloadKey(sourceUrl, id) { return (sourceUrl || "") + "|" + id }
 
-    function startDownload(id, title, option, sourceUrl) {
+    function isBrowserOnlyOption(opt) {
+        if (!opt) return false
+        const mirrors = opt.mirrors
+        if (mirrors && typeof mirrors.length === "number" && mirrors.length > 0) {
+            return mirrors.every(m => m && m.auto === false)
+        }
+        const uris = opt.uris || []
+        if (!uris || uris.length === 0) return false
+        const browserHosts = /(?:^|\.)(?:uploadhaven\.com|akirabox\.com|bzzhr\.to|buzzheavier\.com|krakenfiles\.com|hexload\.com|filecrypt\.(?:cc|co)|fitgirl-repacks\.site|dodi-repacks\.site|steamrip\.com|modsfire\.com|ranoz\.gg|terabox(?:app)?\.com|rootz\.so|filekeeper\.net|fuckingfast\.co|mediafire\.com|megadb\.net|1fichier\.com|datanodes\.to|vikingfile\.com|rapidgator\.net|mega\.nz|qiwi\.gg|send\.(?:cm|now)|workupload\.com|drive\.google\.com|dropbox\.com)$/i
+        return uris.every(raw => {
+            const s = String(raw || "").trim()
+            if (/^magnet:/i.test(s)) return false
+            const m = s.match(/^https?:\/\/(?:www\.)?([^\/:?#]+)/i)
+            if (!m) return true
+            const host = m[1].toLowerCase()
+            if (host === "archive.org" || host.endsWith(".archive.org")) return !/\/download\//i.test(s)
+            if (host.startsWith("pixeldrain.")) return !/\/(?:u|api\/file)\//i.test(s)
+            if (host === "gofile.io") return !/\/d\//i.test(s)
+            return browserHosts.test(host)
+        })
+    }
+
+    function firstOptionUri(opt) {
+        if (!opt) return ""
+        if (opt.mirrors && opt.mirrors.length > 0 && opt.mirrors[0].uri) return opt.mirrors[0].uri
+        if (opt.uris && opt.uris.length > 0) return opt.uris[0]
+        return ""
+    }
+
+    function startDownload(id, title, option, sourceUrl, optData) {
+        if (optData && isBrowserOnlyOption(optData)) {
+            const uri = firstOptionUri(optData)
+            if (uri) Hikari.openUrl(uri)
+            return
+        }
         const key = downloadKey(sourceUrl, id)
         const current = downloads[key]
         if (current && current.state === "running") return
@@ -135,6 +192,17 @@ PageView {
         }, message => {
             error = message
             hikari.notify(Lithic.tr("Download failed to start: %1").arg(message))
+        })
+    }
+
+    function cancelDownload(pr) {
+        if (!pr) return
+        const id = pr.game_id || pr.id || ""
+        if (!id) return
+        const params = {id: id}
+        if (pr.source_url) params.url = pr.source_url
+        Hikari.call("sources.cancel", params, () => {}, message => {
+            hikari.notify(Lithic.tr("Cancel failed: %1").arg(message))
         })
     }
 
@@ -157,7 +225,8 @@ PageView {
         next[key] = Object.assign({}, downloads[key] || {}, value, {id: id, game_id: id})
         downloads = next
         if (value.state === "done") {
-            Hikari.notice(Lithic.tr("%1 downloaded into your library").arg(value.title || id))
+            if (value.warning) Hikari.notice(Hikari.say(value.warning))
+            else Hikari.notice(Lithic.tr("%1 downloaded into your library").arg(value.title || id))
         } else if (value.state === "error") {
             error = (value.title || id) + ": " + (Hikari.say(value.message) || Lithic.tr("download failed"))
         } else if (value.state === "canceled") {
@@ -177,7 +246,10 @@ PageView {
     function progressText(pr) {
         if (!pr) return ""
         const title = pr.title || pr.id || ""
-        if (pr.state === "done") return title + " · " + Lithic.tr("downloaded")
+        if (pr.state === "done") {
+            if (pr.warning) return title + " · " + Hikari.say(pr.warning)
+            return title + " · " + Lithic.tr("installed in your library")
+        }
         if (pr.state === "canceled") return title + " · " + Lithic.tr("canceled")
         if (pr.state === "error") return title + " · " + (Hikari.say(pr.message) || Lithic.tr("download failed"))
         if (pr.phase === "extract") return title + " · " + Lithic.tr("extracting") + (pr.message ? " " + Hikari.say(pr.message) : "")
@@ -207,10 +279,12 @@ PageView {
         ]
 
         Action {
+            objectName: "sourcesRefreshAll"
             text: Lithic.tr("Refresh")
             kind: "quiet"
             glyph: "refresh"
-            onClicked: page.load()
+            busy: page.refreshingAll
+            onClicked: page.refreshAll()
         }
     }
 
@@ -273,12 +347,22 @@ PageView {
         Layout.fillWidth: true
         spacing: LithicTokens.space.s2
         SectionTitle { text: Lithic.tr("Search") }
-        Repeater {
+        ListView {
+            id: searchList
+            objectName: "sourcesSearchList"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(contentHeight, 480)
             model: page.hits
-            SpecimenCard {
+            reuseItems: true
+            cacheBuffer: 240
+            spacing: LithicTokens.space.s2
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            delegate: SpecimenCard {
                 id: hit
                 required property var modelData
                 required property int index
+                width: searchList.width
                 readonly property var game: modelData.game || ({})
                 readonly property string sourceUrl: modelData.source_url || ""
                 readonly property string key: page.downloadKey(sourceUrl, game.id || "")
@@ -316,15 +400,17 @@ PageView {
                             Plaque {
                                 required property var modelData
                                 required property int index
+                                readonly property bool browserOnly: page.isBrowserOnlyOption(modelData)
                                 readonly property string label: (modelData.title || modelData.name || Lithic.tr("Option %1").arg(index + 1))
                                     + (modelData.size ? " · " + modelData.size : "")
+                                    + (browserOnly ? " · " + Lithic.tr("Browser") : "")
                                 objectName: "option-" + hit.index + "-" + index
                                 small: true
-                                kind: "tonal"
-                                glyph: "download"
+                                kind: browserOnly ? "line" : "tonal"
+                                glyph: browserOnly ? "open_in_new" : "download"
                                 text: label
-                                enabled: !hit.active
-                                onClicked: page.startDownload(hit.game.id, hit.game.title, index, hit.sourceUrl)
+                                enabled: browserOnly || !hit.active
+                                onClicked: page.startDownload(hit.game.id, hit.game.title, index, hit.sourceUrl, modelData)
                             }
                         }
                     }
@@ -338,6 +424,12 @@ PageView {
                             typeRole: "detail"
                             inkRole: "fg2"
                             wrapMode: Text.Wrap
+                        }
+                        Action {
+                            visible: hit.active
+                            text: Lithic.tr("Cancel")
+                            danger: true
+                            onClicked: page.cancelDownload(hit.progress)
                         }
                         Action {
                             visible: !!hit.progress && hit.progress.state === "error" && !!hit.progress.browser_url
@@ -371,7 +463,7 @@ PageView {
             Layout.alignment: Qt.AlignTop
             spacing: Lithic.style.size.slabTitleGap
 
-            SectionTitle { text: Lithic.tr("Catalogs"); index: 1; total: 2 }
+            SectionTitle { text: Lithic.tr("Catalogs"); index: 1; total: 3 }
 
             Panel {
                 visible: page.sources.length > 0
@@ -442,6 +534,21 @@ PageView {
                         title: progress.title || modelData
                         detail: page.progressText(progress)
                         Action {
+                            objectName: "downloadCancel-" + dlRow.modelData
+                            visible: dlRow.active
+                            text: Lithic.tr("Cancel")
+                            danger: true
+                            onClicked: page.cancelDownload(dlRow.progress)
+                        }
+                        Action {
+                            objectName: "downloadOpenBrowser-" + dlRow.modelData
+                            visible: !!dlRow.progress && dlRow.progress.state === "error" && !!dlRow.progress.browser_url
+                            text: Lithic.tr("Open in browser")
+                            kind: "line"
+                            glyph: "open_in_new"
+                            onClicked: Hikari.openUrl(dlRow.progress.browser_url)
+                        }
+                        Action {
                             visible: !dlRow.active
                             text: Lithic.tr("Dismiss")
                             kind: "quiet"
@@ -459,7 +566,7 @@ PageView {
             Layout.alignment: Qt.AlignTop
             spacing: Lithic.style.size.slabTitleGap
 
-            SectionTitle { text: Lithic.tr("Add source"); index: 2; total: 2 }
+            SectionTitle { text: Lithic.tr("Add source"); index: 2; total: 3 }
             Slab {
                 Layout.fillWidth: true
                 inset: LithicTokens.space.s3

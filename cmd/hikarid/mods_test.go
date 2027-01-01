@@ -92,8 +92,17 @@ func TestModsDeployPublishesProgressAndDone(t *testing.T) {
 	if progress.Job != start.Job || progress.Phase != "deploying" {
 		t.Fatalf("mods.progress = %+v, want job %s deploying", progress, start.Job)
 	}
-	if progress.Total == 0 || progress.Current == 0 {
-		t.Fatalf("mods.progress = %+v, want a measured tick", progress)
+	for progress.Total == 0 || progress.Current == 0 {
+		params, err = client.AwaitEvent("mods.progress", 10*time.Second)
+		if err != nil {
+			t.Fatalf("no measured mods.progress event: %v", err)
+		}
+		if err := json.Unmarshal(params, &progress); err != nil {
+			t.Fatalf("mods.progress is not an object: %v", err)
+		}
+		if progress.Job != start.Job || progress.Phase != "deploying" {
+			t.Fatalf("mods.progress = %+v, want job %s deploying", progress, start.Job)
+		}
 	}
 
 	done := awaitModsDone(t, client)
@@ -638,5 +647,247 @@ func TestInstallingIntoAnotherProfileDoesNotTouchTheDeployedOne(t *testing.T) {
 	}
 	if got := fake.DeployCount(); got != 1 {
 		t.Fatalf("deploys = %d, want the deployed profile untouched (1)", got)
+	}
+}
+
+func TestModsToggleRefusedWhileMutatingJobRuns(t *testing.T) {
+	d, client := startDaemon(t)
+	d.mods = mods.NewFake()
+	d.modsMu.Lock()
+	d.modsJob = "updating"
+	d.modsMu.Unlock()
+	defer func() {
+		d.modsMu.Lock()
+		d.modsJob = ""
+		d.modsMu.Unlock()
+	}()
+
+	err := client.Call("mods.toggle", map[string]any{"game": "skyrim_se", "name": "SkyUI"}, nil)
+	var rpcErr *api.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != api.CodeBusy {
+		t.Fatalf("mods.toggle while updating = %v, want code %d", err, api.CodeBusy)
+	}
+}
+
+func TestDeployAfterInstallMatchesSteamIDAndCase(t *testing.T) {
+	d, _ := startDaemon(t)
+	fake := mods.NewFake()
+	d.mods = fake
+	if err := fake.Deploy(context.Background(), "skyrim_se", "default", mods.Sink{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.DeployCount(); got != 1 {
+		t.Fatalf("initial deploys = %d, want 1", got)
+	}
+	// Passing Steam app ID or mixed case should still trigger redeploy of the deployed profile.
+	for _, tc := range []struct {
+		name string
+		game string
+	}{
+		{"steam app id", "489830"},
+		{"uppercase id", "SKYRIM_SE"},
+		{"mixed case name", "skyrim SPECIAL edition"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := fake.DeployCount()
+			err := d.deployAfterInstall(context.Background(), mods.Sink{Log: func(string) {}}, tc.game, "default")
+			// Fake.Deploy only matches exact IDs/names, so an attempted deploy for
+			// "489830" or "SKYRIM_SE" proves deployAfterInstall matched the game!
+			if err == nil {
+				if fake.DeployCount() != before+1 {
+					t.Fatalf("deployAfterInstall(%q) returned nil without deploying", tc.game)
+				}
+			} else if !strings.Contains(err.Error(), "no handler for '"+tc.game+"'") {
+				t.Fatalf("unexpected error from deployAfterInstall(%q): %v", tc.game, err)
+			}
+		})
+	}
+}
+
+type countingStatusMods struct {
+	*mods.Fake
+	mu          sync.Mutex
+	statusCalls int
+	setupCalls  int
+	setupErr    error
+}
+
+func (c *countingStatusMods) Status(context.Context) mods.Status {
+	c.mu.Lock()
+	c.statusCalls++
+	c.mu.Unlock()
+	return mods.Status{Available: false, Reason: "missing packages"}
+}
+
+func (c *countingStatusMods) Setup(context.Context, mods.Sink) error {
+	c.mu.Lock()
+	c.setupCalls++
+	err := c.setupErr
+	c.mu.Unlock()
+	return err
+}
+
+func TestModsStatusProbesOnceAndBacksOffFailedSetup(t *testing.T) {
+	d, client := startDaemon(t)
+	counting := &countingStatusMods{Fake: mods.NewFake(), setupErr: errors.New("transient")}
+	d.mods = counting
+
+	var status mods.Status
+	if err := client.Call("mods.status", nil, &status); err != nil {
+		t.Fatalf("mods.status: %v", err)
+	}
+	counting.mu.Lock()
+	gotProbes := counting.statusCalls
+	counting.mu.Unlock()
+	if gotProbes != 1 {
+		t.Fatalf("mods.status probed Status() %d times, want 1", gotProbes)
+	}
+
+	// Wait for the first setup attempt to finish and engage backoff.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		counting.mu.Lock()
+		n := counting.setupCalls
+		counting.mu.Unlock()
+		d.modsMu.Lock()
+		busy := d.modsJob != ""
+		d.modsMu.Unlock()
+		if n == 1 && !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Polling immediately during backoff must not spawn another Setup.
+	for i := 0; i < 5; i++ {
+		if err := client.Call("mods.status", nil, &status); err != nil {
+			t.Fatalf("mods.status during backoff: %v", err)
+		}
+	}
+	counting.mu.Lock()
+	gotSetup := counting.setupCalls
+	counting.mu.Unlock()
+	if gotSetup != 1 {
+		t.Fatalf("Setup ran %d times during backoff window, want 1", gotSetup)
+	}
+
+	// Unrecoverable config failure must stay latched until settings change.
+	d2, client2 := startDaemon(t)
+	cfgFail := &countingStatusMods{
+		Fake:     mods.NewFake(),
+		setupErr: &mods.Error{Kind: mods.KindConfig, Message: "python3 missing"},
+	}
+	d2.mods = cfgFail
+	if err := client2.Call("mods.status", nil, &status); err != nil {
+		t.Fatalf("mods.status: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cfgFail.mu.Lock()
+		n := cfgFail.setupCalls
+		cfgFail.mu.Unlock()
+		d2.modsMu.Lock()
+		busy := d2.modsJob != ""
+		d2.modsMu.Unlock()
+		if n == 1 && !busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := client2.Call("mods.status", nil, &status); err != nil {
+		t.Fatalf("mods.status after KindConfig: %v", err)
+	}
+	d2.modsMu.Lock()
+	latched := d2.modsSetupTried
+	d2.modsMu.Unlock()
+	if !latched {
+		t.Fatal("KindConfig failure did not keep auto-setup latched")
+	}
+}
+
+func TestModsJobsEmitInitialProgressEvent(t *testing.T) {
+	d, client := startDaemon(t)
+	d.mods = mods.NewFake()
+	if err := client.Subscribe("mods.progress", "mods.done", "mods.log"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+		phase  string
+	}{
+		{"mods.setup", nil, "setting up"},
+		{"mods.login", nil, "signing in"},
+		{"mods.remove", map[string]any{"game": "skyrim_se", "name": "SkyUI"}, "removing"},
+		{"mods.restore", map[string]any{"game": "skyrim_se"}, "restoring"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			var start struct {
+				Job string `json:"job"`
+			}
+			if err := client.Call(tc.method, tc.params, &start); err != nil {
+				t.Fatalf("%s: %v", tc.method, err)
+			}
+			raw, err := client.AwaitEvent("mods.progress", 10*time.Second)
+			if err != nil {
+				t.Fatalf("%s emitted no initial mods.progress: %v", tc.method, err)
+			}
+			var ev struct {
+				Job     string `json:"job"`
+				Phase   string `json:"phase"`
+				Current int    `json:"current"`
+				Total   int    `json:"total"`
+			}
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				t.Fatalf("bad progress event: %v", err)
+			}
+			if ev.Job != start.Job || ev.Phase != tc.phase {
+				t.Fatalf("initial progress = %+v, want job=%s phase=%s", ev, start.Job, tc.phase)
+			}
+			awaitModsDone(t, client)
+		})
+	}
+}
+
+type staticStatusMods struct {
+	*mods.Fake
+	status     mods.Status
+	mu         sync.Mutex
+	setupCalls int
+}
+
+func (s *staticStatusMods) Status(context.Context) mods.Status { return s.status }
+func (s *staticStatusMods) Setup(context.Context, mods.Sink) error {
+	s.mu.Lock()
+	s.setupCalls++
+	s.mu.Unlock()
+	return nil
+}
+
+func TestEnsureBackendSkipsAutoSetupOnUnfixableErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		status mods.Status
+	}{
+		{"config kind", mods.Status{Available: false, Kind: mods.KindConfig, Reason: "bad config"}},
+		{"python too old", mods.Status{Available: false, Reason: "Python 3.11 is too old; the modding backend requires Python 3.12 or newer"}},
+		{"native abi error", mods.Status{Available: false, Reason: "amethyst_filegraph.abi3.so: undefined symbol: _Py_Foo"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, client := startDaemon(t)
+			s := &staticStatusMods{Fake: mods.NewFake(), status: tc.status}
+			d.mods = s
+			var got mods.Status
+			if err := client.Call("mods.status", nil, &got); err != nil {
+				t.Fatalf("mods.status: %v", err)
+			}
+			time.Sleep(100 * time.Millisecond)
+			s.mu.Lock()
+			calls := s.setupCalls
+			s.mu.Unlock()
+			if calls != 0 {
+				t.Fatalf("ensureBackend spawned Setup() %d time(s) for %s", calls, tc.name)
+			}
+		})
 	}
 }

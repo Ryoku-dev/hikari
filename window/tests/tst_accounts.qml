@@ -26,6 +26,7 @@ TestCase {
         property bool gogIn: false
         property bool heroicFound: true
         property bool nexusStored: false
+        property string nexusMode: ""
         property var hold: ({})
         property var pending: ({})
         signal response(int id, string data, string problem)
@@ -61,8 +62,13 @@ TestCase {
                 return
             }
             if (method === "mods.account") {
-                response(id, JSON.stringify({stored: nexusStored, premium: false,
+                response(id, JSON.stringify({stored: nexusStored, mode: nexusMode, premium: false,
                                              user: nexusStored ? "demoplayer" : ""}), "")
+                return
+            }
+            if (method === "mods.nexus") {
+                if (p.action === "clear") nexusStored = false
+                response(id, JSON.stringify({stored: nexusStored}), "")
                 return
             }
             if (method === "auth.login.auto") { response(id, "", "automatic login is not available"); return }
@@ -122,6 +128,7 @@ TestCase {
         nativeBridge.gogIn = false
         nativeBridge.heroicFound = true
         nativeBridge.nexusStored = false
+        nativeBridge.nexusMode = ""
         nativeBridge.hold = {}
         nativeBridge.pending = {}
     }
@@ -393,6 +400,50 @@ TestCase {
         tryVerify(() => findText(win.contentItem, "heroic"))
         verify(findText(win.contentItem, "lutris"))
         verify(findText(win.contentItem, "local"))
+        win.close()
+    }
+
+    function test_autoLoginErrorShowsManualButtonAndCancel() {
+        nativeBridge.hold["auth.login.auto"] = true
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findChild(win.contentItem, "store-gog"))
+        const slab = findChild(win.contentItem, "store-gog")
+
+        // Cancel button works during busy auto-login.
+        findButton(slab, "Log in").clicked()
+        const cancelAuto = findChild(slab, "cancelAuto-gog")
+        verify(cancelAuto && cancelAuto.visible, "Cancel button should show during auto-login")
+        cancelAuto.clicked()
+        verify(!slab.busy, "Cancel should reset busy state")
+        // Late error for canceled attempt must be ignored.
+        nativeBridge.finish("auth.login.auto", "no chromium here")
+        verify(!slab.flow, "stale canceled error must not open manual flow")
+
+        // Non-browser error shows error message + Manual login button instead of auto-opening.
+        findButton(slab, "Log in").clicked()
+        nativeBridge.finish("auth.login.auto", "server returned HTTP 500")
+        const errText = findChild(slab, "loginError-gog")
+        const manualBtn = findChild(slab, "manualLogin-gog")
+        tryVerify(() => errText && errText.visible && errText.text === "server returned HTTP 500")
+        verify(manualBtn && manualBtn.visible, "Manual login button should be offered on non-browser error")
+        verify(!slab.flow, "manual flow must NOT auto-open on non-browser error")
+
+        // Clicking Manual login opens the code flow.
+        manualBtn.clicked()
+        tryVerify(() => !!slab.flow)
+        nativeBridge.hold = {}
+        win.close()
+    }
+
+    function test_nexusKeyModeSignOutClearsKey() {
+        nativeBridge.nexusStored = true
+        nativeBridge.nexusMode = "key"
+        const win = createTemporaryObject(app, testCase)
+        tryVerify(() => findTextWith(win.contentItem, "Signed in as demoplayer"))
+        findButton(win.contentItem, "Sign out").clicked()
+        tryVerify(() => called("mods.nexus").length === 1)
+        compare(JSON.parse(called("mods.nexus")[0][1]).action, "clear")
+        tryVerify(() => findText(win.contentItem, "Signed out of Nexus"))
         win.close()
     }
 }

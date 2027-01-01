@@ -395,3 +395,70 @@ func TestFailedExtractionDoesNotPoisonTheVersionCache(t *testing.T) {
 		t.Fatalf("cached DLL = %q (%v), want the complete copy", content, err)
 	}
 }
+
+func TestInstallRollsBackWhenConfigureINIFails(t *testing.T) {
+	store := t.TempDir()
+	verDir := filepath.Join(store, "v1")
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(verDir, "OptiScaler.dll"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately omit OptiScaler.ini so ConfigureINI fails after CopyVersionTree.
+	gameDir := t.TempDir()
+	origHook := filepath.Join(gameDir, "dxgi.dll")
+	if err := os.WriteFile(origHook, []byte("original-game"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewLocalManager(store, NewGitHubClient())
+	m.gpus = []GPU{{Name: "AMD Radeon RX 7900 XT", Vendor: "AMD", Architecture: "rdna1-3", Primary: true}}
+	err := m.Install(context.Background(), InstallOptions{
+		Version: "v1", InstallDir: gameDir, Injection: "dxgi.dll",
+	}, nil)
+	if err == nil {
+		t.Fatal("expected ConfigureINI failure when OptiScaler.ini is missing")
+	}
+	if _, ok := ReadManifest(gameDir); ok {
+		t.Fatal("rollback should have removed the manifest")
+	}
+	assertFileContent(t, origHook, "original-game")
+}
+
+func TestParseLspciMMAndDiscreteRankingAndSysfsArch(t *testing.T) {
+	line := `00:02.0 "VGA compatible controller" "Intel Corporation" "Alder Lake-S GT1 [UHD Graphics 770]" -r0c -p00 "ASUSTeK Computer Inc." "Device [1234]"`
+	class, vendor, device, ok := parseLspciMM(line)
+	if !ok || class != "VGA compatible controller" || vendor != "Intel Corporation" || device != "Alder Lake-S GT1 [UHD Graphics 770]" {
+		t.Fatalf("parseLspciMM = (%q, %q, %q, %v)", class, vendor, device, ok)
+	}
+
+	igpu := GPU{Name: "Intel Arc Graphics", Vendor: "Intel", Architecture: "intel-arc"}
+	dgpuIntel := GPU{Name: "Intel Arc A770", Vendor: "Intel", Architecture: "intel-arc"}
+	if isDiscreteGPU(igpu) || !isDiscreteGPU(dgpuIntel) {
+		t.Fatalf("Intel Arc discrete vs integrated misclassified: igpu=%v dgpu=%v", isDiscreteGPU(igpu), isDiscreteGPU(dgpuIntel))
+	}
+	apu := GPU{Name: "AMD Radeon 780M Graphics", Vendor: "AMD", Architecture: "other-amd"}
+	dgpuAMD := GPU{Name: "AMD Radeon RX 7900 XT", Vendor: "AMD", Architecture: "rdna1-3"}
+	if isDiscreteGPU(apu) || !isDiscreteGPU(dgpuAMD) {
+		t.Fatalf("AMD APU vs discrete misclassified: apu=%v dgpu=%v", isDiscreteGPU(apu), isDiscreteGPU(dgpuAMD))
+	}
+	if gpuRank(dgpuAMD) <= gpuRank(apu) {
+		t.Fatalf("discrete AMD must outrank APU")
+	}
+	if got := sysfsArch("0x1002", "0x744c"); got != "rdna1-3" {
+		t.Fatalf("sysfsArch(0x1002, 0x744c) = %q, want rdna1-3", got)
+	}
+	if got := sysfsArch("0x1002", "0x7550"); got != "rdna4" {
+		t.Fatalf("sysfsArch(0x1002, 0x7550) = %q, want rdna4", got)
+	}
+	if got := sysfsArch("0x8086", "0x56a0"); got != "intel-arc" {
+		t.Fatalf("sysfsArch(0x8086, 0x56a0) = %q, want intel-arc", got)
+	}
+	if got := sysfsArch("0x10de", "0x2684"); got != "rtx" {
+		t.Fatalf("sysfsArch(0x10de, 0x2684) = %q, want rtx", got)
+	}
+	if got := sysfsArch("0x8086", "0x4680"); got != "other-intel" {
+		t.Fatalf("sysfsArch(0x8086, 0x4680) = %q, want other-intel", got)
+	}
+}

@@ -66,8 +66,13 @@ func TestLegendaryLaunchArgs(t *testing.T) {
 			want: []string{"launch", "baka", "--override-exe", "/g/Bin/Alt.exe", "--language", "de", "--offline"},
 		},
 		{
-			name: "extra args first", app: "baka", extra: []string{"-windowed"},
-			want: []string{"launch", "baka", "-windowed"},
+			name: "extra args after separator", app: "baka", extra: []string{"-windowed"},
+			want: []string{"launch", "baka", "--", "-windowed"},
+		},
+		{
+			name: "flags before separator and game flags", app: "baka",
+			extra: []string{"-dx11", "--no-sandbox"}, wrapper: "umu-run", offline: true,
+			want: []string{"launch", "baka", "--no-wine", "--wrapper", "umu-run", "--offline", "--", "-dx11", "--no-sandbox"},
 		},
 	}
 	for _, tt := range tests {
@@ -93,9 +98,24 @@ func TestGogdlDownloadArgs(t *testing.T) {
 	}
 }
 
+func TestGogdlUpdateAndRepairIncludeDLCs(t *testing.T) {
+	upd := GogdlUpdateArgs("1", "windows", "/p", "/s", "en-US", "", 4)
+	for _, a := range upd {
+		if a == "--skip-dlcs" {
+			t.Fatalf("GogdlUpdateArgs must not skip DLCs: %q", upd)
+		}
+	}
+	rep := GogdlRepairArgs("1", "windows", "/p", "/s", "en-US", "b-1", 4)
+	for _, a := range rep {
+		if a == "--skip-dlcs" {
+			t.Fatalf("GogdlRepairArgs must not skip DLCs: %q", rep)
+		}
+	}
+}
+
 func TestGogdlLaunchArgs(t *testing.T) {
-	got := GogdlLaunchArgs("/games/Wasabi", "1207658919", "windows", []string{"-dev"}, "umu-run", "", "")
-	want := []string{"launch", "/games/Wasabi", "1207658919", "--no-wine", "--wrapper", "umu-run", "--platform", "windows", "-dev"}
+	got := GogdlLaunchArgs("/games/Wasabi", "1207658919", "windows", []string{"-dev", "--no-sandbox"}, "umu-run", "", "")
+	want := []string{"launch", "/games/Wasabi", "1207658919", "--no-wine", "--wrapper", "umu-run", "--platform", "windows", "--", "-dev", "--no-sandbox"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}
@@ -107,8 +127,13 @@ func TestGogdlLaunchArgs(t *testing.T) {
 }
 
 func TestNileLaunchArgs(t *testing.T) {
-	got := NileLaunchArgs("amzn-1", "umu-run", "", "/pfx/amzn", "", []string{"-x"})
-	want := []string{"launch", "--no-wine", "--wrapper", "umu-run", "--wine-prefix", "/pfx/amzn", "-x", "amzn-1"}
+	got := NileLaunchArgs("amzn-1", "umu-run", "", "/pfx/amzn", "", []string{"-dx11", "--no-sandbox"})
+	want := []string{"launch", "--no-wine", "--wrapper", "umu-run", "--wine-prefix", "/pfx/amzn", "amzn-1", "--", "-dx11", "--no-sandbox"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	got = NileLaunchArgs("amzn-1", "umu-run", "", "", "", nil)
+	want = []string{"launch", "--no-wine", "--wrapper", "umu-run", "amzn-1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %q\nwant %q", got, want)
 	}

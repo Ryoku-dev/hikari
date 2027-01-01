@@ -136,3 +136,109 @@ func TestRemoveFromGameDirRejectsBadManifestHook(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveFromGameDirUsesManifestFiles(t *testing.T) {
+	versionDir := t.TempDir()
+	// Custom file not in the legacy hardcoded extras list, plus a nested file.
+	if err := os.WriteFile(filepath.Join(versionDir, "OptiScaler.dll"), []byte("payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(versionDir, "custom_release_helper.dll"), []byte("helper"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nestedDir := filepath.Join(versionDir, "CustomSub", "Deep")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedDir, "data.bin"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gameDir := t.TempDir()
+	// A user file inside CustomSub must survive uninstall (only empty dirs are removed).
+	userKeep := filepath.Join(gameDir, "CustomSub", "user.cfg")
+	if err := os.MkdirAll(filepath.Dir(userKeep), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userKeep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CopyVersionTree(versionDir, gameDir, "dxgi.dll"); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := ReadManifest(gameDir)
+	if !ok || len(m.Files) != 2 {
+		t.Fatalf("manifest Files = %+v, want 2 tracked files", m.Files)
+	}
+	if err := RemoveFromGameDir(gameDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "custom_release_helper.dll")); !os.IsNotExist(err) {
+		t.Fatal("manifest-tracked custom file was not removed")
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "CustomSub", "Deep")); !os.IsNotExist(err) {
+		t.Fatal("emptied nested dir CustomSub/Deep was not removed")
+	}
+	if _, err := os.Stat(userKeep); err != nil {
+		t.Fatalf("user file in shared subdir was removed: %v", err)
+	}
+
+	// Legacy manifest without Files still cleans the legacy list.
+	legacyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyDir, ManifestFile), []byte(`{"version":"v0","injection_dll":"dxgi.dll"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "fakenvapi.dll"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveFromGameDir(legacyDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "fakenvapi.dll")); !os.IsNotExist(err) {
+		t.Fatal("legacy manifest fallback did not remove fakenvapi.dll")
+	}
+}
+
+func TestCopyAndRemoveCaseInsensitiveHookAndPreexistingFiles(t *testing.T) {
+	versionDir := fakeReleaseDir(t)
+	gameDir := t.TempDir()
+
+	// Pre-existing uppercase hook and pre-existing non-hook file (fakenvapi.dll).
+	if err := os.WriteFile(filepath.Join(gameDir, "DXGI.DLL"), []byte("game-dxgi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gameDir, "fakenvapi.dll"), []byte("game-fakenvapi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CopyVersionTree(versionDir, gameDir, "dxgi.dll"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(gameDir, "DXGI.DLL")); !os.IsNotExist(err) {
+		t.Fatal("mixed-case DXGI.DLL should have been moved into backup")
+	}
+	assertFileContent(t, filepath.Join(gameDir, "dxgi.dll"), "payload")
+	assertFileContent(t, filepath.Join(gameDir, "fakenvapi.dll"), "nvapi")
+	assertFileContent(t, filepath.Join(gameDir, BackupDir, "fakenvapi.dll"), "game-fakenvapi")
+
+	if err := RemoveFromGameDir(gameDir); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, filepath.Join(gameDir, "dxgi.dll"), "game-dxgi")
+	assertFileContent(t, filepath.Join(gameDir, "fakenvapi.dll"), "game-fakenvapi")
+}
+
+func TestConfigureINIHonorsSpoofDLSSForUnknownVendor(t *testing.T) {
+	gameDir := t.TempDir()
+	ini := filepath.Join(gameDir, "OptiScaler.ini")
+	if err := os.WriteFile(ini, []byte("[Upscalers]\nDx11Upscaler=auto\nDx12Upscaler=auto\nVulkanUpscaler=auto\n[Spoofing]\nDxgi=false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ConfigureINI(gameDir, InstallOptions{SpoofDLSS: true}, GPU{Vendor: "Unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := IniGet(ini, "Spoofing", "Dxgi"); got != "auto" {
+		t.Fatalf("Spoofing.Dxgi = %q, want auto when SpoofDLSS=true on Unknown vendor", got)
+	}
+}

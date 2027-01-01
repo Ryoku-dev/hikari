@@ -343,3 +343,119 @@ func TestRejectsInvalidVersionNames(t *testing.T) {
 }
 
 func srvURL(r *http.Request) string { return "http://" + r.Host }
+
+func TestExtractTgzStrip1LinksAndTraversal(t *testing.T) {
+	makeTar := func(entries []struct {
+		hdr  *tar.Header
+		body string
+	}) string {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		for _, e := range entries {
+			if err := tw.WriteHeader(e.hdr); err != nil {
+				t.Fatal(err)
+			}
+			if e.body != "" {
+				if _, err := tw.Write([]byte(e.body)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		_ = tw.Close()
+		_ = gz.Close()
+		p := filepath.Join(t.TempDir(), "test.tar.gz")
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	good := makeTar([]struct {
+		hdr  *tar.Header
+		body string
+	}{
+		{&tar.Header{Name: "top/lib/real.so", Mode: 0o644, Size: 4, Typeflag: tar.TypeReg}, "data"},
+		{&tar.Header{Name: "top/bin/sym", Typeflag: tar.TypeSymlink, Linkname: "../lib/real.so"}, ""},
+		{&tar.Header{Name: "top/lib/hard.so", Typeflag: tar.TypeLink, Linkname: "top/lib/real.so"}, ""},
+	})
+	dest := t.TempDir()
+	if err := extractTgzStrip1(good, dest); err != nil {
+		t.Fatalf("extractTgzStrip1 good: %v", err)
+	}
+	target, err := os.Readlink(filepath.Join(dest, "bin", "sym"))
+	if err != nil || target != "../lib/real.so" {
+		t.Fatalf("symlink = %q (%v), want ../lib/real.so", target, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dest, "lib", "hard.so"))
+	if err != nil || string(b) != "data" {
+		t.Fatalf("hardlink = %q (%v), want data", b, err)
+	}
+
+	badSym := makeTar([]struct {
+		hdr  *tar.Header
+		body string
+	}{
+		{&tar.Header{Name: "top/bin/escape", Typeflag: tar.TypeSymlink, Linkname: "../../etc/passwd"}, ""},
+	})
+	if err := extractTgzStrip1(badSym, t.TempDir()); err == nil {
+		t.Fatal("escaping symlink must be rejected")
+	}
+
+	badHard := makeTar([]struct {
+		hdr  *tar.Header
+		body string
+	}{
+		{&tar.Header{Name: "top/bin/escape", Typeflag: tar.TypeLink, Linkname: "top/../../etc/passwd"}, ""},
+	})
+	if err := extractTgzStrip1(badHard, t.TempDir()); err == nil {
+		t.Fatal("escaping hardlink must be rejected")
+	}
+}
+
+func TestWinemgrDiscoveryExtrasAndLegacyVDF(t *testing.T) {
+	home := t.TempDir()
+	data := t.TempDir()
+	debian := filepath.Join(home, ".steam", "debian-installation")
+	mkFile(t, filepath.Join(debian, "compatibilitytools.d", "GE-Deb", "proton"))
+	mkFile(t, filepath.Join(debian, "compatibilitytools.d", ".extract-tmp", "proton"))
+	rootLink := filepath.Join(home, ".steam", "root")
+	mkFile(t, filepath.Join(rootLink, "compatibilitytools.d", "GE-Root", "proton"))
+
+	extraModern := t.TempDir()
+	extraLegacy := t.TempDir()
+	vdf := fmt.Sprintf(`"libraryfolders"
+{
+	"0"
+	{
+		"path"		"%s"
+	}
+	"1"		"%s"
+}`, extraModern, extraLegacy)
+	if err := os.MkdirAll(filepath.Join(debian, "steamapps"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(debian, "steamapps", "libraryfolders.vdf"), []byte(vdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mkFile(t, filepath.Join(extraModern, "steamapps", "common", "Proton Modern", "proton"))
+	mkFile(t, filepath.Join(extraLegacy, "steamapps", "common", "Proton Legacy", "proton"))
+
+	m := NewForTest(home, data, nil)
+	versions, err := m.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, v := range versions {
+		names[v.Name] = true
+	}
+	for _, want := range []string{"GE-Deb", "GE-Root", "Proton Modern", "Proton Legacy"} {
+		if !names[want] {
+			t.Errorf("missing discovered runner %q in %+v", want, versions)
+		}
+	}
+	if names[".extract-tmp"] {
+		t.Error("hidden .extract-tmp directory must be skipped")
+	}
+}

@@ -243,3 +243,21 @@ func TestInstallIntoKeepsDLLWhenCopyFails(t *testing.T) {
 		t.Fatalf("a failed install must not write the version marker: %v", err)
 	}
 }
+
+func TestNVAPIUsesX32And32BitPrefixRejectsMissingX86(t *testing.T) {
+	nvapiTree := writeTree(t, []string{"nvapi64.dll"}, []string{"nvapi.dll"})
+	x64, x86, ok := Locate(NVAPI, nvapiTree)
+	if !ok || filepath.Base(x64) != "x64" || filepath.Base(x86) != "x32" {
+		t.Fatalf("Locate(NVAPI) = (%q, %q, %v), want x64 and x32", x64, x86, ok)
+	}
+
+	prefix := prefixDirs(t, false)
+	x64Only := writeTree(t, []string{"nvapi64.dll"}, nil)
+	i := NewInstaller(t.TempDir(), slog.New(slog.DiscardHandler))
+	if _, err := i.InstallInto(context.Background(), prefix, NVAPI, "v0.9", x64Only, nil); err == nil {
+		t.Fatal("InstallInto on 32-bit prefix must error when x32 directory is missing")
+	}
+	if _, err := os.Stat(filepath.Join(system32Path(prefix), "nvapi64.dll")); !os.IsNotExist(err) {
+		t.Fatal("InstallInto must not copy 64-bit nvapi64.dll into a 32-bit system32")
+	}
+}

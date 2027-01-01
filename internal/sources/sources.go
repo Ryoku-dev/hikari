@@ -6,9 +6,11 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,6 +26,10 @@ import (
 	"hikari/internal/atomicfile"
 )
 
+// maxManifestBytes bounds how large a fetched catalog JSON may be. A var so
+// tests can shrink it cheaply.
+var maxManifestBytes int64 = 64 << 20
+
 // Source is one external catalog the user added.
 type Source struct {
 	Name      string    `json:"name"`
@@ -38,17 +44,22 @@ type Source struct {
 // upload date, source) lets several sources be shown together like Hydra's
 // download-options list.
 type DownloadOption struct {
-	Name         string     `json:"name,omitempty"`
-	Title        string     `json:"title,omitempty"`
-	Size         string     `json:"size,omitempty"`
-	URIs         []string   `json:"uris"`
-	URIGroups    [][]string `json:"uri_groups,omitempty"`
-	Mirrors      []Mirror   `json:"mirrors,omitempty"`
-	UploadDate   string     `json:"upload_date,omitempty"`
-	Source       string     `json:"source,omitempty"`
-	SourceURL    string     `json:"source_url,omitempty"`
-	SourceGameID string     `json:"source_game_id,omitempty"`
-	OptionIndex  int        `json:"option_index,omitempty"`
+	Name               string     `json:"name,omitempty"`
+	Title              string     `json:"title,omitempty"`
+	Size               string     `json:"size,omitempty"`
+	URIs               []string   `json:"uris"`
+	URIGroups          [][]string `json:"uri_groups,omitempty"`
+	Mirrors            []Mirror   `json:"mirrors,omitempty"`
+	UploadDate         string     `json:"upload_date,omitempty"`
+	Source             string     `json:"source,omitempty"`
+	SourceURL          string     `json:"source_url,omitempty"`
+	SourceGameID       string     `json:"source_game_id,omitempty"`
+	OptionIndex        int        `json:"option_index,omitempty"`
+	FilePassword       string     `json:"filePassword,omitempty"`
+	DefaultCommandArgs string     `json:"defaultCommandArgs,omitempty"`
+	Tags               []string   `json:"tags,omitempty"`
+	Shop               string     `json:"shop,omitempty"`
+	ObjectID           string     `json:"objectId,omitempty"`
 }
 
 // Game is one entry of a catalog.
@@ -77,6 +88,7 @@ type Store struct {
 	mu           sync.Mutex
 	list         []Source
 	catalog      []Game
+	catalogSums  []OptionSummary
 	catalogIndex map[string]int
 	catalogReady bool
 	catalogGen   uint64
@@ -143,6 +155,7 @@ func (s *Store) save() error {
 // invalidateLocked drops the merged catalogue cache. The caller holds s.mu.
 func (s *Store) invalidateLocked() {
 	s.catalog = nil
+	s.catalogSums = nil
 	s.catalogIndex = nil
 	s.catalogReady = false
 	s.catalogGen++
@@ -266,14 +279,16 @@ func (s *Store) Add(name, rawURL string) (Source, error) {
 	if src.Name == "" {
 		src.Name = fallbackName(loc)
 	}
-	s.list = append(s.list, src)
-	list := make([]Source, len(s.list))
+	list := make([]Source, len(s.list)+1)
 	copy(list, s.list)
-	s.invalidateLocked()
-	s.mu.Unlock()
+	list[len(s.list)] = src
 	if err := writeList(s.path, list); err != nil {
+		s.mu.Unlock()
 		return Source{}, err
 	}
+	s.list = list
+	s.invalidateLocked()
+	s.mu.Unlock()
 	return src, nil
 }
 
@@ -292,13 +307,18 @@ func (s *Store) Remove(nameOrURL string) error {
 		return fmt.Errorf("no source %q", nameOrURL)
 	}
 	src := s.list[idx]
-	s.list = append(s.list[:idx], s.list[idx+1:]...)
-	list := make([]Source, len(s.list))
-	copy(list, s.list)
+	list := make([]Source, 0, len(s.list)-1)
+	list = append(list, s.list[:idx]...)
+	list = append(list, s.list[idx+1:]...)
+	if err := writeList(s.path, list); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.list = list
 	s.invalidateLocked()
 	s.mu.Unlock()
 	_ = os.Remove(s.cachePath(src))
-	return writeList(s.path, list)
+	return nil
 }
 
 func writeList(path string, list []Source) error {
@@ -309,10 +329,34 @@ func writeList(path string, list []Source) error {
 	return atomicfile.Write(path, data)
 }
 
+var trackingParams = map[string]bool{
+	"fbclid":  true,
+	"gclid":   true,
+	"si":      true,
+	"ref":     true,
+	"ref_src": true,
+}
+
+func isTrackingParam(name string) bool {
+	lower := strings.ToLower(name)
+	return trackingParams[lower] || strings.HasPrefix(lower, "utm_")
+}
+
 func validateLocation(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", fmt.Errorf("url must not be empty")
+	}
+	if strings.HasPrefix(raw, "~/") || raw == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot expand home directory for %q: %w", raw, err)
+		}
+		if raw == "~" {
+			raw = home
+		} else {
+			raw = filepath.Join(home, raw[2:])
+		}
 	}
 	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "file://") {
 		loc := raw
@@ -332,7 +376,34 @@ func validateLocation(raw string) (string, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("%q is not an http(s) url or local file", raw)
 	}
-	return raw, nil
+	// Match Hydra's download_sources/fetch.rs URL normalization.
+	host := strings.TrimSuffix(u.Host, ".")
+	u.Host = host
+	u.Fragment = ""
+	if u.RawQuery != "" {
+		q := u.Query()
+		changed := false
+		for k := range q {
+			if isTrackingParam(k) {
+				q.Del(k)
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	}
+	if strings.EqualFold(u.Hostname(), "github.com") {
+		parts := strings.SplitN(strings.TrimPrefix(u.Path, "/"), "/", 4)
+		if len(parts) == 4 && (parts[2] == "raw" || parts[2] == "blob") && parts[3] != "" {
+			u.Host = "raw.githubusercontent.com"
+			u.Path = "/" + parts[0] + "/" + parts[1] + "/" + parts[3]
+		}
+	}
+	if u.Path != "/" {
+		u.Path = strings.TrimRight(u.Path, "/")
+	}
+	return u.String(), nil
 }
 
 func fallbackName(loc string) string {
@@ -369,8 +440,8 @@ func (s *Store) Fetch(ctx context.Context, src Source) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	name := src.Name
 	s.mu.Lock()
+	name := src.Name
 	idx := -1
 	for i := range s.list {
 		if s.list[i].URL == src.URL {
@@ -378,9 +449,9 @@ func (s *Store) Fetch(ctx context.Context, src Source) (Manifest, error) {
 			break
 		}
 	}
-	var list []Source
+	var updatedSource Source
 	if idx >= 0 {
-		cur := &s.list[idx]
+		cur := s.list[idx]
 		autoNamed := cur.Name == "" || cur.Name == fallbackName(cur.URL)
 		if autoNamed && strings.TrimSpace(mf.Name) != "" {
 			cur.Name = strings.TrimSpace(mf.Name)
@@ -390,20 +461,46 @@ func (s *Store) Fetch(ctx context.Context, src Source) (Manifest, error) {
 		}
 		cur.GameCount = len(mf.Games)
 		name = cur.Name
-		list = make([]Source, len(s.list))
-		copy(list, s.list)
-		s.invalidateLocked()
+		updatedSource = cur
 	}
 	s.mu.Unlock()
 	if name != "" {
 		mf.Name = name
 	}
-	if idx >= 0 {
-		_ = writeList(s.path, list)
+
+	// Write manifest cache file BEFORE invalidating the in-memory catalog so
+	// concurrent readers never observe an empty cache during a refresh.
+	if err := os.MkdirAll(s.cache, 0o755); err != nil {
+		return Manifest{}, fmt.Errorf("creating source cache dir: %w", err)
 	}
-	_ = os.MkdirAll(s.cache, 0o755)
-	if data, err := json.Marshal(mf); err == nil {
-		_ = atomicfile.Write(s.cachePath(src), data)
+	data, err := json.Marshal(mf)
+	if err != nil {
+		return Manifest{}, fmt.Errorf("marshaling source manifest: %w", err)
+	}
+	if err := atomicfile.Write(s.cachePath(src), data); err != nil {
+		return Manifest{}, fmt.Errorf("writing source cache: %w", err)
+	}
+
+	s.mu.Lock()
+	idx = -1
+	for i := range s.list {
+		if s.list[i].URL == src.URL {
+			idx = i
+			break
+		}
+	}
+	var list []Source
+	if idx >= 0 {
+		s.list[idx] = updatedSource
+		list = make([]Source, len(s.list))
+		copy(list, s.list)
+		s.invalidateLocked()
+	}
+	s.mu.Unlock()
+	if idx >= 0 {
+		if err := writeList(s.path, list); err != nil {
+			return mf, fmt.Errorf("writing sources list: %w", err)
+		}
 	}
 	return mf, nil
 }
@@ -445,12 +542,15 @@ func (s *Store) Catalog() []Game {
 	s.mu.Lock()
 	if s.catalogGen == gen {
 		s.loadCoversLocked()
+		sums := make([]OptionSummary, len(cat))
 		for i := range cat {
 			if entry, ok := s.covers[cat[i].ID]; ok && entry.URL != "" {
 				cat[i].Cover = entry.URL
 			}
+			sums[i] = SummarizeGame(cat[i])
 		}
 		s.catalog = cat
+		s.catalogSums = sums
 		s.catalogReady = true
 		s.catalogIndex = make(map[string]int, len(cat))
 		for i := range cat {
@@ -461,6 +561,24 @@ func (s *Store) Catalog() []Game {
 	out := make([]Game, len(cat))
 	copy(out, cat)
 	return out
+}
+
+func (s *Store) catalogWithSummaries() ([]Game, []OptionSummary) {
+	cat := s.Catalog()
+	s.mu.Lock()
+	var sums []OptionSummary
+	if s.catalogReady && len(s.catalogSums) == len(s.catalog) && len(s.catalog) == len(cat) {
+		sums = make([]OptionSummary, len(s.catalogSums))
+		copy(sums, s.catalogSums)
+	}
+	s.mu.Unlock()
+	if sums == nil {
+		sums = make([]OptionSummary, len(cat))
+		for i := range cat {
+			sums[i] = SummarizeGame(cat[i])
+		}
+	}
+	return cat, sums
 }
 
 // CatalogPage returns one page of the merged catalogue, optionally filtered
@@ -475,7 +593,7 @@ func (s *Store) CatalogPage(query, sourceURL string, offset, limit int) ([]Game,
 // query, optional sourceURL, and download mode ("", "all", "auto", "torrent",
 // "direct", "browser"), along with mode counts across the query+source scope.
 func (s *Store) CatalogPageFiltered(query, sourceURL, mode string, offset, limit int) ([]Game, int, map[string]int) {
-	cat := s.Catalog()
+	cat, sums := s.catalogWithSummaries()
 	q := strings.ToLower(strings.TrimSpace(query))
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if offset < 0 {
@@ -489,7 +607,7 @@ func (s *Store) CatalogPageFiltered(query, sourceURL, mode string, offset, limit
 	}
 	page := make([]Game, 0, limit)
 	total := 0
-	for _, g := range cat {
+	for i, g := range cat {
 		if sourceURL != "" && !gameHasSource(g, sourceURL) {
 			continue
 		}
@@ -497,7 +615,7 @@ func (s *Store) CatalogPageFiltered(query, sourceURL, mode string, offset, limit
 			!strings.Contains(strings.ToLower(g.ID), q) {
 			continue
 		}
-		sum := SummarizeGame(g)
+		sum := sums[i]
 		counts["all"]++
 		if sum.AutoCount > 0 {
 			counts["auto"]++
@@ -511,7 +629,7 @@ func (s *Store) CatalogPageFiltered(query, sourceURL, mode string, offset, limit
 		if sum.BrowserOnly {
 			counts["browser"]++
 		}
-		if !gameMatchesMode(g, mode) {
+		if !summaryMatchesMode(sum, mode) {
 			continue
 		}
 		if total >= offset && len(page) < limit {
@@ -564,7 +682,11 @@ func buildCatalog(srcs []Source, load func(Source) (Manifest, bool)) []Game {
 		for _, g := range mf.Games {
 			key := titleKey(g.Title)
 			if key == "" {
-				key = "id:" + strings.ToLower(g.ID)
+				if g.ID != "" {
+					key = "id:" + strings.ToLower(g.ID)
+				} else {
+					key = fmt.Sprintf("hash:%016x", fnv64(strings.ToLower(strings.TrimSpace(g.Title))))
+				}
 			}
 			entry, seen := merged[key]
 			if !seen {
@@ -688,6 +810,8 @@ func FetchManifest(ctx context.Context, loc string) (Manifest, error) {
 		if err != nil {
 			return Manifest{}, err
 		}
+		req.Header.Set("User-Agent", BrowserUserAgent())
+		req.Header.Set("Accept", "*/*")
 		resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
 		if err != nil {
 			return Manifest{}, fmt.Errorf("fetching %s: %w", loc, err)
@@ -696,37 +820,56 @@ func FetchManifest(ctx context.Context, loc string) (Manifest, error) {
 		if resp.StatusCode != http.StatusOK {
 			return Manifest{}, fmt.Errorf("fetching %s: status %d", loc, resp.StatusCode)
 		}
-		data, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		data, err = io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
 		if err != nil {
 			return Manifest{}, err
 		}
+		if int64(len(data)) > maxManifestBytes {
+			return Manifest{}, fmt.Errorf("fetching %s: manifest exceeds %d bytes", loc, maxManifestBytes)
+		}
 	} else {
-		data, err = os.ReadFile(loc)
+		f, ferr := os.Open(loc)
+		if ferr != nil {
+			return Manifest{}, ferr
+		}
+		defer f.Close()
+		if st, serr := f.Stat(); serr == nil && st.Size() > maxManifestBytes {
+			return Manifest{}, fmt.Errorf("reading %s: manifest exceeds %d bytes", loc, maxManifestBytes)
+		}
+		data, err = io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
 		if err != nil {
 			return Manifest{}, err
+		}
+		if int64(len(data)) > maxManifestBytes {
+			return Manifest{}, fmt.Errorf("reading %s: manifest exceeds %d bytes", loc, maxManifestBytes)
 		}
 	}
 	return parseManifest(data)
 }
 
 type hydraDownload struct {
-	Title      string     `json:"title"`
-	URIs       []string   `json:"uris"`
-	URIGroups  [][]string `json:"uriGroups"`
-	UploadDate string     `json:"uploadDate"`
-	FileSize   string     `json:"fileSize"`
+	Title              string     `json:"title"`
+	URIs               []string   `json:"uris"`
+	URIGroups          [][]string `json:"uriGroups"`
+	UploadDate         string     `json:"uploadDate"`
+	FileSize           string     `json:"fileSize"`
+	FilePassword       string     `json:"filePassword"`
+	DefaultCommandArgs string     `json:"defaultCommandArgs"`
+	Tags               []string   `json:"tags"`
+	Shop               string     `json:"shop"`
+	ObjectID           string     `json:"objectId"`
 }
 
 func parseManifest(data []byte) (Manifest, error) {
 	data = trimBOM(data)
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
 		return Manifest{}, fmt.Errorf("manifest is empty")
 	}
 	// Shape 1: bare array of games.
-	if strings.HasPrefix(trimmed, "[") {
+	if trimmed[0] == '[' {
 		var games []Game
-		if err := json.Unmarshal(data, &games); err != nil {
+		if err := json.Unmarshal(trimmed, &games); err != nil {
 			return Manifest{}, fmt.Errorf("manifest: %w", err)
 		}
 		return Manifest{Games: normalizeGames(games)}, nil
@@ -789,7 +932,11 @@ func gamesFromHydraLinks(catalogName string, downloads []hydraDownload) []Game {
 		}
 		key := titleKey(title)
 		if key == "" {
-			key = "slug:" + Slug(title)
+			if s := Slug(title); s != "" {
+				key = "slug:" + s
+			} else {
+				key = fmt.Sprintf("hash:%016x", fnv64(strings.ToLower(strings.TrimSpace(title))))
+			}
 		}
 		idx, ok := byKey[key]
 		if !ok {
@@ -802,13 +949,18 @@ func gamesFromHydraLinks(catalogName string, downloads []hydraDownload) []Game {
 			byKey[key] = idx
 		}
 		opt := DownloadOption{
-			Name:       detail,
-			Title:      raw,
-			Size:       strings.TrimSpace(dl.FileSize),
-			URIs:       uris,
-			URIGroups:  groups,
-			Mirrors:    BuildMirrors(uris, groups),
-			UploadDate: strings.TrimSpace(dl.UploadDate),
+			Name:               detail,
+			Title:              raw,
+			Size:               strings.TrimSpace(dl.FileSize),
+			URIs:               uris,
+			URIGroups:          groups,
+			Mirrors:            BuildMirrors(uris, groups),
+			UploadDate:         strings.TrimSpace(dl.UploadDate),
+			FilePassword:       strings.TrimSpace(dl.FilePassword),
+			DefaultCommandArgs: strings.TrimSpace(dl.DefaultCommandArgs),
+			Tags:               dl.Tags,
+			Shop:               strings.TrimSpace(dl.Shop),
+			ObjectID:           strings.TrimSpace(dl.ObjectID),
 		}
 		if opt.Name == "" {
 			opt.Name = raw
@@ -825,7 +977,7 @@ func cleanURIs(uris []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, u := range uris {
-		u = strings.TrimSpace(u)
+		u = strings.TrimSpace(html.UnescapeString(strings.TrimSpace(u)))
 		if !IsValidDownloadURI(u) || seen[u] {
 			continue
 		}
@@ -1079,6 +1231,8 @@ func isMetaGroup(inner string) bool {
 // aliases and accents so "Hollow Knight: Silksong Free Download (v1.0)",
 // "Hollow Knight: Silksong – Deluxe Edition, v1.0 + DLCs" and
 // "Hollow Knight Silksong 1.0.2" meet under one title.
+var parenYearRe = regexp.MustCompile(`^\(\s*((?:19|20)\d{2})\s*\)$`)
+
 func titleKey(title string) string {
 	s := strings.TrimSpace(title)
 	if s == "" {
@@ -1087,7 +1241,15 @@ func titleKey(title string) string {
 	if i := strings.Index(s, " / "); i > 0 {
 		s = s[:i]
 	}
-	s = parenOrBracket.ReplaceAllString(s, " ")
+	// Preserve 4-digit release years like (2005) vs (2024) so remakes do not
+	// collapse together, while dropping other parenthetical/bracketed tags.
+	s = parenOrBracket.ReplaceAllStringFunc(s, func(tok string) string {
+		trimmed := strings.TrimSpace(tok)
+		if m := parenYearRe.FindStringSubmatch(trimmed); m != nil {
+			return " " + m[1] + " "
+		}
+		return " "
+	})
 	for {
 		next := strings.TrimSpace(editionSuffix.ReplaceAllString(s, ""))
 		if next == s {

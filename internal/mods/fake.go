@@ -141,6 +141,22 @@ func (f *Fake) Restore(ctx context.Context, game string, sink Sink) error {
 	return nil
 }
 
+func (f *Fake) ClearDeployState(_ context.Context, game string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if known := f.findLocked(game); known != nil {
+		delete(f.deployed, known.ID)
+		return nil
+	}
+	for _, g := range f.games {
+		if strings.EqualFold(g.ID, game) || strings.EqualFold(g.Name, game) || (g.SteamAppID != "" && g.SteamAppID == game) {
+			delete(f.deployed, g.ID)
+			return nil
+		}
+	}
+	return &Error{Kind: KindNotFound, Message: fmt.Sprintf("Amethyst has no handler for '%s'", game)}
+}
+
 func (f *Fake) Install(ctx context.Context, req InstallRequest, sink Sink) (string, error) {
 	archive := req.Archive
 	if req.URL != "" {

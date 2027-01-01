@@ -171,6 +171,21 @@ func TestLaunchOptionsHint(t *testing.T) {
 	if got := LaunchOptions(""); got != "WINEDLLOVERRIDES=dxgi=n,b %command%" {
 		t.Fatalf("default: %q", got)
 	}
+	if got := LaunchOptions("OptiScaler.asi"); got != "" {
+		t.Fatalf("asi hook must not emit WINEDLLOVERRIDES: %q", got)
+	}
+}
+
+func TestParseVDFBOMCommentsAndCaseInsensitiveLibraryFolders(t *testing.T) {
+	raw := "\xef\xbb\xbf# top comment\n\"LibraryFolders\" {\n  // nested comment\n  \"0\" { \"path\" \"/games/lib\" }\n}"
+	doc, err := parseVDF(raw)
+	if err != nil {
+		t.Fatalf("parseVDF failed on BOM/# comment: %v", err)
+	}
+	maps := vdfMaps(doc, "libraryfolders")
+	if len(maps) != 1 || vdfString(maps[0], "path") != "/games/lib" {
+		t.Fatalf("case-insensitive libraryfolders lookup failed: %+v", maps)
+	}
 }
 
 func TestSteamArtFindsEveryCacheLayout(t *testing.T) {
@@ -271,9 +286,14 @@ func TestIsSteamTool(t *testing.T) {
 		{"228980", "Steamworks Common Redistributables", true},
 		{"1493710", "Proton Experimental", true},
 		{"9999999", "Proton 10.0", true},
+		{"9999998", "Proton Hotfix", true},
+		{"9999997", "Proton-GE", true},
 		{"1628350", "Steam Linux Runtime 3.0 (sniper)", true},
 		{"546050", "Half-Life 2: Ep One", false},
 		{"1234", "Proxima", false},
+		{"2345", "Proton Pulse", false},
+		{"3456", "Proton Bus Simulator", false},
+		{"4567", "Proton Wars", false},
 	} {
 		if got := isSteamTool(tc.id, tc.name); got != tc.want {
 			t.Errorf("isSteamTool(%q,%q) = %v, want %v", tc.id, tc.name, got, tc.want)

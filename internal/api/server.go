@@ -24,7 +24,26 @@ type Server struct {
 	mu      sync.Mutex
 	methods map[string]Handler
 	subs    map[*subscriber]struct{}
-	conns   map[peer]struct{}
+	conns   map[*connPeer]struct{}
+}
+
+// connPeer serialises concurrent writes (RPC replies and event pump frames)
+// and their write deadlines on a single accepted net.Conn.
+type connPeer struct {
+	conn net.Conn
+	wmu  sync.Mutex
+}
+
+func (c *connPeer) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	defer c.conn.SetWriteDeadline(time.Time{})
+	return c.conn.Write(p)
+}
+
+func (c *connPeer) Close() error {
+	return c.conn.Close()
 }
 
 func NewServer(log *slog.Logger) *Server {
@@ -35,7 +54,7 @@ func NewServer(log *slog.Logger) *Server {
 		log:     log,
 		methods: map[string]Handler{},
 		subs:    map[*subscriber]struct{}{},
-		conns:   map[peer]struct{}{},
+		conns:   map[*connPeer]struct{}{},
 	}
 	s.methods["events.subscribe"] = s.handleSubscribe
 	return s
@@ -151,10 +170,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			}
 			return fmt.Errorf("hikari: accept: %w", err)
 		}
-		s.addConn(conn)
+		cp := &connPeer{conn: conn}
+		s.addConn(cp)
 		go func() {
-			s.serveConn(ctx, conn)
-			s.removeConn(conn)
+			s.serveConn(ctx, cp)
+			s.removeConn(cp)
 		}()
 	}
 }
@@ -179,13 +199,13 @@ func removeStaleSocket(path string) error {
 	return os.Remove(path)
 }
 
-func (s *Server) addConn(c peer) {
+func (s *Server) addConn(c *connPeer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.conns[c] = struct{}{}
 }
 
-func (s *Server) removeConn(c peer) {
+func (s *Server) removeConn(c *connPeer) {
 	s.mu.Lock()
 	var subs []*subscriber
 	for sc := range s.subs {
@@ -206,7 +226,7 @@ func (s *Server) removeConn(c peer) {
 
 func (s *Server) closeAll() {
 	s.mu.Lock()
-	conns := make([]peer, 0, len(s.conns))
+	conns := make([]*connPeer, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)
 	}
@@ -216,7 +236,8 @@ func (s *Server) closeAll() {
 	}
 }
 
-const maxRequestLine = 1 << 20
+// maxRequestLine leaves headroom above ask.ChatMaxBytes (4 MiB) plus JSON-RPC framing.
+const maxRequestLine = 8 << 20
 
 func readLine(r *bufio.Reader, max int) ([]byte, error) {
 	var line []byte
@@ -237,23 +258,22 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 
 var errLineTooLong = errors.New("request line too long")
 
-func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
+func (s *Server) serveConn(ctx context.Context, cp *connPeer) {
 	// A panicking reader or reply must not take the daemon down (handlers are
 	// recovered per request in answer). Log it, drop this connection, and let
 	// Serve keep accepting.
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("connection panicked", "err", r)
-			_ = conn.Close()
+			_ = cp.Close()
 		}
 	}()
-	r := bufio.NewReader(conn)
-	var wmu sync.Mutex
+	r := bufio.NewReader(cp.conn)
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(time.Hour))
+		_ = cp.conn.SetReadDeadline(time.Now().Add(time.Hour))
 		line, err := readLine(r, maxRequestLine)
 		if errors.Is(err, errLineTooLong) {
-			s.reply(&wmu, conn, &Response{JSONRPC: "2.0", Error: &Error{Code: CodeInvalidRequest, Message: "request line too long"}})
+			s.reply(cp, &Response{JSONRPC: "2.0", Error: &Error{Code: CodeInvalidRequest, Message: "request line too long"}})
 			return
 		}
 		if err != nil {
@@ -261,14 +281,14 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 		}
 		var req Request
 		if err := json.Unmarshal([]byte(line), &req); err != nil || req.JSONRPC != "2.0" || req.Method == "" {
-			s.reply(&wmu, conn, &Response{JSONRPC: "2.0", ID: req.ID, Error: &Error{Code: CodeInvalidRequest, Message: "malformed request line"}})
+			s.reply(cp, &Response{JSONRPC: "2.0", ID: req.ID, Error: &Error{Code: CodeInvalidRequest, Message: "malformed request line"}})
 			continue
 		}
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue
 		}
-		go s.answer(ctx, conn, req, func(resp *Response) {
-			s.reply(&wmu, conn, resp)
+		go s.answer(ctx, cp, req, func(resp *Response) {
+			s.reply(cp, resp)
 		})
 	}
 }
@@ -287,16 +307,10 @@ func (s *Server) answer(ctx context.Context, conn peer, req Request, send func(*
 	send(s.dispatch(ctx, conn, req))
 }
 
-func (s *Server) reply(wmu *sync.Mutex, conn peer, resp *Response) {
+func (s *Server) reply(conn peer, resp *Response) {
 	b, err := json.Marshal(resp)
 	if err != nil {
 		b = []byte(`{"jsonrpc":"2.0","error":{"code":-32003,"message":"reply marshal failed"}}`)
-	}
-	wmu.Lock()
-	defer wmu.Unlock()
-	if nc, ok := conn.(net.Conn); ok {
-		_ = nc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		defer nc.SetWriteDeadline(time.Time{})
 	}
 	_, _ = conn.Write(append(b, '\n'))
 }

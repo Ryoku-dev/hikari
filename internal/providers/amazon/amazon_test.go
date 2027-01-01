@@ -230,3 +230,80 @@ func TestRegisteredDeviceWithoutAUserIsNotALogin(t *testing.T) {
 		t.Fatalf("want an actionable failure, got %v", err)
 	}
 }
+
+func TestUninstallKeepFilesRemovesOnlyInstalledEntry(t *testing.T) {
+	p, paths := newTestProvider(t)
+	gameDir := filepath.Join(t.TempDir(), "TamagoQuest")
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(gameDir, "game.exe")
+	if err := os.WriteFile(marker, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installedPath := filepath.Join(paths.EngineAmazon, "installed.json")
+	content := `[{"id":"amzn-tamago","version":"1.0","path":"` + gameDir + `","extra":"keep"},{"id":"amzn-other","version":"2.0","path":"/other"}]`
+	if err := os.WriteFile(installedPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := p.Uninstall(context.Background(), "amzn-tamago", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("keepFiles deleted game files: %v", err)
+	}
+	raw, err := os.ReadFile(installedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "amzn-tamago") || !strings.Contains(string(raw), "amzn-other") {
+		t.Fatalf("installed.json not updated properly: %s", raw)
+	}
+	if err := p.Uninstall(context.Background(), "amzn-missing", true); err == nil {
+		t.Fatal("expected error uninstalling unknown game with keepFiles")
+	}
+}
+
+func TestCompleteLoginWithoutTypoedStderrAndRedactsSecrets(t *testing.T) {
+	script := `#!/bin/sh
+case "$1" in
+  auth)
+    printf '{"url":"https://example.test/amazon-login","code_verifier":"secret-verifier","serial":"sr","client_id":"cid"}'
+    exit 0 ;;
+  register)
+    echo "Successfully registered device with code=secret-auth-code verifier=secret-verifier" >&2
+    mkdir -p "$NILE_CONFIG_PATH"
+    printf '{"user_id":"u-9","name":"NewUser"}' > "$NILE_CONFIG_PATH/current_user.json"
+    exit 0 ;;
+esac
+exit 1
+`
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nile")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	paths := config.ResolveFrom(t.TempDir(), t.TempDir())
+	if err := paths.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	eng := engine.NewManager(config.EnginesSettings{NileBin: bin}, nil)
+	p := New(eng, engine.NewRunner(logger), paths)
+
+	if _, err := p.BeginLogin(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := p.CompleteLogin(context.Background(), "secret-auth-code")
+	if err != nil {
+		t.Fatalf("CompleteLogin failed without typoed stderr: %v", err)
+	}
+	if !st.LoggedIn || st.User != "NewUser" {
+		t.Fatalf("unexpected auth status: %+v", st)
+	}
+	if strings.Contains(logs.String(), "secret-auth-code") || strings.Contains(logs.String(), "secret-verifier") {
+		t.Fatalf("secrets leaked in logs: %s", logs.String())
+	}
+}

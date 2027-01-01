@@ -19,6 +19,9 @@ import (
 // registerSources wires the external download source namespace: Hydra-style
 // JSON catalogs the user adds by URL, searched and downloaded like any store.
 func (d *daemon) registerSources(srv *api.Server) {
+	if d.paths.DataDir != "" {
+		sources.SetGofileCacheDir(d.paths.DataDir)
+	}
 	srv.Register("sources.list", func(c context.Context, params json.RawMessage) (any, error) {
 		return map[string]any{"sources": d.srcs.List()}, nil
 	})
@@ -35,11 +38,12 @@ func (d *daemon) registerSources(srv *api.Server) {
 		if err != nil {
 			return nil, api.Errorf(api.CodeInvalidParams, "%s", err)
 		}
-		// Fetch right away so a bad catalog fails here instead of at search.
+		// Fetch right away so a bad catalog fails cleanly and rolls back.
 		mf, ferr := d.srcs.Fetch(c, src)
 		if ferr != nil {
-			d.log.Warn("source added but its catalog failed to fetch", "source", src.URL, "err", ferr)
-			return map[string]any{"source": src, "fetched": false, "error": ferr.Error()}, nil
+			_ = d.srcs.Remove(src.URL)
+			d.log.Warn("source catalog failed to fetch; rolled back", "source", src.URL, "err", ferr)
+			return nil, api.Errorf(api.CodeNotAvailable, "failed to fetch catalog %s: %s", src.URL, ferr)
 		}
 		if updated, ok := d.srcs.Get(src.URL); ok {
 			src = updated
@@ -117,10 +121,13 @@ func (d *daemon) registerSources(srv *api.Server) {
 				return nil, api.Errorf(api.CodeInvalidParams, "params must be {query?, url?, mode?, offset?, limit?}")
 			}
 		}
+		sourceURL := ""
 		if p.URL != "" {
-			if _, ok := d.srcs.Get(p.URL); !ok {
+			src, ok := d.srcs.Get(p.URL)
+			if !ok {
 				return nil, api.Errorf(api.CodeNotFound, "no source %q", p.URL)
 			}
+			sourceURL = src.URL
 		}
 		if p.Offset < 0 {
 			p.Offset = 0
@@ -131,7 +138,7 @@ func (d *daemon) registerSources(srv *api.Server) {
 		if p.Limit > 200 {
 			p.Limit = 200
 		}
-		raw, total, modeCounts := d.srcs.CatalogPageFiltered(p.Query, p.URL, p.Mode, p.Offset, p.Limit)
+		raw, total, modeCounts := d.srcs.CatalogPageFiltered(p.Query, sourceURL, p.Mode, p.Offset, p.Limit)
 		games := make([]library.Game, 0, len(raw))
 		for _, g := range raw {
 			games = append(games, sourceLibraryGame(g))
@@ -272,10 +279,11 @@ func (d *daemon) registerSources(srv *api.Server) {
 			OptionBy string `json:"option_by"` // or match by name/title
 			URI      string `json:"uri"`       // optional explicit mirror URI
 			Mirror   *int   `json:"mirror"`    // optional 0-based mirror index
+			Strict   *bool  `json:"strict"`    // when true, try only the selected mirror/group
 			AddGame  *bool  `json:"add_game"`  // default true
 		}
 		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
-			return nil, api.Errorf(api.CodeInvalidParams, "params must be {id, url?, option?|option_by?, uri?, mirror?, add_game?}")
+			return nil, api.Errorf(api.CodeInvalidParams, "params must be {id, url?, option?|option_by?, uri?, mirror?, strict?, add_game?}")
 		}
 		addGame := true
 		if p.AddGame != nil {
@@ -284,9 +292,10 @@ func (d *daemon) registerSources(srv *api.Server) {
 		dlParams := sources.DownloadParams{MirrorIndex: -1}
 		if strings.TrimSpace(p.URI) != "" {
 			dlParams.MirrorURI = strings.TrimSpace(p.URI)
-			dlParams.Strict = true
 		} else if p.Mirror != nil {
 			dlParams.MirrorIndex = *p.Mirror
+		}
+		if p.Strict != nil && *p.Strict {
 			dlParams.Strict = true
 		}
 		res, err := d.resolveSourceDownload(c, p.ID, p.URL, p.Option, p.OptionBy)
@@ -312,14 +321,28 @@ func (d *daemon) registerSources(srv *api.Server) {
 			}
 		}
 
+		slug := sources.Slug(game.ID + "-" + game.Title)
+		if slug == "" {
+			slug = "download"
+		}
 		key := "sources/" + src.URL + "/" + game.ID
+		slugKey := "sources-dest/" + slug
 		if !d.beginJob(key) {
 			return nil, api.Errorf(api.CodeBusy, "a download is already running for %s", game.ID)
 		}
+		if !d.beginJob(slugKey) {
+			d.endJob(key)
+			return nil, api.Errorf(api.CodeBusy, "another download is already writing to %s", slug)
+		}
 		job := fmt.Sprintf("sources-download-%d", time.Now().UnixNano())
-		jobCtx, cancel := context.WithCancel(context.Background())
+		baseCtx := d.baseCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		jobCtx, cancel := context.WithCancel(baseCtx)
 		if !d.ownJob(key, &installJob{id: job, cancel: cancel}) {
 			cancel()
+			d.endJob(slugKey)
 			return nil, api.Errorf(api.CodeBusy, "a download is already running for %s", game.ID)
 		}
 		dlDir := filepath.Join(d.paths.DataDir, "downloads")
@@ -339,12 +362,17 @@ func (d *daemon) registerSources(srv *api.Server) {
 			srv.Publish("sources.progress", ev)
 		}
 		go func() {
+			defer cancel()
 			defer d.endJob(key)
+			defer d.endJob(slugKey)
 			result, err := sources.DownloadWithOptions(jobCtx, dlDir, game, opt, dlParams, func(pr sources.Progress) {
 				extra := map[string]any{
 					"phase": pr.Phase, "percent": pr.Percent,
-					"bytes_done": pr.BytesDone, "bytes_total": pr.BytesTotal,
 					"message": pr.Message,
+				}
+				if pr.Phase != "extract" || pr.BytesTotal > 0 {
+					extra["bytes_done"] = pr.BytesDone
+					extra["bytes_total"] = pr.BytesTotal
 				}
 				if pr.Speed > 0 {
 					extra["speed"] = pr.Speed
@@ -377,23 +405,98 @@ func (d *daemon) registerSources(srv *api.Server) {
 				emit("error", extra)
 				return
 			}
-			emit("done", map[string]any{"percent": 100})
-			if !addGame {
-				return
+			doneExtra := map[string]any{"percent": 100}
+			if result.IsInstaller {
+				doneExtra["is_installer"] = true
 			}
-			g, aerr := d.local.Add(local.Spec{
-				Title:      game.Title,
-				Executable: result.Executable,
-				Platform:   "Windows",
-				Artwork:    coverIfLocal(result, game),
-			})
-			if aerr != nil {
-				d.log.Error("could not register downloaded game", "game", game.ID, "err", aerr)
-				return
+			if addGame {
+				cover := coverIfLocal(result, game)
+				if cover == "" {
+					id := res.catalogID
+					if id == "" {
+						id = game.ID
+					}
+					if c, ok := d.srcs.Cover(id); ok && (strings.HasPrefix(c, "http://") || strings.HasPrefix(c, "https://")) {
+						cover = c
+					}
+				}
+				platform := result.Platform
+				if platform == "" {
+					platform = "Windows"
+				}
+				g, aerr := d.local.Upsert(local.Spec{
+					Title:       game.Title,
+					Executable:  result.Executable,
+					InstallPath: result.Dir,
+					Platform:    platform,
+					Artwork:     cover,
+					Args:        splitCommandArgs(opt.DefaultCommandArgs),
+				})
+				if aerr != nil {
+					d.log.Error("could not register downloaded game", "game", game.ID, "err", aerr)
+					doneExtra["warning"] = "downloaded, but could not add to library: " + aerr.Error()
+				} else {
+					doneExtra["added_game_id"] = g.ID
+					srv.Publish("library.changed", map[string]any{"store": library.StoreLocal, "added": []string{g.ID}})
+				}
 			}
-			srv.Publish("library.changed", map[string]any{"store": library.StoreLocal, "added": []string{g.ID}})
+			emit("done", doneExtra)
 		}()
-		return map[string]any{"job": job, "state": "running", "dir": filepath.Join(dlDir, sources.Slug(game.ID+"-"+game.Title))}, nil
+		return map[string]any{"job": job, "state": "running", "dir": filepath.Join(dlDir, slug)}, nil
+	})
+
+	srv.Register("sources.cancel", func(c context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			ID  string `json:"id"`
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil || p.ID == "" {
+			return nil, api.Errorf(api.CodeInvalidParams, "params must be {id, url?}")
+		}
+		resolvedURL := p.URL
+		if resolvedURL != "" {
+			if src, ok := d.srcs.Get(resolvedURL); ok {
+				resolvedURL = src.URL
+			}
+		}
+		d.jobsMu.Lock()
+		var job *installJob
+		ambiguous := false
+		if resolvedURL != "" {
+			job = d.jobs["sources/"+resolvedURL+"/"+p.ID]
+			if job == nil && p.URL != resolvedURL {
+				job = d.jobs["sources/"+p.URL+"/"+p.ID]
+			}
+		} else {
+			job = d.jobs["sources/"+p.ID]
+			if job == nil {
+				for k, j := range d.jobs {
+					if strings.HasPrefix(k, "sources/") && strings.HasSuffix(k, "/"+p.ID) {
+						if job != nil {
+							ambiguous = true
+							break
+						}
+						job = j
+					}
+				}
+			}
+		}
+		var cancel context.CancelFunc
+		if job != nil && !ambiguous {
+			cancel = job.cancel
+		}
+		d.jobsMu.Unlock()
+		if ambiguous {
+			return nil, api.Errorf(api.CodeInvalidParams, "multiple downloads are running for %s; pass url to disambiguate", p.ID)
+		}
+		if job == nil {
+			return nil, api.Errorf(api.CodeBusy, "no download is running for %s", p.ID)
+		}
+		if cancel == nil {
+			return nil, api.Errorf(api.CodeUnsupported, "the running download for %s cannot be canceled", p.ID)
+		}
+		cancel()
+		return map[string]any{"state": "canceled"}, nil
 	})
 }
 
@@ -617,7 +720,10 @@ func (d *daemon) resolveSourceDownload(ctx context.Context, id, rawURL string, o
 			if err != nil {
 				return sourceDownload{}, api.Errorf(api.CodeInvalidParams, "%s", err)
 			}
-			return sourceDownload{game: g, src: src, opt: g.Options[idx], optIndex: idx}, nil
+			return sourceDownload{
+				game: g, src: src, opt: g.Options[idx], optIndex: idx,
+				catalogID: d.findCatalogID(src.URL, g.ID),
+			}, nil
 		}
 		return sourceDownload{}, api.Errorf(api.CodeNotFound, "no game %q in source %s", id, src.Name)
 	}
@@ -650,14 +756,17 @@ func (d *daemon) resolveSourceDownload(ctx context.Context, id, rawURL string, o
 			return sourceDownload{}, api.Errorf(api.CodeNotFound, "no game %q in source %s", chosen.SourceGameID, src.Name)
 		}
 		idx := -1
-		for i, o := range sg.Options {
-			if o.Title == chosen.Title && o.Title != "" {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 && chosen.OptionIndex >= 0 && chosen.OptionIndex < len(sg.Options) {
+		wantTitle := optionTitle(chosen)
+		if chosen.OptionIndex >= 0 && chosen.OptionIndex < len(sg.Options) &&
+			(wantTitle == "" || optionTitle(sg.Options[chosen.OptionIndex]) == wantTitle) {
 			idx = chosen.OptionIndex
+		} else if wantTitle != "" {
+			for i, o := range sg.Options {
+				if optionTitle(o) == wantTitle {
+					idx = i
+					break
+				}
+			}
 		}
 		if idx < 0 {
 			return sourceDownload{}, api.Errorf(api.CodeNotFound, "the download option %q is no longer offered by %s", optionTitle(chosen), src.Name)
@@ -684,7 +793,10 @@ func (d *daemon) resolveSourceDownload(ctx context.Context, id, rawURL string, o
 			if err != nil {
 				return sourceDownload{}, api.Errorf(api.CodeInvalidParams, "%s", err)
 			}
-			return sourceDownload{game: g, src: s, opt: g.Options[idx], optIndex: idx}, nil
+			return sourceDownload{
+				game: g, src: s, opt: g.Options[idx], optIndex: idx,
+				catalogID: d.findCatalogID(s.URL, g.ID),
+			}, nil
 		}
 	}
 	return sourceDownload{}, api.Errorf(api.CodeNotFound, "no game %q in any source", id)
@@ -706,6 +818,72 @@ func pickOptionIndex(game sources.Game, index int, byName string) (int, error) {
 		return 0, fmt.Errorf("option index %d out of range (0..%d)", index, len(game.Options)-1)
 	}
 	return index, nil
+}
+
+// findCatalogID returns the merged catalogue entry ID matching a raw source
+// URL and source-local game ID so progress events and cover lookups match.
+func (d *daemon) findCatalogID(sourceURL, sourceGameID string) string {
+	for _, g := range d.srcs.Catalog() {
+		for _, o := range g.Options {
+			if o.SourceURL == sourceURL && o.SourceGameID == sourceGameID {
+				return g.ID
+			}
+		}
+	}
+	return ""
+}
+
+// splitCommandArgs splits a HydraLinks defaultCommandArgs string into argv
+// tokens, respecting single/double quotes and backslash escapes.
+func splitCommandArgs(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	var args []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	inToken := false
+	for _, r := range s {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			inToken = true
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteRune(r)
+			inToken = true
+		}
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args
 }
 
 // coverIfLocal passes the game's cover URL through; the local provider only

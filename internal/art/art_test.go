@@ -277,3 +277,60 @@ func assertDirEmpty(t *testing.T, dir string) {
 		t.Fatalf("leftover file after a failed write: %s", e.Name())
 	}
 }
+
+func TestDefaultMaxTotalIs512MiB(t *testing.T) {
+	if DefaultMaxTotal != 512<<20 {
+		t.Fatalf("DefaultMaxTotal = %d, want %d", DefaultMaxTotal, 512<<20)
+	}
+}
+
+func TestCacheIndexWarmLookupAndEvictionTarget(t *testing.T) {
+	dir := t.TempDir()
+	c := New(dir)
+	c.maxImageBytes = 1 << 20
+	c.maxTotalBytes = 10 * 1024
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%-1024s", r.URL.Path)
+	}))
+	defer srv.Close()
+	c.client = &testGetter{server: srv}
+
+	u := srv.URL + "/item.jpg"
+	p, err := c.Fetch(context.Background(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.LocalPath(u); got != p {
+		t.Fatalf("LocalPath = %q, want %q", got, p)
+	}
+	if !c.HasPath(p) {
+		t.Fatalf("HasPath(%q) = false, want true", p)
+	}
+	// Remove file behind the cache's back: warm lookup must serve purely from
+	// the in-memory index (0 os.Stat syscalls).
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.LocalPath(u); got != p {
+		t.Fatalf("warm LocalPath hit disk instead of index: got %q, want %q", got, p)
+	}
+
+	// Fill past maxTotalBytes (11 * 1024 = 11264 > 10240) and verify eviction
+	// drops down to <= 85%.
+	for i := 0; i < 11; i++ {
+		iu := fmt.Sprintf("%s/f%d.jpg", srv.URL, i)
+		fp, err := c.Fetch(context.Background(), iu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		future := timeNow().Add(time.Duration(i) * time.Minute)
+		_ = os.Chtimes(fp, future, future)
+	}
+	c.mu.Lock()
+	total := c.totalBytes
+	c.mu.Unlock()
+	if limit := c.maxTotalBytes * 85 / 100; total > limit {
+		t.Fatalf("totalBytes after eviction = %d, want <= %d (85%% of %d)", total, limit, c.maxTotalBytes)
+	}
+}

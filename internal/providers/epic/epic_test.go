@@ -458,3 +458,138 @@ func TestCredentialsWithoutAnAccountAreNotALogin(t *testing.T) {
 		t.Fatal("a login that stored no account must be an error")
 	}
 }
+
+func TestInstallInstallsSelectedDLCs(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	script := `#!/bin/sh
+echo "$*" >> "` + argsFile + `"
+case "$1" in
+  info)
+    echo '{"game":{"title":"Sushi Racer","version":"1.0"},"manifest":{"download_size":1048576,"disk_size":2097152}}'
+    exit 0 ;;
+  install)
+    echo "Downloaded: 1.00 MiB"
+    exit 0 ;;
+esac
+exit 1
+`
+	p, _ := newTestProvider(t, script)
+	err := p.Install(context.Background(), "base-app", library.InstallOptions{
+		Path: "/games", Platform: "Windows", DLCs: []string{"dlc-a", " ", "dlc-b"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(argsFile)
+	got := string(raw)
+	if !strings.Contains(got, "install base-app --platform Windows --base-path /games --skip-dlcs -y") {
+		t.Fatalf("missing base install call:\n%s", got)
+	}
+	if !strings.Contains(got, "install dlc-a --platform Windows --base-path /games -y") {
+		t.Fatalf("missing dlc-a install call:\n%s", got)
+	}
+	if !strings.Contains(got, "install dlc-b --platform Windows --base-path /games -y") {
+		t.Fatalf("missing dlc-b install call:\n%s", got)
+	}
+}
+
+func TestToGameChecksAllReleaseInfoEntries(t *testing.T) {
+	p, _ := newTestProvider(t, fakeLegendary)
+	var mixed metadataFile
+	mixed.Metadata.Title = "Cross Platform"
+	mixed.Metadata.ReleaseInfo = []struct {
+		Platform []string `json:"platform"`
+	}{
+		{Platform: []string{"Android"}},
+		{Platform: []string{"Windows"}},
+	}
+	if g, ok := p.toGame("cross", mixed, nil); !ok || g.Title != "Cross Platform" {
+		t.Fatalf("game with Windows in ReleaseInfo[1] should be kept, got ok=%v %+v", ok, g)
+	}
+	var mobileOnly metadataFile
+	mobileOnly.Metadata.Title = "Mobile Only"
+	mobileOnly.Metadata.ReleaseInfo = []struct {
+		Platform []string `json:"platform"`
+	}{
+		{Platform: []string{"Android"}},
+		{Platform: []string{"iOS"}},
+	}
+	if _, ok := p.toGame("mobile", mobileOnly, nil); ok {
+		t.Fatal("mobile-only game across all ReleaseInfo entries must be dropped")
+	}
+}
+
+func TestRefreshErrorIncludesStderr(t *testing.T) {
+	script := `#!/bin/sh
+echo "token expired, please re-login" >&2
+exit 1
+`
+	p, _ := newTestProvider(t, script)
+	_, err := p.Refresh(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "token expired") {
+		t.Fatalf("Refresh error missing stderr detail: %v", err)
+	}
+}
+
+func TestGetImplementsGameGetterAndRejectsTraversal(t *testing.T) {
+	p, paths := newTestProvider(t, fakeLegendary)
+	var _ library.GameGetter = p
+	seedMetadata(t, paths, "alpha")
+	inst := `{"alpha":{"install_path":"/games/Alpha","platform":"Windows","version":"1.0.0"},
+	          "orphan":{"install_path":"/games/Orphan","platform":"Windows","version":"2.0.0"}}`
+	if err := os.WriteFile(filepath.Join(paths.EngineEpic, "installed.json"), []byte(inst), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assets := `{"Windows":[{"app_name":"alpha","build_version":"1.2.0"}]}`
+	if err := os.WriteFile(filepath.Join(paths.EngineEpic, "assets.json"), []byte(assets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := p.Get(context.Background(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Title != "Sushi Racer" || !g.Installed || !g.UpdateAvailable {
+		t.Fatalf("Get(alpha) = %+v", g)
+	}
+	orphan, err := p.Get(context.Background(), "orphan")
+	if err != nil || !orphan.Installed || orphan.ID != "orphan" {
+		t.Fatalf("Get(orphan) = %+v, %v", orphan, err)
+	}
+	for _, bad := range []string{"", ".", "..", "../alpha", "a/b", "missing"} {
+		if _, err := p.Get(context.Background(), bad); err == nil {
+			t.Fatalf("Get(%q) should fail", bad)
+		}
+	}
+}
+
+func TestListCachesMetadataAndPrunesDeleted(t *testing.T) {
+	p, paths := newTestProvider(t, fakeLegendary)
+	seedMetadata(t, paths, "keep")
+	seedMetadata(t, paths, "drop")
+
+	games, err := p.List(context.Background())
+	if err != nil || len(games) != 2 {
+		t.Fatalf("first List = %d games, %v", len(games), err)
+	}
+	p.mu.Lock()
+	if len(p.metaCache) != 2 {
+		p.mu.Unlock()
+		t.Fatalf("metaCache len = %d, want 2", len(p.metaCache))
+	}
+	p.mu.Unlock()
+
+	if err := os.Remove(filepath.Join(paths.EngineEpic, "metadata", "drop.json")); err != nil {
+		t.Fatal(err)
+	}
+	games, err = p.List(context.Background())
+	if err != nil || len(games) != 1 || games[0].ID != "keep" {
+		t.Fatalf("second List = %+v, %v", games, err)
+	}
+	p.mu.Lock()
+	_, droppedStillCached := p.metaCache["drop.json"]
+	p.mu.Unlock()
+	if droppedStillCached {
+		t.Fatal("deleted metadata file was not pruned from metaCache")
+	}
+}

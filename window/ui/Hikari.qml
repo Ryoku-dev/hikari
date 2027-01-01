@@ -70,6 +70,12 @@ QtObject {
     // Native extras, the same surface the web window's host bridge gave.
     function copy(text) { if (bridge) bridge.copy(text) }
     function localPath(url) { return bridge ? bridge.localPath(url) : "" }
+    function fileUrl(value) {
+        const s = String(value || "")
+        if (!s) return ""
+        if (/^(https?:|data:|file:)/.test(s)) return s
+        return "file://" + s.split("/").map(seg => encodeURIComponent(seg)).join("/")
+    }
     function openUrl(url) { Qt.openUrlExternally(url) }
 
     property Connections link: Connections {

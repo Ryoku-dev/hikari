@@ -55,7 +55,10 @@ TestCase {
         signal appearanceChanged()
         function call(id, method, params) {
             calls = calls.concat([[method, params]])
-            if (method === "daemon.status") { response(id, JSON.stringify({ version: "0.9.4", stores: [], engines: {} }), ""); return }
+            if (method === "daemon.status") {
+                response(id, JSON.stringify({ version: "0.9.4", stores: [], engines: {}, hubcap_enabled: hubcapConfigured }), "")
+                return
+            }
             if (method === "library.list") { response(id, JSON.stringify({ games: games.concat(hubcapInstalled) }), ""); return }
             if (method === "game.running") { response(id, JSON.stringify({ games: [] }), ""); return }
             if (method === "hubcap.status") {
@@ -686,6 +689,60 @@ TestCase {
         nativeBridge.failHubcapSearch = false
         retry.clicked()
         tryVerify(() => v.sourceError === "" && v.sourceGames.length === 2)
+        win.close()
+    }
+
+    function test_hubcapTabHiddenWhileStatusIsNull() {
+        nativeBridge.hubcapConfigured = true
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const v = view(win)
+        tryCompare(v, "hubcapConfigured", true)
+        // Simulate status not yet arrived (null): HubcapDB tab must stay hidden.
+        Frame.Hikari.status = null
+        verify(!v.sourceTabItems.some(t => t.value === v.sourceHubcap),
+            "HubcapDB tab must not appear while Hikari.status is null")
+        // Explicitly enabled in status: tab appears.
+        Frame.Hikari.status = {hubcap_enabled: true}
+        verify(v.sourceTabItems.some(t => t.value === v.sourceHubcap),
+            "HubcapDB tab must appear when Hikari.status.hubcap_enabled is true")
+        // Explicitly disabled in status: tab hides again.
+        Frame.Hikari.status = {hubcap_enabled: false}
+        verify(!v.sourceTabItems.some(t => t.value === v.sourceHubcap),
+            "HubcapDB tab must hide when Hikari.status.hubcap_enabled is false")
+        win.close()
+    }
+
+    function test_hubcapTabResetsWhenDisabled() {
+        nativeBridge.hubcapConfigured = true
+        nativeBridge.hubcapCatalog = hubcapGames
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const v = openHubcap(win)
+        compare(v.sourceTab, v.sourceHubcap)
+        Frame.Hikari.status = {hubcap_enabled: false}
+        tryCompare(v, "sourceTab", "")
+        win.close()
+    }
+
+    function test_remoteSearchIsDebounced() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const v = openExternal(win)
+        tryVerify(() => v.sourceLoaded)
+        const before = catalogCalls().length
+        const search = findChild(win.contentItem, "librarySearch")
+        search.text = "s"
+        search.text = "sh"
+        search.text = "sha"
+        search.text = "shar"
+        search.text = "shared"
+        compare(catalogCalls().length, before, "typing should debounce remote search RPCs")
+        tryVerify(() => catalogCalls().length === before + 1, 1500)
+        compare(catalogCalls()[catalogCalls().length - 1].query, "shared")
         win.close()
     }
 }

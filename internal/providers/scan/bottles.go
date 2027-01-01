@@ -67,12 +67,13 @@ func bottlesIn(path string) []library.Game {
 	prefix := filepath.Dir(path)
 	var games []library.Game
 	for id, prog := range cfg.ExternalPrograms {
-		if prog.Removed != nil || prog.Name == "" {
+		if isRemoved(prog.Removed) || prog.Name == "" {
 			continue
 		}
-		exe := prog.Path
-		if exe == "" && prog.Folder != "" && prog.Executable != "" {
-			exe = filepath.Join(prog.Folder, prog.Executable)
+		folder := resolveBottlePath(prefix, prog.Folder)
+		exe := resolveBottlePath(prefix, prog.Path)
+		if exe == "" && folder != "" && prog.Executable != "" {
+			exe = filepath.Join(folder, prog.Executable)
 		}
 		if exe == "" {
 			continue
@@ -82,7 +83,7 @@ func bottlesIn(path string) []library.Game {
 			ID:            "bottles-" + id,
 			Title:         prog.Name,
 			Installed:     true,
-			InstallPath:   prog.Folder,
+			InstallPath:   folder,
 			Platform:      "Windows",
 			Executable:    exe,
 			Runner:        library.RunnerLocal,
@@ -90,7 +91,7 @@ func bottlesIn(path string) []library.Game {
 			CanRunOffline: true,
 			Metadata:      map[string]string{"wine_prefix": prefix},
 		}
-		if args := strings.Fields(prog.Arguments); len(args) > 0 {
+		if args := splitShellArgs(prog.Arguments); len(args) > 0 {
 			if encoded, err := json.Marshal(args); err == nil {
 				g.Metadata["args"] = string(encoded)
 			}
@@ -98,4 +99,88 @@ func bottlesIn(path string) []library.Game {
 		games = append(games, g)
 	}
 	return games
+}
+
+func resolveBottlePath(prefix, raw string) string {
+	if len(raw) >= 3 && (raw[0] == 'C' || raw[0] == 'c') && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/') {
+		rest := strings.ReplaceAll(raw[3:], "\\", "/")
+		return filepath.Join(prefix, "drive_c", filepath.FromSlash(rest))
+	}
+	return raw
+}
+
+// splitShellArgs splits a command-line argument string respecting single and
+// double quotes and backslash escapes.
+func splitShellArgs(s string) []string {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	quote := rune(0)
+	escaped := false
+
+	for _, r := range s {
+		if escaped {
+			cur.WriteRune(r)
+			inToken = true
+			escaped = false
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			inToken = true
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteRune(r)
+			inToken = true
+		}
+	}
+	if escaped {
+		cur.WriteRune('\\')
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args
+}
+
+func isRemoved(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s != "" && s != "false" && s != "0" && s != "no"
+	case int:
+		return x != 0
+	case int64:
+		return x != 0
+	case uint64:
+		return x != 0
+	case float64:
+		return x != 0
+	default:
+		return true
+	}
 }

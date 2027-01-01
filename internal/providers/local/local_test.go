@@ -242,3 +242,126 @@ func TestLocalRejectsRelativeArtworkAndSymlinkDuplicates(t *testing.T) {
 		t.Fatal("the same executable through a symlink was added twice")
 	}
 }
+
+func TestExplicitInstallPathPreserved(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "MyGame")
+	exe := filepath.Join(root, "Binaries", "Win64", "MyGame.exe")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := New(filepath.Join(t.TempDir(), "reg.json"))
+
+	if _, err := p.Add(Spec{Title: "Rel", Executable: exe, Platform: "Windows", InstallPath: "relative/root"}); err == nil {
+		t.Fatal("relative InstallPath must be rejected")
+	}
+
+	g, err := p.Add(Spec{Title: "MyGame", Executable: exe, Platform: "Windows", InstallPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.InstallPath != root {
+		t.Fatalf("Add InstallPath = %q, want %q", g.InstallPath, root)
+	}
+	games, err := p.List(context.Background())
+	if err != nil || len(games) != 1 || games[0].InstallPath != root {
+		t.Fatalf("List InstallPath = %+v (err=%v), want %q", games, err, root)
+	}
+}
+
+func TestUpsertUpdatesInPlaceWithoutDuplicates(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "CoolGame")
+	exeV1 := filepath.Join(root, "game.exe")
+	exeV2 := filepath.Join(root, "Binaries", "Win64", "game-v2.exe")
+	if err := os.MkdirAll(filepath.Dir(exeV2), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exeV1, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exeV2, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	art := filepath.Join(t.TempDir(), "cover.png")
+	if err := os.WriteFile(art, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New(filepath.Join(t.TempDir(), "reg.json"))
+
+	// Initial insert (legacy entry without explicit InstallPath).
+	g1, err := p.Upsert(Spec{Title: "Cool Game", Executable: exeV1, Platform: "Windows"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Add(Spec{Title: "Dup", Executable: exeV1, Platform: "Windows"}); err == nil {
+		t.Fatal("Add must still reject duplicate executables")
+	}
+
+	// Upsert matching Title + effective InstallPath updates in place and sets InstallPath.
+	g2, err := p.Upsert(Spec{
+		Title:       "Cool Game",
+		Executable:  exeV2,
+		Platform:    "Windows",
+		InstallPath: root,
+		Args:        []string{"-dx12"},
+		Artwork:     art,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g2.ID != g1.ID {
+		t.Fatalf("Upsert changed ID from %s to %s", g1.ID, g2.ID)
+	}
+	if g2.Executable != exeV2 || g2.InstallPath != root || g2.Artwork.Cover != art || g2.Metadata["args"] != `["-dx12"]` {
+		t.Fatalf("Upsert did not update fields: %+v", g2)
+	}
+
+	// Upsert matching explicit InstallPath even with a new title and executable.
+	g3, err := p.Upsert(Spec{
+		Title:       "Cool Game Remastered",
+		Executable:  exeV1,
+		Platform:    "Windows",
+		InstallPath: root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g3.ID != g1.ID || g3.Title != "Cool Game Remastered" || g3.Executable != exeV1 {
+		t.Fatalf("Upsert by InstallPath failed: %+v", g3)
+	}
+
+	// Upsert matching resolved Executable via symlink preserves ID.
+	alias := filepath.Join(t.TempDir(), "cool-alias.exe")
+	if err := os.Symlink(exeV1, alias); err != nil {
+		t.Fatal(err)
+	}
+	g4, err := p.Upsert(Spec{Title: "Cool Game Alias", Executable: alias, Platform: "Windows"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g4.ID != g1.ID {
+		t.Fatalf("Upsert by symlinked Executable changed ID: %s != %s", g4.ID, g1.ID)
+	}
+
+	// Unrelated game in a different dir creates a second entry.
+	otherExe := filepath.Join(t.TempDir(), "Other", "other.exe")
+	if err := os.MkdirAll(filepath.Dir(otherExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherExe, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g5, err := p.Upsert(Spec{Title: "Other", Executable: otherExe, Platform: "Windows"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g5.ID == g1.ID {
+		t.Fatal("distinct game reused existing ID")
+	}
+	if games, err := p.List(context.Background()); err != nil || len(games) != 2 {
+		t.Fatalf("expected 2 games, got %+v (err=%v)", games, err)
+	}
+}

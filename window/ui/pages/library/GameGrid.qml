@@ -27,7 +27,7 @@ GridView {
     reuseItems: true
     clip: true
     boundsBehavior: Flickable.StopAtBounds
-    cacheBuffer: Math.round(height)
+    cacheBuffer: Math.round(cellHeight * 1.5)
 
     delegate: Item {
         required property var modelData

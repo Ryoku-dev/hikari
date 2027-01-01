@@ -83,11 +83,10 @@ func (i *Installer) InstallInto(ctx context.Context, prefix string, tool Tool, v
 			}
 		}
 	} else {
-		src := x86
-		if src == "" {
-			src = x64
+		if x86 == "" {
+			return nil, fmt.Errorf("%s: no %s directory under %s for 32-bit prefix", tool, specs[tool].x86Dir, tree)
 		}
-		copied, err := copyDLLs(src, system32)
+		copied, err := copyDLLs(x86, system32)
 		if err != nil {
 			return nil, err
 		}

@@ -115,6 +115,10 @@ func IniGet(path, section, key string) string {
 		if !inSection {
 			continue
 		}
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, ";") || strings.HasPrefix(t, "#") {
+			continue
+		}
 		if k, v, ok := splitIniLine(l); ok && strings.EqualFold(k, key) {
 			return v
 		}

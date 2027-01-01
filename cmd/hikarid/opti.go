@@ -79,8 +79,13 @@ func (d *daemon) registerOpti(srv *api.Server) {
 		if err := json.Unmarshal(params, &p); err != nil || p.Tag == "" {
 			return nil, api.Errorf(api.CodeInvalidParams, "params must be {tag}")
 		}
+		jobKey := "opti-dl/" + p.Tag
+		if !d.beginJob(jobKey) {
+			return nil, api.Errorf(api.CodeBusy, "OptiScaler %s is already downloading", p.Tag)
+		}
 		job := fmt.Sprintf("opti-download-%d", time.Now().UnixNano())
 		go func() {
+			defer d.endJob(jobKey)
 			err := d.opti.Download(context.Background(), p.Tag, func(pr opti.Progress) {
 				publishProgress("", "", pr)
 			})
@@ -147,8 +152,13 @@ func (d *daemon) registerOpti(srv *api.Server) {
 			opts.SpoofDLSS = opti.DefaultSpoof(gpus[0])
 		}
 
+		jobKey := "opti/" + g.Key()
+		if !d.beginJob(jobKey) {
+			return nil, api.Errorf(api.CodeBusy, "an OptiScaler operation is already running for %s", g.Key())
+		}
 		job := fmt.Sprintf("opti-%d", time.Now().UnixNano())
 		go func() {
+			defer d.endJob(jobKey)
 			err := d.opti.Install(context.Background(), opts, func(pr opti.Progress) {
 				publishProgress(p.Store, p.ID, pr)
 			})
@@ -177,6 +187,11 @@ func (d *daemon) registerOpti(srv *api.Server) {
 		if err != nil {
 			return nil, api.Errorf(api.CodeInvalidParams, "%s", err)
 		}
+		jobKey := "opti/" + g.Key()
+		if !d.beginJob(jobKey) {
+			return nil, api.Errorf(api.CodeBusy, "an OptiScaler operation is already running for %s", g.Key())
+		}
+		defer d.endJob(jobKey)
 		if err := d.opti.Uninstall(c, p.ID, d.gameExePath(g), g.InstallPath); err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}

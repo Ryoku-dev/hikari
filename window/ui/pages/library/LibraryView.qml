@@ -57,7 +57,7 @@ Item {
     readonly property var sourceTabItems: {
         if (mode !== "store") return []
         const items = [{ value: "", label: Lithic.tr("Store") }]
-        if (hubcapConfigured && Hikari.status?.hubcap_enabled !== false) items.push({ value: sourceHubcap, label: "HubcapDB" })
+        if (hubcapConfigured && Hikari.hubcapEnabled) items.push({ value: sourceHubcap, label: "HubcapDB" })
         if (sourceList.length > 0) items.push({ value: sourceExternal, label: Lithic.tr("External Sources") })
         return items.length > 1 ? items : []
     }
@@ -138,6 +138,7 @@ Item {
     }
 
     function loadSourcePage() {
+        searchDebounce.stop()
         if (!catalogueActive()) return
         sourceGames = []
         sourceTotal = 0
@@ -211,6 +212,7 @@ Item {
     }
 
     function goToSourcePage(page) {
+        searchDebounce.stop()
         if (!catalogueActive()) return
         const next = Math.max(1, Math.min(page, view.sourcePageCount))
         if (next === view.sourcePage) return
@@ -226,11 +228,24 @@ Item {
     }
 
     function refresh() {
-        if (catalogueActive()) loadSourcePage()
-        else LibraryData.sync()
+        if (sourceActive()) {
+            sourceLoading = true
+            Hikari.call("sources.refresh", {}, () => view.loadSourcePage(), message => {
+                hikari.notify(Lithic.tr("Refresh failed: %1").arg(message))
+                view.loadSourcePage()
+            })
+        } else if (hubcapActive()) {
+            loadSourcePage()
+        } else {
+            LibraryData.sync()
+        }
     }
     Component.onCompleted: {
-        LibraryData.load()
+        if (!LibraryData.loaded && !LibraryData.loading) LibraryData.load()
+        if (rowList && rowList.listView) {
+            rowList.listView.reuseItems = true
+            rowList.listView.cacheBuffer = 240
+        }
         if (mode === "store") {
             loadSources()
             loadHubcapStatus()
@@ -239,7 +254,20 @@ Item {
         // capture-only: let the screenshot harness reach the list layout
         if (hikari.capturing && Lithic.environment("HIKARI_CAPTURE_STATE") === "list") viewMode = "list"
     }
+    property string _pendingLocalQuery: ""
+    Timer {
+        id: searchDebounce
+        interval: 250
+        onTriggered: if (view.catalogueActive()) view.loadSourcePage()
+    }
+    Timer {
+        id: localSearchDebounce
+        interval: 120
+        onTriggered: view.query = view._pendingLocalQuery
+    }
+
     onSourceTabChanged: {
+        searchDebounce.stop()
         if (view.catalogueActive()) view.loadSourcePage()
         else {
             sourceRequest += 1
@@ -257,10 +285,13 @@ Item {
     onHubcapConfiguredChanged: {
         if (!view.hubcapConfigured && view.sourceTab === view.sourceHubcap) view.sourceTab = ""
     }
-    onQueryChanged: if (view.catalogueActive()) view.loadSourcePage()
+    onQueryChanged: if (view.catalogueActive()) searchDebounce.restart()
 
     Connections {
         target: Hikari
+        function onHubcapEnabledChanged() {
+            if (!Hikari.hubcapEnabled && view.sourceTab === view.sourceHubcap) view.sourceTab = ""
+        }
         function onEvent(name, value) {
             if (mode !== "store") return
             if (name === "sources.changed") {
@@ -298,25 +329,35 @@ Item {
     readonly property var filtered: {
         const q = query.trim().toLowerCase()
         const list = games.filter(g => {
-            if (q && !(g.title || "").toLowerCase().includes(q) && !(g.developer || "").toLowerCase().includes(q)) return false
+            if (q) {
+                const hay = g._searchKey !== undefined
+                    ? g._searchKey
+                    : ((g.title || "").toLowerCase() + "\n" + (g.developer || "").toLowerCase())
+                if (hay.indexOf(q) < 0) return false
+            }
+            const st = g._storeLower !== undefined ? g._storeLower : (g.store || "").toLowerCase()
             switch (effectiveFilter) {
                 case "installed": return g.installed
                 case "favorites": return !!g.favorite
                 case "updates": return !!g.update_available
                 case "epic": case "gog": case "amazon": case "steam": case "hubcap": case "local":
-                    return (g.store || "").toLowerCase() === effectiveFilter
+                    return st === effectiveFilter
                 default: return true
             }
         })
         return list.sort((a, b) => {
             if (sort === "recent") {
-                const cmp = (b.last_played || "").localeCompare(a.last_played || "")
-                if (cmp !== 0) return cmp
+                const al = a._lastPlayed !== undefined ? a._lastPlayed : (a.last_played || "")
+                const bl = b._lastPlayed !== undefined ? b._lastPlayed : (b.last_played || "")
+                if (bl !== al) return bl < al ? -1 : 1
             } else if (sort === "store") {
-                const cmp = (a.store || "").localeCompare(b.store || "")
-                if (cmp !== 0) return cmp
+                const as = a._storeLower !== undefined ? a._storeLower : (a.store || "").toLowerCase()
+                const bs = b._storeLower !== undefined ? b._storeLower : (b.store || "").toLowerCase()
+                if (as !== bs) return as < bs ? -1 : 1
             }
-            return (a.title || "").localeCompare(b.title || "")
+            const at = a._titleLower !== undefined ? a._titleLower : (a.title || "").toLowerCase()
+            const bt = b._titleLower !== undefined ? b._titleLower : (b.title || "").toLowerCase()
+            return at < bt ? -1 : at > bt ? 1 : 0
         })
     }
     property var visibleGames: []
@@ -467,7 +508,30 @@ Item {
                 placeholderText: view.hubcapMode ? Lithic.tr("Search HubcapDB by title or App ID...")
                     : view.sourceMode ? Lithic.tr("Search %1...").arg(view.sourceTitle)
                     : Lithic.tr("Filter titles or studios...")
-                onTextChanged: view.query = text
+                onTextEdited: {
+                    if (view.catalogueActive()) {
+                        view.query = text
+                        return
+                    }
+                    view._pendingLocalQuery = text
+                    if (text.trim() === "") {
+                        localSearchDebounce.stop()
+                        view.query = ""
+                    } else {
+                        localSearchDebounce.restart()
+                    }
+                }
+                onTextChanged: {
+                    if (view.catalogueActive()) {
+                        view.query = text
+                        return
+                    }
+                    if (!activeFocus || text === "") {
+                        localSearchDebounce.stop()
+                        view._pendingLocalQuery = text
+                        view.query = text
+                    }
+                }
             }
             Picker {
                 objectName: "librarySort"
@@ -641,31 +705,31 @@ Item {
                         }
                     }
                 }
-                Flickable {
+                ListView {
                     id: narrowFlick
                     anchors.fill: parent
                     visible: !hikari.wide
-                    contentWidth: width
-                    contentHeight: narrowCol.implicitHeight + 24
+                    model: view.visibleGames
+                    reuseItems: true
+                    cacheBuffer: 240
+                    spacing: LithicTokens.space.s4
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
-                    ColumnLayout {
-                        id: narrowCol
+                    delegate: GameRow {
+                        required property var modelData
+                        required property int index
                         width: narrowFlick.width
-                        spacing: LithicTokens.space.s4
-                        Repeater {
-                            model: view.visibleGames
-                            GameRow {
-                                required property var modelData
-                                required property int index
-                                Layout.fillWidth: true
-                                game: modelData
-                                selected: !!view.selectedGame && LibraryData.key(modelData.store, modelData.id) === LibraryData.key(view.selectedGame.store, view.selectedGame.id)
-                                onSelectRequested: view.selectedKey = LibraryData.key(modelData.store, modelData.id)
-                            }
-                        }
+                        game: modelData
+                        selected: !!view.selectedGame && LibraryData.key(modelData.store, modelData.id) === LibraryData.key(view.selectedGame.store, view.selectedGame.id)
+                        onSelectRequested: view.selectedKey = LibraryData.key(modelData.store, modelData.id)
+                    }
+                    footer: Item {
+                        width: narrowFlick.width
+                        height: view.selectedGame ? narrowInspector.implicitHeight + LithicTokens.space.s4 + 24 : 0
                         GameInspector {
-                            Layout.fillWidth: true
+                            id: narrowInspector
+                            y: LithicTokens.space.s4
+                            width: parent.width
                             game: view.selectedGame
                             visible: !!view.selectedGame
                         }

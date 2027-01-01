@@ -33,6 +33,7 @@ type Provider struct {
 	mu sync.Mutex
 
 	RunInPrefix func(ctx context.Context, settings config.GameSettings, argv []string, installDir string) error
+	SettingsFor func(id string) config.GameSettings
 }
 
 func NewWithGalaxy(eng *engine.Manager, run *engine.Runner, paths config.Paths, g *GalaxyClient) *Provider {
@@ -79,6 +80,54 @@ func (p *Provider) usernameCache() string {
 	return filepath.Join(p.paths.EngineGOG, "user.json")
 }
 
+func (p *Provider) refreshAuth(ctx context.Context) (Credentials, error) {
+	sanitize := func(line string) string {
+		line = common.RedactLine("refresh_token")(line)
+		return common.RedactLine("access_token")(line)
+	}
+	res := p.runGogdl(ctx, engine.GogdlAuthRefresh(), nil, sanitize)
+	if res.Canceled {
+		return Credentials{}, library.ErrInstallCanceled
+	}
+	if res.Err != nil {
+		return Credentials{}, fmt.Errorf("gogdl auth refresh failed: %s", common.FirstLines(res.Stderr, 3))
+	}
+	creds, err := p.credentials()
+	if err != nil {
+		return Credentials{}, err
+	}
+	if creds.AccessToken == "" {
+		return Credentials{}, fmt.Errorf("gogdl auth refresh did not yield an access token")
+	}
+	return creds, nil
+}
+
+func (p *Provider) fetchUsername(ctx context.Context, creds Credentials) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usersBase+"/users/"+creds.UserID, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return "", errUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("users.gog.com: status %d", resp.StatusCode)
+	}
+	var user struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
+		return "", err
+	}
+	return user.Username, nil
+}
+
 func (p *Provider) Username(ctx context.Context) (string, error) {
 	if b, err := os.ReadFile(p.usernameCache()); err == nil {
 		var cached struct {
@@ -92,31 +141,24 @@ func (p *Provider) Username(ctx context.Context) (string, error) {
 	if creds.AccessToken == "" || creds.UserID == "" {
 		return "", fmt.Errorf("not logged in to GOG")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, usersBase+"/users/"+creds.UserID, nil)
+	username, err := p.fetchUsername(ctx, creds)
+	if errors.Is(err, errUnauthorized) {
+		if refreshed, rerr := p.refreshAuth(ctx); rerr == nil {
+			if refreshed.UserID == "" {
+				refreshed.UserID = creds.UserID
+			}
+			username, err = p.fetchUsername(ctx, refreshed)
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+creds.AccessToken)
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("users.gog.com: status %d", resp.StatusCode)
-	}
-	var user struct {
-		Username string `json:"username"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		return "", err
-	}
-	if user.Username != "" {
-		b, _ := json.MarshalIndent(map[string]string{"username": user.Username}, "", "  ")
+	if username != "" {
+		b, _ := json.MarshalIndent(map[string]string{"username": username}, "", "  ")
 		_ = os.MkdirAll(filepath.Dir(p.usernameCache()), 0o755)
 		_ = os.WriteFile(p.usernameCache(), append(b, '\n'), 0o600)
 	}
-	return user.Username, nil
+	return username, nil
 }
 
 func (p *Provider) credentials() (Credentials, error) {
@@ -433,7 +475,9 @@ func (p *Provider) Install(ctx context.Context, id string, opts library.InstallO
 		progress(library.InstallProgress{State: "downloading"})
 	}
 
-	if res := p.runGogdl(ctx, engine.GogdlAuthRefresh(), nil, common.RedactLine("refresh_token")); res.Err != nil {
+	if res := p.runGogdl(ctx, engine.GogdlAuthRefresh(), nil, common.RedactLine("refresh_token")); res.Canceled {
+		return common.InstallCanceled(progress)
+	} else if res.Err != nil {
 		return fmt.Errorf("gogdl auth refresh failed; are you logged in? (%s)", common.FirstLines(res.Stderr, 3))
 	}
 
@@ -443,8 +487,23 @@ func (p *Provider) Install(ctx context.Context, id string, opts library.InstallO
 		info, wrapperTitle, _ = parseGogdlInfo([]byte(res.Stdout))
 	}
 
+	subDir := sanitizeFolderName(info.FolderName)
+	if subDir == "" {
+		subDir = sanitizeFolderName(wrapperTitle)
+	}
+	if subDir == "" {
+		subDir = sanitizeFolderName(id)
+	}
+	installPath := filepath.Clean(opts.Path)
+	if subDir != "" && !strings.EqualFold(filepath.Base(installPath), subDir) {
+		installPath = filepath.Join(installPath, subDir)
+	}
+
 	parser := &engine.Parser{}
-	args := engine.GogdlDownloadArgs(id, platform, opts.Path, p.supportDir(id), opts.Language, opts.DLCs, opts.MaxWorkers)
+	if dl, _ := infoSizes(info, opts.Language); dl > 0 {
+		parser.SetTotalMiB(float64(dl) / 1024 / 1024)
+	}
+	args := engine.GogdlDownloadArgs(id, platform, installPath, p.supportDir(id), opts.Language, opts.DLCs, opts.MaxWorkers)
 	res := p.runGogdl(ctx, args, func(line string) {
 		if progress == nil {
 			return
@@ -466,32 +525,33 @@ func (p *Provider) Install(ctx context.Context, id string, opts library.InstallO
 	// upsertCache merges this install state into the entry Refresh stored, so
 	// the artwork/developer it collected survive; a missing title falls back to
 	// the id there.
-	p.upsertCache(entry{
-		ID: id, Title: wrapperTitle, InstallPath: opts.Path, Platform: platform,
+	if err := p.upsertCache(entry{
+		ID: id, Title: wrapperTitle, InstallPath: installPath, Platform: platform,
 		Version: orDefault(info.VersionName, info.Version), BuildID: info.BuildID,
 		Language: opts.Language, Installed: true,
-	})
+	}); err != nil {
+		return fmt.Errorf("saving GOG cache: %w", err)
+	}
 	if progress != nil {
 		progress(library.InstallProgress{State: "done", Percent: common.FloatPtr(100)})
 	}
 	return nil
 }
 
-func (p *Provider) upsertCache(e entry) {
+func (p *Provider) upsertCache(e entry) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	entries := p.readCache()
 	for i := range entries {
 		if entries[i].ID == e.ID {
 			entries[i] = mergeCacheEntry(entries[i], e)
-			_ = p.writeCache(entries)
-			return
+			return p.writeCache(entries)
 		}
 	}
 	if e.Title == "" {
 		e.Title = e.ID
 	}
-	_ = p.writeCache(append(entries, e))
+	return p.writeCache(append(entries, e))
 }
 
 // mergeCacheEntry folds e into the stored entry. An install owns only the
@@ -531,7 +591,7 @@ func (p *Provider) Update(ctx context.Context, id string, opts library.InstallOp
 		progress(library.InstallProgress{State: "updating"})
 	}
 	parser := &engine.Parser{}
-	res := p.runGogdl(ctx, engine.GogdlUpdateArgs(id, platform, target.InstallPath, p.supportDir(id), target.Language, target.BuildID, opts.MaxWorkers), func(line string) {
+	res := p.runGogdl(ctx, engine.GogdlUpdateArgs(id, platform, target.InstallPath, p.supportDir(id), target.Language, "", opts.MaxWorkers), func(line string) {
 		if progress == nil {
 			return
 		}
@@ -547,6 +607,15 @@ func (p *Provider) Update(ctx context.Context, id string, opts library.InstallOp
 			progress(library.InstallProgress{State: "error"})
 		}
 		return fmt.Errorf("gogdl update failed (exit %d): %s", res.ExitCode, common.FirstLines(res.Stderr, 5))
+	}
+	if infoRes := p.runGogdl(ctx, []string{"info", id, "--os", platform}, nil, nil); infoRes.Err == nil {
+		if info, _, err := parseGogdlInfo([]byte(infoRes.Stdout)); err == nil {
+			target.Version = orDefault(orDefault(info.VersionName, info.Version), target.Version)
+			target.BuildID = orDefault(info.BuildID, target.BuildID)
+		}
+	}
+	if err := p.upsertCache(*target); err != nil {
+		return fmt.Errorf("saving GOG cache: %w", err)
 	}
 	if progress != nil {
 		progress(library.InstallProgress{State: "done", Percent: common.FloatPtr(100)})
@@ -567,9 +636,16 @@ func (p *Provider) Uninstall(ctx context.Context, id string, keepFiles bool) err
 		return fmt.Errorf("GOG game %q is not known to Hikari; only Hikari-installed games can be uninstalled", id)
 	}
 	if target.InstallPath != "" && !keepFiles {
+		if err := p.checkSafeUninstallPath(target.InstallPath); err != nil {
+			return err
+		}
 		uninstaller := filepath.Join(target.InstallPath, "unins000.exe")
 		if _, err := os.Stat(uninstaller); err == nil && p.RunInPrefix != nil {
-			_ = p.RunInPrefix(ctx, config.GameSettings{}, []string{
+			var settings config.GameSettings
+			if p.SettingsFor != nil {
+				settings = p.SettingsFor(id)
+			}
+			_ = p.RunInPrefix(ctx, settings, []string{
 				uninstaller, "/VERYSILENT", "/ProductId=" + id, "/galaxyclient", "/KEEPSAVES",
 			}, target.InstallPath)
 		}
@@ -581,7 +657,9 @@ func (p *Provider) Uninstall(ctx context.Context, id string, keepFiles bool) err
 	_ = os.RemoveAll(p.supportDir(id))
 	target.Installed = false
 	target.InstallPath = ""
-	p.upsertCache(*target)
+	if err := p.upsertCache(*target); err != nil {
+		return fmt.Errorf("saving GOG cache: %w", err)
+	}
 	return nil
 }
 
@@ -636,6 +714,7 @@ func (p *Provider) CompleteLogin(ctx context.Context, code string) (library.Auth
 		}
 		return library.AuthStatus{}, fmt.Errorf("GOG login failed: %s", detail)
 	}
+	_ = os.Remove(p.usernameCache())
 	return st, nil
 }
 
@@ -643,7 +722,26 @@ func (p *Provider) Logout(ctx context.Context) error {
 	if err := os.Remove(p.authConfig()); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return nil
+	_ = os.Remove(p.usernameCache())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cached := p.readCache()
+	if len(cached) == 0 {
+		return nil
+	}
+	var kept []entry
+	for _, e := range cached {
+		if e.Installed {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == 0 {
+		if err := os.Remove(p.cacheFile()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return p.writeCache(kept)
 }
 
 func (p *Provider) Refresh(ctx context.Context) (int, error) {
@@ -659,7 +757,18 @@ func (p *Provider) Refresh(ctx context.Context) (int, error) {
 	if galaxy == nil {
 		galaxy = NewGalaxyClient()
 	}
+	refreshed := false
 	rels, err := galaxy.Library(ctx, creds)
+	if errors.Is(err, errUnauthorized) {
+		if nextCreds, rerr := p.refreshAuth(ctx); rerr == nil {
+			if nextCreds.UserID == "" {
+				nextCreds.UserID = creds.UserID
+			}
+			creds = nextCreds
+			refreshed = true
+			rels, err = galaxy.Library(ctx, creds)
+		}
+	}
 	if err != nil {
 		return 0, fmt.Errorf("GOG library fetch failed: %w", err)
 	}
@@ -669,12 +778,27 @@ func (p *Provider) Refresh(ctx context.Context) (int, error) {
 	// that completed during these requests is not lost.
 	var fetched []entry
 	seen := map[string]bool{}
+	failedIDs := map[string]bool{}
 	for _, rel := range rels {
 		if rel.PlatformID != "gog" {
 			continue
 		}
 		meta, err := galaxy.GameMeta(ctx, creds, rel.ExternalID, rel.Certificate)
-		if err != nil || meta == nil {
+		if errors.Is(err, errUnauthorized) && !refreshed {
+			if nextCreds, rerr := p.refreshAuth(ctx); rerr == nil {
+				if nextCreds.UserID == "" {
+					nextCreds.UserID = creds.UserID
+				}
+				creds = nextCreds
+				refreshed = true
+				meta, err = galaxy.GameMeta(ctx, creds, rel.ExternalID, rel.Certificate)
+			}
+		}
+		if err != nil {
+			failedIDs[rel.ExternalID] = true
+			continue
+		}
+		if meta == nil {
 			continue
 		}
 		g, ok := meta.toGame()
@@ -711,7 +835,7 @@ func (p *Provider) Refresh(ctx context.Context) (int, error) {
 		merged = append(merged, e)
 	}
 	for _, e := range cached {
-		if !seen[e.ID] && e.Installed {
+		if !seen[e.ID] && (e.Installed || failedIDs[e.ID]) {
 			merged = append(merged, e)
 		}
 	}
@@ -722,6 +846,89 @@ func (p *Provider) Refresh(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return len(merged), nil
+}
+
+func sanitizeFolderName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			continue
+		default:
+			if r < 0x20 || r == 0x7f {
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	out := strings.Trim(strings.TrimSpace(b.String()), ".")
+	if out == "" {
+		return ""
+	}
+	return out
+}
+
+func (p *Provider) checkSafeUninstallPath(dir string) error {
+	clean := filepath.Clean(dir)
+	if clean == "." || clean == string(filepath.Separator) || clean == filepath.Dir(clean) {
+		return fmt.Errorf("refusing to remove unsafe GOG install path %q", dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = filepath.Clean(resolved)
+		if clean == "." || clean == string(filepath.Separator) || clean == filepath.Dir(clean) {
+			return fmt.Errorf("refusing to remove unsafe GOG install path %q", dir)
+		}
+	}
+	if p.paths.Home != "" {
+		home := filepath.Clean(p.paths.Home)
+		for _, protected := range []string{
+			home,
+			filepath.Join(home, "Games"),
+			filepath.Join(home, "Games", "Hikari"),
+		} {
+			if clean == protected {
+				return fmt.Errorf("refusing to remove protected directory %q", dir)
+			}
+		}
+	}
+	for _, dataPath := range []string{p.paths.DataDir, p.paths.ConfigDir} {
+		if dataPath == "" {
+			continue
+		}
+		dp := filepath.Clean(dataPath)
+		if isSameOrAncestor(clean, dp) {
+			return fmt.Errorf("refusing to remove directory containing Hikari data %q", dir)
+		}
+	}
+	// If the directory has subdirectories but no goggame-*.info marker at its
+	// root, it looks like a parent games folder holding sibling game installs.
+	entries, err := os.ReadDir(clean)
+	if err == nil {
+		hasSubdir := false
+		hasMarker := false
+		for _, e := range entries {
+			if e.IsDir() {
+				hasSubdir = true
+			} else if strings.HasPrefix(e.Name(), "goggame-") && strings.HasSuffix(e.Name(), ".info") {
+				hasMarker = true
+			}
+		}
+		if hasSubdir && !hasMarker {
+			return fmt.Errorf("refusing to remove %q: contains subdirectories and no goggame-*.info marker", dir)
+		}
+	}
+	return nil
+}
+
+func isSameOrAncestor(candidate, target string) bool {
+	if candidate == target {
+		return true
+	}
+	rel, err := filepath.Rel(candidate, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func atomicWrite(path string, data []byte) error {

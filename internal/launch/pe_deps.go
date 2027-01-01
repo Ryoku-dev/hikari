@@ -29,24 +29,22 @@ type DependencyReport struct {
 // Known proxy DLL names commonly used by mod loaders, OptiScaler, ReShade,
 // Special K, BepInEx, RED4ext, UE4SS, ASI loaders, etc.
 var knownProxyDLLs = map[string]bool{
-	"version.dll":    true,
-	"winmm.dll":      true,
-	"dinput8.dll":    true,
-	"dxgi.dll":       true,
-	"d3d11.dll":      true,
-	"d3d9.dll":       true,
-	"d3d12.dll":      true,
-	"dsound.dll":     true,
-	"winhttp.dll":    true,
-	"xinput1_3.dll":  true,
-	"xinput1_4.dll":  true,
-	"dwmapi.dll":     true,
-	"dbghelp.dll":    true,
-	"iphlpapi.dll":   true,
-	"msimg32.dll":    true,
-	"opengl32.dll":   true,
-	"nvngx.dll":      true,
-	"nvngx_dlss.dll": true,
+	"version.dll":   true,
+	"winmm.dll":     true,
+	"dinput8.dll":   true,
+	"dxgi.dll":      true,
+	"d3d11.dll":     true,
+	"d3d9.dll":      true,
+	"d3d12.dll":     true,
+	"dsound.dll":    true,
+	"winhttp.dll":   true,
+	"xinput1_3.dll": true,
+	"xinput1_4.dll": true,
+	"dwmapi.dll":    true,
+	"dbghelp.dll":   true,
+	"iphlpapi.dll":  true,
+	"msimg32.dll":   true,
+	"opengl32.dll":  true,
 }
 
 type dllVerbRule struct {
@@ -336,9 +334,9 @@ func AnalyzeDependencies(exePath, gameDir, prefixPath, wineType string, activeOv
 					verbSet[rule.verb] = true
 				} else if rule.verb == "mf" || rule.verb == "quartz" {
 					// Wine ships stub quartz/mfplat DLLs that often fail on real WMV/H264 videos;
-					// surface as a hint only if not overridden.
+					// surface as a hint only if not overridden to native.
 					base := normalizeDLLOverrideKey(dll)
-					if ovNorm[base] == "" {
+					if !overrideEnablesNative(ovNorm[base]) {
 						verbSet[rule.verb] = true
 					}
 				}
@@ -351,7 +349,7 @@ func AnalyzeDependencies(exePath, gameDir, prefixPath, wineType string, activeOv
 	// Check proxy DLLs found in game folder against normalized overrides.
 	for _, proxy := range rep.ProxyDLLsFound {
 		base := normalizeDLLOverrideKey(proxy)
-		if ovNorm[base] == "" {
+		if !overrideEnablesNative(ovNorm[base]) {
 			rep.UnregisteredProxyDLL = appendUnique(rep.UnregisteredProxyDLL, proxy)
 		}
 	}
@@ -375,6 +373,16 @@ func normalizeDLLOverrideKey(k string) string {
 	k = strings.TrimPrefix(k, "*")
 	k = strings.TrimSuffix(k, ".dll")
 	return k
+}
+
+func overrideEnablesNative(mode string) bool {
+	tok := strings.TrimSpace(strings.ToLower(mode))
+	if tok == "" {
+		return false
+	}
+	first, _, _ := strings.Cut(tok, ",")
+	first = strings.TrimSpace(first)
+	return first == "n" || first == "native"
 }
 
 func findDirCaseInsensitive(parent, want string) string {

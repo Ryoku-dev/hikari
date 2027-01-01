@@ -21,8 +21,9 @@ ColumnLayout {
     property string query: ""
     property var pickedSources: []
     property string pickedMode: "all" // all, auto, torrent, direct, browser
-    // Selected mirror index per option key.
+    // Selected mirror index per option key, and whether the user explicitly clicked one.
     property var pickedMirrors: ({})
+    property var explicitMirrors: ({})
     // Latest progress per option, keyed by source_url|game_id|option.
     property var downloads: ({})
     property string error: ""
@@ -45,24 +46,50 @@ ColumnLayout {
         let host = ""
         const m = s.match(/^https?:\/\/(?:www\.)?([^\/:?#]+)/i)
         if (m) host = m[1].toLowerCase()
+        if (host === "archive.org" || host.endsWith(".archive.org")) {
+            const isDirect = /\/download\//i.test(s)
+            return { uri: s, host: "archive", label: "Archive.org", mode: isDirect ? "direct" : "browser", auto: isDirect, group: 0 }
+        }
         const known = [
-            ["pixeldrain.", "pixeldrain", "PixelDrain", "api", true],
-            ["gofile.io", "gofile", "Gofile", "api", true],
+            ["pixeldrain.", "pixeldrain", "PixelDrain", "api", /\/(?:u|api\/file)\//i.test(s)],
+            ["gofile.io", "gofile", "Gofile", "api", /\/d\//i.test(s)],
             ["fileditchfiles.st", "fileditch", "FileDitch", "direct", true],
             ["fileditch.com", "fileditch", "FileDitch", "direct", true],
-            ["megadb.net", "megadb", "MegaDB", "browser", false],
+            ["uploadhaven.com", "uploadhaven", "UploadHaven", "browser", false],
+            ["akirabox.com", "akirabox", "AkiraBox", "browser", false],
             ["bzzhr.to", "buzzheavier", "BuzzHeavier", "browser", false],
             ["buzzheavier.com", "buzzheavier", "BuzzHeavier", "browser", false],
+            ["krakenfiles.com", "krakenfiles", "KrakenFiles", "browser", false],
+            ["hexload.com", "hexload", "HexLoad", "browser", false],
+            ["filecrypt.cc", "filecrypt", "FileCrypt", "browser", false],
+            ["filecrypt.co", "filecrypt", "FileCrypt", "browser", false],
+            ["fitgirl-repacks.site", "fitgirl", "FitGirl", "browser", false],
+            ["dodi-repacks.site", "dodi", "DODI", "browser", false],
+            ["steamrip.com", "steamrip", "SteamRip", "browser", false],
+            ["modsfire.com", "modsfire", "ModsFire", "browser", false],
+            ["ranoz.gg", "ranoz", "Ranoz", "browser", false],
+            ["terabox.com", "terabox", "TeraBox", "browser", false],
+            ["teraboxapp.com", "terabox", "TeraBox", "browser", false],
+            ["rootz.so", "rootz", "Rootz", "browser", false],
+            ["filekeeper.net", "filekeeper", "FileKeeper", "browser", false],
+            ["fuckingfast.co", "fuckingfast", "FuckingFast", "browser", false],
+            ["mediafire.com", "mediafire", "MediaFire", "browser", false],
+            ["megadb.net", "megadb", "MegaDB", "browser", false],
             ["1fichier.com", "1fichier", "1fichier", "browser", false],
             ["datanodes.to", "datanodes", "DataNodes", "browser", false],
             ["vikingfile.com", "vikingfile", "VikingFile", "browser", false],
-            ["mediafire.com", "mediafire", "MediaFire", "browser", false],
-            ["fuckingfast.co", "fuckingfast", "FuckingFast", "browser", false],
-            ["rootz.so", "rootz", "Rootz", "browser", false]
+            ["rapidgator.net", "rapidgator", "Rapidgator", "browser", false],
+            ["mega.nz", "mega", "MEGA", "browser", false],
+            ["qiwi.gg", "qiwi", "Qiwi", "browser", false],
+            ["send.cm", "sendcm", "Send.cm", "browser", false],
+            ["send.now", "sendnow", "Send.now", "browser", false],
+            ["workupload.com", "workupload", "Workupload", "browser", false],
+            ["drive.google.com", "gdrive", "Google Drive", "browser", false],
+            ["dropbox.com", "dropbox", "Dropbox", "browser", false]
         ]
         for (const rule of known) {
             if (host === rule[0] || host.endsWith("." + rule[0]) || (rule[0].endsWith(".") && host.startsWith(rule[0]))) {
-                return { uri: s, host: rule[1], label: rule[2], mode: rule[3], auto: rule[4], group: 0 }
+                return { uri: s, host: rule[1], label: rule[2], mode: rule[4] ? rule[3] : "browser", auto: rule[4], group: 0 }
             }
         }
         return { uri: s, host: "direct", label: host || Lithic.tr("Link"), mode: "direct", auto: !!host, group: 0 }
@@ -78,7 +105,17 @@ ColumnLayout {
     function mirrorsFor(o) {
         if (!o) return []
         const pre = toList(o.mirrors)
-        if (pre.length > 0) return pre
+        if (pre.length > 0) {
+            // Trust daemon-provided mirror.auto / mirror.mode directly.
+            return pre.map(m => {
+                if (m && m.auto !== undefined && m.mode !== undefined) return m
+                const fb = fallbackMirror(m && m.uri)
+                return Object.assign({}, fb, m || {}, {
+                    auto: m && m.auto !== undefined ? m.auto : fb.auto,
+                    mode: m && m.mode !== undefined ? m.mode : fb.mode
+                })
+            })
+        }
         const out = []
         const seen = {}
         const groups = toList(o.uri_groups)
@@ -101,6 +138,17 @@ ColumnLayout {
             out.push(fallbackMirror(s))
         }
         return out
+    }
+
+    function isGroupedMirror(m) {
+        return !!m && typeof m.group === "number" && m.group > 0
+    }
+
+    function hasMultiPartGroups(o) {
+        if (!o) return false
+        if (toList(o.uri_groups).length > 1) return true
+        const mirrors = mirrorsFor(o)
+        return mirrors.some(m => isGroupedMirror(m))
     }
 
     function bestMirrorIndex(mirrors) {
@@ -127,9 +175,13 @@ ColumnLayout {
     }
 
     function pickMirror(o, idx) {
+        const k = keyFor(o)
         const next = Object.assign({}, pickedMirrors)
-        next[keyFor(o)] = idx
+        next[k] = idx
         pickedMirrors = next
+        const exp = Object.assign({}, explicitMirrors)
+        exp[k] = true
+        explicitMirrors = exp
     }
 
     function optionMatchesMode(o, mode) {
@@ -188,16 +240,75 @@ ColumnLayout {
             : pickedSources.concat([name])
     }
 
+    function progressFor(o) {
+        if (!o) return null
+        const k = keyFor(o)
+        const local = panel.downloads[k]
+        if (local) return local
+        const shared = LibraryData.installFor(panel.game)
+        if (!shared || shared.store !== "sources") return null
+        const sameSource = !shared.source_url || !o.source_url || shared.source_url === o.source_url
+        const sameOption = shared.option === undefined
+            ? ((panel.options || []).length === 1)
+            : Number(shared.option) === Number(o.option ?? 0)
+        if (!sameSource || !sameOption) return null
+        const st = shared.state === "failed" ? "error"
+            : shared.state === "warning" ? "done"
+            : shared.state === "done" ? "done"
+            : shared.state === "canceled" ? "canceled"
+            : "running"
+        return {
+            id: shared.raw_id || o.source_game_id,
+            game_id: shared.raw_id || o.source_game_id,
+            source_url: shared.source_url || o.source_url || "",
+            source: shared.source || o.source || "",
+            option: shared.option !== undefined ? shared.option : (o.option ?? 0),
+            option_title: shared.option_title || o.title || o.name || "",
+            title: shared.title || (panel.game && panel.game.title) || "",
+            host: shared.host || "",
+            mirror_uri: shared.mirror_uri || "",
+            state: st,
+            phase: shared.phase || (st === "running" ? "download" : ""),
+            percent: typeof shared.percent === "number" ? shared.percent : null,
+            bytes: shared.bytes || "",
+            eta: shared.eta || "",
+            down_speed: typeof shared.down_speed === "number" ? shared.down_speed : -1,
+            message: shared.message || "",
+            warning: shared.warning || "",
+            browser_url: shared.browser_url || "",
+            _fromShared: true
+        }
+    }
+
+    function canAutoDownloadDefault() {
+        const list = visibleOptions || []
+        if (list.length !== 1) return false
+        const mirrors = mirrorsFor(list[0])
+        return mirrors.some(m => m.auto !== false)
+    }
+
+    function startDefaultDownload() {
+        const list = visibleOptions || []
+        if (list.length === 0) return
+        startDownload(list[0])
+    }
+
     function startDownload(o, mirrorOverride, mirrorIndexOverride) {
         const key = keyFor(o)
-        const current = downloads[key]
+        const current = progressFor(o)
         if (current && current.state === "running") return
         const params = {id: o.source_game_id, option: o.option ?? 0}
         if (o.source_url) params.url = o.source_url
+        const explicitlyPicked = !!explicitMirrors[key]
         const selIdx = typeof mirrorIndexOverride === "number" ? mirrorIndexOverride : selectedMirrorIndex(o)
         const sel = mirrorOverride || (selIdx >= 0 ? mirrorsFor(o)[selIdx] : null)
-        if (sel && sel.uri) params.uri = sel.uri
-        else if (selIdx >= 0) params.mirror = selIdx
+        // Only lock to a single mirror URI when the user explicitly clicked a
+        // non-grouped mirror. Otherwise pass {id, url, option} so the daemon
+        // downloads ALL parts of uri_groups and falls back across mirrors.
+        if (explicitlyPicked && sel && sel.uri && !isGroupedMirror(sel)) {
+            params.uri = sel.uri
+            params.strict = true
+        }
         Hikari.call("sources.download", params, () => {
             const next = Object.assign({}, downloads)
             if (!next[key]) {
@@ -207,8 +318,8 @@ ColumnLayout {
                     option_title: o.title || o.name || "",
                     source: o.source || "", source_url: o.source_url || "",
                     option: o.option ?? 0,
-                    host: sel ? sel.label : "",
-                    mirror_uri: sel ? sel.uri : "",
+                    host: (explicitlyPicked && sel) ? sel.label : "",
+                    mirror_uri: (explicitlyPicked && sel) ? sel.uri : "",
                     state: "running", phase: "download", percent: 0
                 }
             }
@@ -217,6 +328,17 @@ ColumnLayout {
         }, message => {
             error = message
             hikari.notify(Lithic.tr("Download failed to start: %1").arg(message))
+        })
+    }
+
+    function cancelDownload(o, pr) {
+        const rawId = (pr && (pr.game_id || pr.id)) || (o && o.source_game_id) || ""
+        if (!rawId) return
+        const params = {id: rawId}
+        const srcUrl = (pr && pr.source_url) || (o && o.source_url) || ""
+        if (srcUrl) params.url = srcUrl
+        Hikari.call("sources.cancel", params, () => {}, message => {
+            hikari.notify(Lithic.tr("Cancel failed: %1").arg(message))
         })
     }
 
@@ -238,10 +360,21 @@ ColumnLayout {
             else if (!known) return
         }
         const next = Object.assign({}, downloads)
-        next[key] = Object.assign({}, downloads[key] || {}, value, {id: id, game_id: id})
+        const prev = downloads[key] || {}
+        const isExtract = value.phase === "extract"
+        const hasExtractProgress = (typeof value.percent === "number" && value.percent > 0)
+            || (typeof value.bytes_done === "number" && value.bytes_done > 0)
+        const merged = Object.assign({}, prev, value, {id: id, game_id: id})
+        if (isExtract && !hasExtractProgress) {
+            merged.bytes_done = prev.bytes_done || 0
+            merged.bytes_total = prev.bytes_total || 0
+            merged.percent = null
+        }
+        next[key] = merged
         downloads = next
         if (value.state === "done") {
-            Hikari.notice(Lithic.tr("%1 downloaded into your library").arg(value.title || id))
+            if (value.warning) Hikari.notice(Hikari.say(value.warning))
+            else Hikari.notice(Lithic.tr("%1 downloaded into your library").arg(value.title || id))
         } else if (value.state === "error") {
             // The option row renders the full error inline with Dismiss and
             // Open in browser; only fire a single toast instead of duplicating
@@ -253,10 +386,15 @@ ColumnLayout {
         }
     }
 
-    function dismiss(key) {
+    function dismiss(key, pr) {
         const next = Object.assign({}, downloads)
         delete next[key]
         downloads = next
+        if (pr && pr._fromShared) {
+            const rawId = pr.game_id || pr.id || ""
+            const jobId = pr.source_url ? (pr.source_url + "/" + rawId) : rawId
+            if (jobId) LibraryData.clearInstall(LibraryData.key("sources", jobId))
+        }
     }
 
     function fmtBytes(n) {
@@ -268,15 +406,35 @@ ColumnLayout {
         return (i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + units[i]
     }
 
+    function fmtEta(sec) {
+        if (!(sec >= 0)) return ""
+        const s = Math.floor(sec)
+        if (s < 60) return s + "s"
+        const m = Math.floor(s / 60)
+        if (m < 60) return m + "m " + (s % 60) + "s"
+        return Math.floor(m / 60) + "h " + (m % 60) + "m"
+    }
+
     function progressText(pr) {
         if (!pr) return ""
-        if (pr.state === "done") return Lithic.tr("Downloaded · extracting and adding to your library")
+        if (pr.state === "done") {
+            if (pr.warning) return Hikari.say(pr.warning)
+            return Lithic.tr("Installed in your library")
+        }
         if (pr.state === "canceled") return Lithic.tr("Canceled")
         if (pr.state === "error") return Hikari.say(pr.message) || Lithic.tr("Download failed")
-        if (pr.phase === "extract") return Lithic.tr("Extracting") + (pr.message ? " " + Hikari.say(pr.message) : "")
+        if (pr.phase === "extract") {
+            const bytesPart = pr.bytes ? " · " + pr.bytes : (pr.bytes_total > 0 ? " · " + fmtBytes(pr.bytes_done) + " / " + fmtBytes(pr.bytes_total) : "")
+            return Lithic.tr("Extracting") + (pr.message ? " " + Hikari.say(pr.message) : "") + bytesPart
+        }
         const pct = typeof pr.percent === "number" ? " · " + pr.percent.toFixed(1) + "%" : ""
-        const bytes = pr.bytes_total > 0 ? " · " + fmtBytes(pr.bytes_done) + " / " + fmtBytes(pr.bytes_total) : ""
-        return Lithic.tr("Downloading") + (pr.host ? " (" + pr.host + ")" : "") + pct + bytes + (pr.message ? " · " + Hikari.say(pr.message) : "")
+        const bytes = pr.bytes ? " · " + pr.bytes : (pr.bytes_total > 0 ? " · " + fmtBytes(pr.bytes_done) + " / " + fmtBytes(pr.bytes_total) : "")
+        const speedVal = typeof pr.down_speed === "number" && pr.down_speed > 0 ? pr.down_speed
+            : (typeof pr.speed === "number" && pr.speed > 0 ? pr.speed / (1024 * 1024) : -1)
+        const speed = speedVal > 0 ? " · " + speedVal.toFixed(1) + " MiB/s" : ""
+        const eta = typeof pr.eta === "string" && pr.eta ? " · " + Lithic.tr("ETA %1").arg(pr.eta)
+            : (typeof pr.eta === "number" && pr.eta >= 0 ? " · " + Lithic.tr("ETA %1").arg(fmtEta(pr.eta)) : "")
+        return Lithic.tr("Downloading") + (pr.host ? " (" + pr.host + ")" : "") + pct + bytes + speed + eta + (pr.message ? " · " + Hikari.say(pr.message) : "")
     }
 
     Connections {
@@ -355,7 +513,7 @@ ColumnLayout {
                 required property var modelData
                 required property int index
                 readonly property string optionKey: panel.keyFor(modelData)
-                readonly property var progress: panel.downloads[optionKey] || null
+                readonly property var progress: panel.progressFor(modelData)
                 readonly property bool active: !!progress && progress.state === "running"
                 readonly property string title: modelData.title || modelData.name || ""
                 readonly property var mirrors: panel.mirrorsFor(modelData)
@@ -366,6 +524,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 tone: progress && progress.state === "error" ? "failed"
+                    : progress && progress.state === "done" && progress.warning ? "attention"
                     : progress && progress.state === "done" ? "alive" : ""
                 ColumnLayout {
                     width: parent.width
@@ -472,8 +631,9 @@ ColumnLayout {
                             visible: !!optionRow.progress && optionRow.progress.state !== "error" && optionRow.progress.state !== "canceled"
                             value: optionRow.progress && typeof optionRow.progress.percent === "number"
                                 ? optionRow.progress.percent / 100 : 0
-                            indeterminate: optionRow.progress && optionRow.progress.phase === "extract"
-                            active: true
+                            indeterminate: optionRow.progress && (optionRow.progress.phase === "extract" && !(optionRow.progress.percent > 0))
+                                || (optionRow.progress && optionRow.progress.state === "running" && typeof optionRow.progress.percent !== "number")
+                            active: optionRow.active
                         }
                         RowLayout {
                             Layout.fillWidth: true
@@ -487,6 +647,13 @@ ColumnLayout {
                                 wrapMode: Text.Wrap
                             }
                             Action {
+                                visible: optionRow.active
+                                objectName: "sourceOptionCancel-" + optionRow.modelData._index
+                                text: Lithic.tr("Cancel")
+                                danger: true
+                                onClicked: panel.cancelDownload(optionRow.modelData, optionRow.progress)
+                            }
+                            Action {
                                 visible: !!optionRow.progress && optionRow.progress.state === "error" && !!optionRow.progress.browser_url
                                 objectName: "sourceOptionErrorOpen-" + optionRow.modelData._index
                                 text: Lithic.tr("Open in browser")
@@ -498,7 +665,7 @@ ColumnLayout {
                                 visible: !!optionRow.progress && !optionRow.active
                                 text: Lithic.tr("Dismiss")
                                 kind: "quiet"
-                                onClicked: panel.dismiss(optionRow.optionKey)
+                                onClicked: panel.dismiss(optionRow.optionKey, optionRow.progress)
                             }
                         }
                     }

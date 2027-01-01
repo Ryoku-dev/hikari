@@ -9,10 +9,12 @@ import (
 	"hikari/internal/engine"
 	"hikari/internal/launch"
 	"hikari/internal/library"
+	"hikari/internal/opti"
 	"hikari/internal/slsteam"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,12 +90,21 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 				Argv: []string{bin, "-applaunch", g.ID},
 				Env:  launch.WrapperEnv(g.Store, g.ID), Engine: "steam", WineType: launch.WineNative,
 			}
+			var playOnce sync.Once
 			if err := d.games.Launch(sessionCtx, g.Store, g.ID, plan, func(state string, pid int) {
 				event := map[string]any{"store": g.Store, "id": g.ID, "state": state}
 				if pid != 0 {
 					event["pid"] = pid
 				}
 				srv.Publish("game.state", event)
+				if state == launch.StatePlaying {
+					playOnce.Do(func() {
+						_ = d.state.UpdateEntry(g.Store, g.ID, func(e *config.GameEntry) {
+							e.PlayCount++
+							e.LastPlayed = time.Now()
+						})
+					})
+				}
 			}); err != nil {
 				return nil, api.Errorf(api.CodeBusy, "%s", err)
 			}
@@ -126,6 +137,31 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 		launchOpts.UmuID = umuID
 		launchOpts.Diagnostic = p.Diagnostic
 		launchOpts.ModOverrides = d.modOverrides(c, g)
+		if !strings.EqualFold(g.Platform, "Linux") {
+			exePath := strings.TrimSpace(settings.TargetExe)
+			if exePath == "" {
+				exePath = g.Executable
+			}
+			if exePath != "" && !filepath.IsAbs(exePath) && g.InstallPath != "" {
+				exePath = filepath.Join(g.InstallPath, exePath)
+			}
+			gameDir := opti.GameDirFor(g.InstallPath, exePath)
+			if stem, mode, ok := optiHookOverride(gameDir); ok {
+				if launchOpts.ModOverrides == nil {
+					launchOpts.ModOverrides = map[string]string{}
+				}
+				exists := false
+				for k := range launchOpts.ModOverrides {
+					if strings.EqualFold(strings.TrimSuffix(k, ".dll"), stem) {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					launchOpts.ModOverrides[stem] = mode
+				}
+			}
+		}
 		plan, err := launch.Build(g, settings, d.paths, d.eng, launchOpts)
 		if err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
@@ -148,10 +184,11 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 
 			launch.PrepareExtras(ctx, d.run, d.eng, d.tools, d.log, settings, plan.WineType, plan.Env)
 			launch.PrepareRuntimes(ctx, d.runtimes, d.log, settings, plan.WineType)
-			launch.PrepareEOSOverlay(ctx, d.run, d.eng, d.log, settings, g,
+			launch.PrepareEOSOverlay(ctx, d.run, d.eng, d.log, settings, plan.WineType, g,
 				launch.EOSOverlayDir(d.paths.DataDir), plan.Env)
 			return nil
 		}
+		var playOnce sync.Once
 		if err := d.games.Launch(sessionCtx, g.Store, g.ID, plan, func(state string, pid int) {
 			event := map[string]any{"store": g.Store, "id": g.ID, "state": state}
 			if pid != 0 {
@@ -169,9 +206,11 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 			}
 			srv.Publish("game.state", event)
 			if state == launch.StatePlaying {
-				_ = d.state.UpdateEntry(g.Store, g.ID, func(e *config.GameEntry) {
-					e.PlayCount++
-					e.LastPlayed = time.Now()
+				playOnce.Do(func() {
+					_ = d.state.UpdateEntry(g.Store, g.ID, func(e *config.GameEntry) {
+						e.PlayCount++
+						e.LastPlayed = time.Now()
+					})
 				})
 			}
 		}); err != nil {
@@ -201,7 +240,27 @@ func (d *daemon) registerLaunch(srv *api.Server) {
 		if g, err := d.library.Get(c, p.Store, p.ID); err == nil {
 			settings := d.settingsFor(g)
 			if settings.WinePrefix != "" && !strings.EqualFold(g.Platform, "Linux") {
-				prefixErr = launch.StopPrefix(c, d.run, d.eng, settings)
+				targetPrefix := filepath.Clean(settings.WinePrefix)
+				shared := false
+				for _, rg := range d.games.Running() {
+					if rg.Store == p.Store && rg.ID == p.ID {
+						continue
+					}
+					og, ogErr := d.library.Get(c, rg.Store, rg.ID)
+					if ogErr != nil || strings.EqualFold(og.Platform, "Linux") {
+						continue
+					}
+					oset := d.settingsFor(og)
+					if oset.WinePrefix != "" && filepath.Clean(oset.WinePrefix) == targetPrefix {
+						shared = true
+						break
+					}
+				}
+				if shared {
+					d.log.Info("skipping prefix shutdown; another running game shares it", "game", p.Store+"/"+p.ID, "prefix", targetPrefix)
+				} else {
+					prefixErr = launch.StopPrefix(c, d.run, d.eng, settings)
+				}
 			}
 		}
 		if sessionErr != nil && prefixErr != nil {
@@ -316,6 +375,25 @@ func (d *daemon) gameExePath(g library.Game) string {
 		return ""
 	}
 	return filepath.Join(g.InstallPath, exe)
+}
+
+func optiHookOverride(gameDir string) (stem, mode string, ok bool) {
+	if gameDir == "" {
+		return "", "", false
+	}
+	m, found := opti.ReadManifest(gameDir)
+	if !found {
+		return "", "", false
+	}
+	dll := strings.TrimSpace(m.InjectionDLL)
+	if dll == "" || !strings.HasSuffix(strings.ToLower(dll), ".dll") {
+		return "", "", false
+	}
+	stem = strings.ToLower(dll[:len(dll)-4])
+	if stem == "" {
+		return "", "", false
+	}
+	return stem, "n,b", true
 }
 
 func lastLines(lines []string, n int) []string {

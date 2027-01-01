@@ -91,6 +91,13 @@ func EnsurePrefix(ctx context.Context, r *engine.Runner, eng *engine.Manager, se
 	runCtx, cancel := context.WithTimeout(ctx, prefixInitTimeout)
 	defer cancel()
 	res := r.Run(runCtx, argv[0], argv[1:], engine.RunOptions{Env: env})
+	if res.Canceled {
+		err := runCtx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return fmt.Errorf("prefix setup canceled (%s): %w", argv[len(argv)-1], err)
+	}
 	if res.Err != nil {
 		return fmt.Errorf("prefix setup failed (%s): %s", argv[len(argv)-1], common.FirstLines(res.Stderr, 3))
 	}

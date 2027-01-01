@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sync"
 
+	"hikari/internal/atomicfile"
 	"hikari/internal/config"
 	"hikari/internal/engine"
 	"hikari/internal/library"
@@ -302,6 +303,34 @@ func (p *Provider) Repair(ctx context.Context, id string, opts library.InstallOp
 }
 
 func (p *Provider) Uninstall(ctx context.Context, id string, keepFiles bool) error {
+	if keepFiles {
+		installedPath := filepath.Join(p.paths.EngineAmazon, "installed.json")
+		b, err := os.ReadFile(installedPath)
+		if err != nil {
+			return fmt.Errorf("amazon game %q is not installed through Hikari", id)
+		}
+		var entries []map[string]any
+		if err := json.Unmarshal(b, &entries); err != nil {
+			return fmt.Errorf("cannot parse nile installed.json: %w", err)
+		}
+		kept := make([]map[string]any, 0, len(entries))
+		found := false
+		for _, e := range entries {
+			if eid, _ := e["id"].(string); eid == id {
+				found = true
+				continue
+			}
+			kept = append(kept, e)
+		}
+		if !found {
+			return fmt.Errorf("amazon game %q is not installed through Hikari", id)
+		}
+		out, err := json.MarshalIndent(kept, "", "  ")
+		if err != nil {
+			return err
+		}
+		return atomicfile.Write(installedPath, append(out, '\n'))
+	}
 	bin, err := p.eng.Require(engine.Nile)
 	if err != nil {
 		return err
@@ -309,6 +338,9 @@ func (p *Provider) Uninstall(ctx context.Context, id string, keepFiles bool) err
 	res := p.run.Run(ctx, bin, engine.NileUninstallArgs(id), engine.RunOptions{
 		Env: engine.EnvFor(engine.Nile, p.paths),
 	})
+	if res.Canceled {
+		return library.ErrInstallCanceled
+	}
 	if res.Err != nil {
 		return fmt.Errorf("nile uninstall failed: %s", common.FirstLines(res.Stderr, 5))
 	}
@@ -379,22 +411,30 @@ func (p *Provider) CompleteLogin(ctx context.Context, code string) (library.Auth
 		return library.AuthStatus{}, fmt.Errorf("no pending amazon login; call login begin first")
 	}
 	res := p.run.Run(ctx, bin, engine.NileRegisterArgs(code, data.CodeVerifier, data.Serial, data.ClientID), engine.RunOptions{
-		Env:      engine.EnvFor(engine.Nile, p.paths),
-		Sanitize: common.RedactLine(data.CodeVerifier),
+		Env: engine.EnvFor(engine.Nile, p.paths),
+		Sanitize: func(line string) string {
+			line = common.RedactLine(code)(line)
+			return common.RedactLine(data.CodeVerifier)(line)
+		},
 	})
-	if !registerSuccess.MatchString(res.Stderr) {
-		return library.AuthStatus{}, fmt.Errorf("amazon login failed: %s", common.FirstLines(res.Stderr, 5))
+	diag := common.FirstLines(res.Stdout+"\n"+res.Stderr, 5)
+	if res.Err != nil {
+		return library.AuthStatus{}, fmt.Errorf("amazon login failed: %s", diag)
 	}
-	// A device can be registered without nile storing the account it belongs
-	// to; only current_user.json names a session.
+	// Primary signal: nile exited cleanly and stored current_user.json.
+	// Do not depend solely on nile's typoed stderr message.
 	st, err := p.AuthStatus(ctx)
 	if err != nil {
 		return library.AuthStatus{}, err
 	}
 	if !st.LoggedIn {
-		detail := common.FirstLines(res.Stderr, 5)
+		detail := diag
 		if detail == "" {
-			detail = "nile did not store a login; check the code and try again"
+			if registerSuccess.MatchString(res.Stdout + "\n" + res.Stderr) {
+				detail = "nile registered the device but did not store a login; check the code and try again"
+			} else {
+				detail = "nile did not store a login; check the code and try again"
+			}
 		}
 		return library.AuthStatus{}, fmt.Errorf("amazon login failed: %s", detail)
 	}

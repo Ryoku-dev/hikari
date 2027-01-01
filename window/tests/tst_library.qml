@@ -84,6 +84,19 @@ TestCase {
         Lib.LibraryData.coverQueued = ({})
         Lib.LibraryData.coverFlushScheduled = false
         Lib.LibraryData.coverFlushTimer.stop()
+        Lib.LibraryData.resolvedCovers = ({})
+        Lib.LibraryData.coverBatchPending = ({})
+        Lib.LibraryData.coverBatchQueue = []
+        Lib.LibraryData.coverBatchQueued = ({})
+        Lib.LibraryData.coverFallback = ({})
+        Lib.LibraryData.coverBatchFlushScheduled = false
+        Lib.LibraryData.artworkCoversUnsupported = false
+        Lib.LibraryData.coverBatchTimer.stop()
+        Lib.LibraryData.reloadQueued = false
+        Lib.LibraryData._reloadCooldown = false
+        Lib.LibraryData._loadCallbacks = []
+        Lib.LibraryData._reloadCallbacks = []
+        Lib.LibraryData.libraryReloadTimer.stop()
         Lib.LibraryData.hubcapCovers = ({})
         nativeBridge.games = sampleGames
         nativeBridge.runningGames = []
@@ -401,6 +414,98 @@ TestCase {
         verify(bar, "no progress blade on the tile")
         verify(bar.indeterminate)
         verify(bar.active, "the tile sweep never runs without active")
+        win.close()
+    }
+
+    function test_tileBladeProgressLazyLoader() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("store")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const idleTile = tile(win.contentItem, "Alpha Game")
+        verify(idleTile)
+        let idleBar = null
+        each(idleTile, item => { if (!idleBar && item.indeterminate !== undefined) idleBar = item })
+        verify(!idleBar, "idle tile should not allocate BladeProgress")
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({ store: "epic", id: "e1", state: "downloading", percent: 25 }))
+        tryVerify(() => {
+            let activeBar = null
+            each(idleTile, item => { if (!activeBar && item.indeterminate !== undefined) activeBar = item })
+            return !!activeBar && Math.abs(activeBar.value - 0.25) < 0.01
+        })
+        win.close()
+    }
+
+    function test_artworkCoversBatchingAndUpdatedEvent() {
+        Frame.Hikari.daemonState = "live"
+        nativeBridge.games = [
+            { store: "epic", id: "ep1", title: "Epic Portrait", installed: true,
+              artwork: { cover: "https://cdn.epic.test/wide.jpg", square: "https://cdn.epic.test/tall.jpg" } },
+            { store: "epic", id: "ep2", title: "Epic Pending", installed: true,
+              artwork: { cover: "https://cdn.epic.test/wide2.jpg", square: "https://cdn.epic.test/tall2.jpg" } }
+        ]
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        tryVerify(() => nativeBridge.countOf("artwork.covers") >= 1)
+        const req = JSON.parse(nativeBridge.calls.filter(c => c[0] === "artwork.covers")[0][1])
+        verify(req.games && req.games.length === 2, "both visible epic tiles should be batched")
+        // Portrait cover variant prefers remote.square over remote.cover.
+        const ep1Req = req.games.find(g => g.id === "ep1")
+        verify(ep1Req)
+        compare(ep1Req.url, "https://cdn.epic.test/tall.jpg")
+
+        // artwork.updated merges into resolvedCovers without reloading library.list
+        const listBefore = nativeBridge.countOf("library.list")
+        nativeBridge.daemonEvent("artwork.updated", JSON.stringify({
+            covers: { "epic/ep1": "/tmp/epic-ep1-thumb.jpg" }
+        }))
+        tryVerify(() => Lib.LibraryData.resolvedCovers["epic/ep1"] === "/tmp/epic-ep1-thumb.jpg")
+        compare(nativeBridge.countOf("library.list"), listBefore, "artwork.updated must not reload library.list")
+
+        // Verify fixed bucketed decode sizes on GameArt (cover=360x480, banner=640x360, thumb=128x128)
+        const t = tile(win.contentItem, "Epic Portrait")
+        verify(t)
+        let img = null
+        each(t, item => { if (!img && item.sourceSize !== undefined && item.fillMode !== undefined) img = item })
+        verify(img, "GameArt Image not found")
+        compare(img.sourceSize.width, 360)
+        compare(img.sourceSize.height, 480)
+        win.close()
+    }
+
+    function test_libraryLoadCoalescingAndDebouncedChanged() {
+        const win = createTemporaryObject(app, testCase)
+        win.navigate("library")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        const before = nativeBridge.countOf("library.list")
+        // Burst of 5 library.changed events coalesces into leading + at most 1 trailing reload
+        for (let i = 0; i < 5; i++) {
+            nativeBridge.daemonEvent("library.changed", JSON.stringify({ store: "epic" }))
+        }
+        compare(nativeBridge.countOf("library.list"), before + 1, "leading event fires immediately")
+        tryVerify(() => nativeBridge.countOf("library.list") === before + 2, 1000)
+        wait(200)
+        compare(nativeBridge.countOf("library.list"), before + 2, "burst should coalesce into 1 trailing reload")
+        win.close()
+    }
+
+    function test_narrowListVirtualized() {
+        const many = []
+        for (let i = 0; i < 120; i++) {
+            many.push({ store: "epic", id: "m" + i, title: "Game " + String(i).padStart(3, "0"), installed: true })
+        }
+        nativeBridge.games = many
+        const win = createTemporaryObject(app, testCase)
+        win.width = 700
+        win.navigate("library")
+        tryCompare(Lib.LibraryData, "loaded", true)
+        findChild(win.contentItem, "libraryViewMode").activated(1)
+        const v = view(win)
+        tryVerify(() => v.flickable && v.flickable.reuseItems === true)
+        compare(v.flickable.cacheBuffer, 240)
+        let rowCount = 0
+        each(v.flickable, item => { if (item.objectName === "gameRow") rowCount++ })
+        verify(rowCount > 0 && rowCount < 40, "narrow list must virtualize instead of creating all 120 rows, got " + rowCount)
         win.close()
     }
 }

@@ -322,3 +322,61 @@ func TestDownloadFallsBackToManifestPathOnMirror(t *testing.T) {
 		t.Fatalf("hits primary=%d mirror=%d, want 1 and 1", primaryHits, mirrorHits)
 	}
 }
+
+func TestExtractReleaseSymlinksAndTraversal(t *testing.T) {
+	writeZip := func(fn func(*zip.Writer)) string {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		fn(zw)
+		_ = zw.Close()
+		p := filepath.Join(t.TempDir(), "rel.zip")
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	goodZip := writeZip(func(zw *zip.Writer) {
+		w, _ := zw.Create("pkg/lib/real.so")
+		_, _ = w.Write([]byte("elf"))
+		hdr := &zip.FileHeader{Name: "pkg/lib/link.so", Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		sw, _ := zw.CreateHeader(hdr)
+		_, _ = sw.Write([]byte("real.so"))
+	})
+	root, err := extractRelease(goodZip, t.TempDir())
+	if err != nil {
+		t.Fatalf("extractRelease valid symlink: %v", err)
+	}
+	target, err := os.Readlink(filepath.Join(root, "lib", "link.so"))
+	if err != nil || target != "real.so" {
+		t.Fatalf("symlink = %q (%v), want real.so", target, err)
+	}
+
+	for _, bad := range []string{"/etc/passwd", "../../../escape"} {
+		badZip := writeZip(func(zw *zip.Writer) {
+			hdr := &zip.FileHeader{Name: "pkg/bad", Method: zip.Store}
+			hdr.SetMode(os.ModeSymlink | 0o777)
+			sw, _ := zw.CreateHeader(hdr)
+			_, _ = sw.Write([]byte(bad))
+		})
+		if _, err := extractRelease(badZip, t.TempDir()); err == nil {
+			t.Fatalf("unsafe symlink %q must be rejected", bad)
+		}
+	}
+}
+
+func TestFetchManifestChecksHTTPStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"components":{"slsteam-moon":{"tag":"v1"}}}`))
+	}))
+	defer srv.Close()
+
+	cl := New()
+	cl.ManifestURL = srv.URL
+	cl.FallbackURL = ""
+	if _, err := cl.FetchManifest(context.Background()); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("expected HTTP 500 error, got %v", err)
+	}
+}

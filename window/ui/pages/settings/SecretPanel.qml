@@ -9,37 +9,50 @@ Panel {
     id: panel
 
     property var secretStatus: ({})
-    property string error: ""
+    property var errors: ({})
+    property string loadError: ""
+
+    function setError(name, err) {
+        const next = Object.assign({}, errors)
+        next[name] = err
+        errors = next
+    }
+    function clearError(name) {
+        if (!errors[name]) return
+        const next = Object.assign({}, errors)
+        delete next[name]
+        errors = next
+    }
 
     function load() {
         Hikari.call("settings.secretStatus", {}, result => {
             const map = {}
             for (const s of (result.secrets || [])) map[s.name] = s
             secretStatus = map
-            error = ""
-        }, err => error = err)
+            loadError = ""
+        }, err => loadError = err)
     }
     Component.onCompleted: load()
 
     function save(name) {
         const value = name === "steamgriddb" ? sgdbField.text.trim() : hubcapField.text.trim()
         if (!value) return
-        error = ""
+        clearError(name)
         Hikari.call("settings.setSecret", {name: name, value: value}, () => {
             if (name === "steamgriddb") sgdbField.text = ""
             else hubcapField.text = ""
             hikari.notify(Lithic.tr("Key stored in system keyring"))
             load()
-        }, err => error = err)
+        }, err => setError(name, err))
     }
     function forget(name) {
         hikari.confirm(name === "steamgriddb" ? Lithic.tr("Forget SteamGridDB key?") : Lithic.tr("Forget hubcapDB key?"),
             Lithic.tr("Remove the stored key from the system keyring?"), () => {
-            error = ""
+            clearError(name)
             Hikari.call("settings.deleteSecret", {name: name}, () => {
                 hikari.notify(Lithic.tr("Key removed from keyring"))
                 load()
-            }, err => error = err)
+            }, err => setError(name, err))
         })
     }
 
@@ -67,7 +80,7 @@ Panel {
                 secret: true
                 mono: true
                 placeholderText: panel.status("steamgriddb").set ? Lithic.tr("Replace the stored key") : Lithic.tr("Paste your SteamGridDB key")
-                errorText: panel.error
+                errorText: panel.errors["steamgriddb"] || panel.loadError
                 helpText: panel.status("steamgriddb").set && panel.status("steamgriddb").backend
                     ? Lithic.tr("Stored in %1").arg(Hikari.say(panel.status("steamgriddb").backend)) : ""
             }
@@ -109,7 +122,7 @@ Panel {
                 secret: true
                 mono: true
                 placeholderText: panel.status("hubcapdb").set ? Lithic.tr("Replace the stored key") : "smm_..."
-                errorText: panel.error
+                errorText: panel.errors["hubcapdb"] || panel.loadError
                 helpText: panel.status("hubcapdb").set && panel.status("hubcapdb").backend
                     ? Lithic.tr("Stored in %1").arg(Hikari.say(panel.status("hubcapdb").backend)) : ""
             }

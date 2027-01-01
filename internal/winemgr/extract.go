@@ -41,6 +41,14 @@ func extractStrip1(ctx context.Context, archive, dest string) error {
 	return extractTgzStrip1(archive, dest)
 }
 
+func containedPath(cleanDest, p string) bool {
+	rel, err := filepath.Rel(cleanDest, p)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func extractTgzStrip1(archive, dest string) error {
 	f, err := os.Open(archive)
 	if err != nil {
@@ -52,6 +60,7 @@ func extractTgzStrip1(archive, dest string) error {
 		return err
 	}
 	defer gz.Close()
+	cleanDest := filepath.Clean(dest)
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
@@ -68,13 +77,20 @@ func extractTgzStrip1(archive, dest string) error {
 		if name == "" {
 			continue
 		}
-		target := filepath.Join(dest, filepath.Clean("/"+name))
+		cleanName := filepath.Clean(name)
+		if filepath.IsAbs(cleanName) || cleanName == ".." || strings.HasPrefix(cleanName, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("unsafe path in archive: %q", hdr.Name)
+		}
+		target := filepath.Join(cleanDest, cleanName)
+		if !containedPath(cleanDest, target) {
+			return fmt.Errorf("unsafe path in archive: %q", hdr.Name)
+		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeRegA:
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -83,13 +99,50 @@ func extractTgzStrip1(archive, dest string) error {
 				return err
 			}
 			if _, err := io.Copy(out, tr); err != nil {
-				out.Close()
+				_ = out.Close()
+				_ = os.Remove(target)
 				return err
 			}
 			if err := out.Close(); err != nil {
+				_ = os.Remove(target)
 				return err
 			}
 			_ = os.Chmod(target, os.FileMode(hdr.Mode)&0o777)
+		case tar.TypeSymlink:
+			if hdr.Linkname == "" || filepath.IsAbs(hdr.Linkname) {
+				return fmt.Errorf("unsafe symlink target %q for %q", hdr.Linkname, hdr.Name)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), hdr.Linkname))
+			if !containedPath(cleanDest, resolved) {
+				return fmt.Errorf("symlink %q escapes destination: %q", hdr.Name, hdr.Linkname)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(hdr.Linkname, target); err != nil {
+				return err
+			}
+		case tar.TypeLink:
+			linkName := hdr.Linkname
+			if i := strings.IndexByte(linkName, '/'); i >= 0 {
+				linkName = linkName[i+1:]
+			}
+			cleanLink := filepath.Clean(linkName)
+			if cleanLink == "" || filepath.IsAbs(cleanLink) || cleanLink == ".." || strings.HasPrefix(cleanLink, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("unsafe hardlink target %q for %q", hdr.Linkname, hdr.Name)
+			}
+			linkTarget := filepath.Join(cleanDest, cleanLink)
+			if !containedPath(cleanDest, linkTarget) {
+				return fmt.Errorf("hardlink %q escapes destination: %q", hdr.Name, hdr.Linkname)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			if err := os.Link(linkTarget, target); err != nil {
+				return err
+			}
 		}
 	}
 }

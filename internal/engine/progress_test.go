@@ -106,4 +106,32 @@ func TestParserCapsPercentAt100(t *testing.T) {
 	}
 }
 
+func TestParserFallsBackToDownloadSizeMiB(t *testing.T) {
+	p := &Parser{}
+	if _, emit := p.Parse("[cli] INFO: Download size: 1000.00 MiB"); emit {
+		t.Fatal("download size line alone should not emit")
+	}
+	f, emit := p.Parse("Downloaded: 250.00 MiB")
+	if !emit {
+		t.Fatal("expected emit")
+	}
+	if f.Percent == nil || !almost(*f.Percent, 25.0) {
+		t.Fatalf("percent = %v, want 25.0 from DownloadSizeMiB", f.Percent)
+	}
+}
+
+func TestParserEmitsUnpairedPercentLines(t *testing.T) {
+	p := &Parser{}
+	if _, emit := p.Parse("Progress: 12.5 "); emit {
+		t.Fatal("first unpaired percent waits for a possible Downloaded: line")
+	}
+	f, emit := p.Parse("Progress: 50.0 ")
+	if !emit {
+		t.Fatal("second Progress: line should flush the previous percent")
+	}
+	if f.Percent == nil || !almost(*f.Percent, 12.5) {
+		t.Fatalf("flushed percent = %v, want 12.5", f.Percent)
+	}
+}
+
 func almost(a, b float64) bool { return math.Abs(a-b) < 0.001 }

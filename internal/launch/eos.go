@@ -12,7 +12,7 @@ import (
 	"hikari/internal/library"
 )
 
-func PrepareEOSOverlay(ctx context.Context, r *engine.Runner, eng *engine.Manager, log *slog.Logger, s config.GameSettings, game library.Game, overlayDir string, env map[string]string) {
+func PrepareEOSOverlay(ctx context.Context, r *engine.Runner, eng *engine.Manager, log *slog.Logger, s config.GameSettings, wineType string, game library.Game, overlayDir string, env map[string]string) {
 	if !s.EnableEOSOverlay || s.WinePrefix == "" || game.Store != library.StoreEpic {
 		return
 	}
@@ -24,23 +24,36 @@ func PrepareEOSOverlay(ctx context.Context, r *engine.Runner, eng *engine.Manage
 		log.Warn("EOS overlay skipped", "err", err)
 		return
 	}
-	info := r.Run(ctx, bin, []string{"eos-overlay", "info", "--prefix", s.WinePrefix}, engine.RunOptions{Env: env})
+	prefix := PrefixRoot(s.WinePrefix, wineType)
+	info := r.Run(ctx, bin, []string{"eos-overlay", "info", "--prefix", prefix}, engine.RunOptions{Env: env})
+	if info.Canceled {
+		log.Warn("EOS overlay info canceled", "err", ctx.Err())
+		return
+	}
 	if info.Err == nil && strings.Contains(info.Stdout+info.Stderr, "Overlay enabled: Yes") {
 		return
 	}
 	if !overlayInstalled(overlayDir) {
 		res := r.Run(ctx, bin, []string{"eos-overlay", "install", "--path", overlayDir, "-y"}, engine.RunOptions{Env: env})
+		if res.Canceled {
+			log.Warn("EOS overlay install canceled", "err", ctx.Err())
+			return
+		}
 		if res.Err != nil {
 			log.Warn("EOS overlay install failed", "err", res.Err, "output", firstLine(res.Stderr))
 			return
 		}
 	}
-	res := r.Run(ctx, bin, []string{"eos-overlay", "enable", "--prefix", s.WinePrefix}, engine.RunOptions{Env: env})
+	res := r.Run(ctx, bin, []string{"eos-overlay", "enable", "--prefix", prefix}, engine.RunOptions{Env: env})
+	if res.Canceled {
+		log.Warn("EOS overlay enable canceled", "err", ctx.Err())
+		return
+	}
 	if res.Err != nil {
 		log.Warn("EOS overlay enable failed", "err", res.Err, "output", firstLine(res.Stderr))
 		return
 	}
-	log.Info("EOS overlay enabled", "prefix", s.WinePrefix)
+	log.Info("EOS overlay enabled", "prefix", prefix)
 }
 
 func overlayInstalled(dir string) bool {

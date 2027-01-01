@@ -26,6 +26,7 @@ CutRect {
     // Concurrent background turns reported by daemon ({ [turnId]: chatId }).
     property var activeTurns: ({})
     property string pendingStartTurn: ""
+    property string pendingChatId: ""
     property int _openGen: 0
     property var _canceledPending: ({})
     property var _deletedChats: ({})
@@ -586,6 +587,7 @@ CutRect {
         if (!id) return
         const gen = ++_openGen
         pendingStartTurn = ""
+        pendingChatId = ""
         saveTimer.stop()
         refreshTimer.stop()
         Hikari.call("ask.chats.get", { id: id }, rec => {
@@ -735,6 +737,7 @@ CutRect {
         followUpSuggestions = []
         lastUserPrompt = ""
         pendingStartTurn = ""
+        pendingChatId = ""
         historyOpen = false
         modelsOpen = false
         stickToBottom = true
@@ -783,7 +786,7 @@ CutRect {
         inputField.text = ""
         stickToBottom = true
 
-        const sentChatId = chatId
+        const sentChatId = chatId || hikari.makeWindowToken()
         pushEntry({ id: nextId("u"), kind: "user", text: prompt }, true)
         const nextHistory = history.concat([{ role: "user", content: prompt }])
         history = nextHistory
@@ -805,6 +808,7 @@ CutRect {
 
         const pendingTurn = nextId("turn")
         pendingStartTurn = pendingTurn
+        pendingChatId = sentChatId
         pushEntry({
             id: nextId("a"),
             kind: "assistant",
@@ -818,7 +822,10 @@ CutRect {
             const wasCanceled = !!root._canceledPending[pendingTurn]
             if (wasCanceled) delete root._canceledPending[pendingTurn]
             const stillViewingSame = (root.pendingStartTurn === pendingTurn)
-            if (stillViewingSame) root.pendingStartTurn = ""
+            if (stillViewingSame) {
+                root.pendingStartTurn = ""
+                root.pendingChatId = ""
+            }
             if (!res || !res.turn) {
                 if (stillViewingSame) finishStreaming(pendingTurn, wasCanceled)
                 return
@@ -828,7 +835,9 @@ CutRect {
                 Hikari.call("ask.cancel", { turn: res.turn, chat_id: realChatId }, () => {}, () => {})
                 return
             }
-            setTurnActive(res.turn, realChatId)
+            if (!root._finalizedTurns[String(res.turn)]) {
+                setTurnActive(res.turn, realChatId)
+            }
             if (stillViewingSame) {
                 if (realChatId && root.chatId === "") root.chatId = realChatId
                 updateEntry(e => e.kind === "assistant" && e.turn === pendingTurn, { turn: res.turn })
@@ -839,6 +848,7 @@ CutRect {
             const stillViewingSame = (root.pendingStartTurn === pendingTurn)
             if (stillViewingSame) {
                 root.pendingStartTurn = ""
+                root.pendingChatId = ""
                 finishStreaming(pendingTurn, false)
                 pushEntry({ id: nextId("err"), kind: "error", text: err }, true)
             } else {
@@ -854,6 +864,7 @@ CutRect {
         if (pendingStartTurn === turn) {
             _canceledPending[turn] = true
             pendingStartTurn = ""
+            pendingChatId = ""
         } else {
             Hikari.call("ask.cancel", { turn: turn, chat_id: cid }, () => {}, () => {})
         }
@@ -938,14 +949,33 @@ CutRect {
     function belongsToCurrentChat(data) {
         if (!data) return false
         if (data.chat_id && root.chatId) return data.chat_id === root.chatId
+        if (data.chat_id && root.pendingStartTurn !== "" && root.pendingChatId)
+            return data.chat_id === root.pendingChatId
         if (data.turn && root.activeTurn) return data.turn === root.activeTurn
         if (root.pendingStartTurn !== "" && data.turn && !data.chat_id) return true
+        if (root.pendingStartTurn !== "" && root.chatId === "" && data.chat_id
+                && !root._deletedChats[data.chat_id] && !(data.turn && root.activeTurns[data.turn])) {
+            return true
+        }
         return false
+    }
+
+    function adoptEarlyTurn(data) {
+        if (!data || root.pendingStartTurn === "") return
+        const prevPending = root.pendingStartTurn
+        if (data.chat_id && root.chatId === "") root.chatId = data.chat_id
+        if (data.turn && data.turn !== prevPending) {
+            setTurnActive(data.turn, root.chatId || data.chat_id || root.pendingChatId)
+            updateEntry(e => e.kind === "assistant" && e.turn === prevPending, { turn: data.turn })
+            root.pendingStartTurn = ""
+            root.pendingChatId = ""
+        }
     }
 
     function handleActivity(data) {
         if (!data || !data.id) return
         if (!belongsToCurrentChat(data)) return
+        adoptEarlyTurn(data)
         if (data.phase === "start") {
             const exists = entries.some(e => e.kind === "action" && e.actId === data.id)
             if (exists) return
@@ -1016,6 +1046,7 @@ CutRect {
             }
         }
         if (!isCurrent) return
+        adoptEarlyTurn(data)
 
         if (data.tool) {
             let matchedIdx = -1
@@ -1072,6 +1103,10 @@ CutRect {
         }
         if (data.done) {
             finishStreaming(turn, !!data.canceled || !!data.error, data.suggestions)
+            if (root.pendingStartTurn !== "" && (cid === root.pendingChatId || !cid)) {
+                root.pendingStartTurn = ""
+                root.pendingChatId = ""
+            }
             if (refreshTimer.running) {
                 refreshTimer.stop()
                 hikari.refresh()
@@ -1250,8 +1285,8 @@ CutRect {
                 if (e.kind === "plan" && e.plan && (e.plan.id === id || e.undoId === id)) {
                     const nextId = (res.ok && (res.id || res.undo)) ? (res.id || res.undo) : e.plan.id
                     patchEntryAt(i, {
-                        plan: Object.assign({}, e.plan, { id: nextId, state: res.ok ? "done" : "failed" }),
-                        undoId: res.ok ? (res.undo || res.id || "") : "",
+                        plan: Object.assign({}, e.plan, { id: nextId, state: res.ok ? "done" : "back" }),
+                        undoId: res.ok ? (res.undo || res.id || "") : (e.undoId || ""),
                         said: res.said || ""
                     }, false)
                     matched = true
@@ -2478,7 +2513,7 @@ CutRect {
                                             small: true
                                             kind: "quiet"
                                             text: Lithic.tr("Retry")
-                                            onClicked: root.sendPrompt(root.lastUserPrompt)
+                                            onClicked: root.regenerateLast()
                                         }
                                     }
                                 }

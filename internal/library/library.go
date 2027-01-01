@@ -198,7 +198,13 @@ func (s *Service) aggregate(ctx context.Context, store string) ([]Game, error) {
 				continue
 			}
 			key := g.Key()
-			if _, seen := byKey[key]; !seen {
+			if prev, seen := byKey[key]; seen {
+				if prev.Installed && !g.Installed {
+					mergeMissing(&prev, g)
+					byKey[key] = prev
+					continue
+				}
+			} else {
 				order = append(order, key)
 			}
 			byKey[key] = g
@@ -209,4 +215,40 @@ func (s *Service) aggregate(ctx context.Context, store string) ([]Game, error) {
 		games = append(games, byKey[key])
 	}
 	return games, firstErr
+}
+
+// mergeMissing fills empty display metadata from an uninstalled store entry
+// onto an already-installed entry without disturbing its install state, source,
+// runner, or provider-specific metadata.
+func mergeMissing(dst *Game, src Game) {
+	if (dst.Title == "" || dst.Title == dst.ID) && src.Title != "" {
+		dst.Title = src.Title
+	}
+	if dst.Developer == "" && src.Developer != "" {
+		dst.Developer = src.Developer
+	}
+	if dst.Artwork.Cover == "" {
+		dst.Artwork.Cover = src.Artwork.Cover
+	}
+	if dst.Artwork.Square == "" {
+		dst.Artwork.Square = src.Artwork.Square
+	}
+	if dst.Artwork.Logo == "" {
+		dst.Artwork.Logo = src.Artwork.Logo
+	}
+	if dst.Artwork.Icon == "" {
+		dst.Artwork.Icon = src.Artwork.Icon
+	}
+	if dst.ArtworkLocal.Cover == "" {
+		dst.ArtworkLocal.Cover = src.ArtworkLocal.Cover
+	}
+	if dst.ArtworkLocal.Square == "" {
+		dst.ArtworkLocal.Square = src.ArtworkLocal.Square
+	}
+	if dst.ArtworkLocal.Logo == "" {
+		dst.ArtworkLocal.Logo = src.ArtworkLocal.Logo
+	}
+	if dst.ArtworkLocal.Icon == "" {
+		dst.ArtworkLocal.Icon = src.ArtworkLocal.Icon
+	}
 }

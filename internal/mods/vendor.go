@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"hikari/internal/atomicfile"
 	"hikari/internal/mods/backend"
 )
 
@@ -37,7 +38,7 @@ func materializeBackend(root string) error {
 			return err
 		}
 		wanted[path] = true
-		return os.WriteFile(target, content, 0o644)
+		return atomicfile.WriteMode(target, content, 0o644)
 	})
 	if err != nil {
 		return fmt.Errorf("cannot write Amethyst's backend into %s: %w", dst, err)
@@ -45,7 +46,7 @@ func materializeBackend(root string) error {
 	if err := pruneBackend(dst, wanted); err != nil {
 		return err
 	}
-	return os.WriteFile(stamp, []byte(backend.Upstream()+"\n"), 0o644)
+	return atomicfile.WriteMode(stamp, []byte(backend.Upstream()+"\n"), 0o644)
 }
 
 // pruneBackend removes files an older snapshot left behind, so an upgrade never

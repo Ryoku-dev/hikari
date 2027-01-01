@@ -16,7 +16,6 @@ import (
 
 	"hikari/internal/api"
 	"hikari/internal/archive"
-	"hikari/internal/config"
 	"hikari/internal/update"
 )
 
@@ -193,7 +192,6 @@ func (d *daemon) applyUpdate(srv *api.Server) {
 		return
 	}
 	publish("installing", nil, "")
-	logFile, _ := os.OpenFile(filepath.Join(d.paths.DataDir, "update.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	var cmd *exec.Cmd
 	if _, err := exec.LookPath("systemd-run"); err == nil {
 		args := []string{"--user", "--unit=hikari-update", "--collect",
@@ -214,20 +212,12 @@ func (d *daemon) applyUpdate(srv *api.Server) {
 			"HIKARI_UPDATE_COMMIT="+info.Latest, "HIKARI_INSTALL_DIR="+binDir())
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
-	if logFile != nil {
-		cmd.Stdout = logFile
-		cmd.Stderr = logFile
-	}
-	if err := cmd.Start(); err != nil {
+	if err := startWithLog(cmd, filepath.Join(d.paths.DataDir, "update.log")); err != nil {
 		fail(err)
 		return
 	}
 	d.log.Info("update handed to the updater", "commit", info.Latest, "version", built, "pid", cmd.Process.Pid)
-	go func() {
-		time.Sleep(700 * time.Millisecond)
-		_ = os.Remove(config.SocketPath())
-		os.Exit(0)
-	}()
+	d.scheduleRestartExit()
 }
 
 // applyAppImage does what Valen's desktop copy does: it takes the released
@@ -448,7 +438,26 @@ func (d *daemon) sweepUpdateStages() {
 	}
 }
 
-func (d *daemon) restartAppImage(appImage string) {
+func (d *daemon) scheduleRestartExit() {
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		d.requestShutdown()
+	}()
+}
+
+// startWithLog attaches logPath as stdout/stderr for cmd and closes the parent
+// file descriptor after cmd.Start returns (whether starting succeeded or failed).
+func startWithLog(cmd *exec.Cmd, logPath string) error {
+	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if logFile != nil {
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+		defer logFile.Close()
+	}
+	return cmd.Start()
+}
+
+func (d *daemon) appImageRestartCmd(appImage string) *exec.Cmd {
 	// The window follows the daemon: it shows the offline screen while the
 	// socket is gone and reconnects to the restarted one.
 	script := `sleep 0.5
@@ -457,7 +466,7 @@ while [ -S "$1" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 systemctl --user stop hikarid-appimage >/dev/null 2>&1 || true
 rm -f "$1"
 exec "$2"`
-	argv := []string{"/bin/sh", "-c", script, "sh", config.SocketPath(), appImage}
+	argv := []string{"/bin/sh", "-c", script, "sh", d.socket(), appImage}
 	var cmd *exec.Cmd
 	if _, err := exec.LookPath("systemd-run"); err == nil {
 		args := []string{"--user", "--unit=hikari-update", "--collect"}
@@ -473,21 +482,17 @@ exec "$2"`
 		cmd.Env = appImageRestartEnv(os.Environ())
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
-	logFile, _ := os.OpenFile(filepath.Join(d.paths.DataDir, "update.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if logFile != nil {
-		cmd.Stdout = logFile
-		cmd.Stderr = logFile
-	}
-	if err := cmd.Start(); err != nil {
+	return cmd
+}
+
+func (d *daemon) restartAppImage(appImage string) {
+	cmd := d.appImageRestartCmd(appImage)
+	if err := startWithLog(cmd, filepath.Join(d.paths.DataDir, "update.log")); err != nil {
 		d.log.Error("could not schedule the AppImage restart", "err", err)
 		updateBusy.Store(false)
 		return
 	}
-	go func() {
-		time.Sleep(700 * time.Millisecond)
-		_ = os.Remove(config.SocketPath())
-		os.Exit(0)
-	}()
+	d.scheduleRestartExit()
 }
 
 func installExecutable(src, dst string) error {

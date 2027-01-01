@@ -1014,12 +1014,23 @@ func (d *daemon) listAskModels(ctx context.Context) ([]AskModel, AskModel, error
 	if len(filtered) == 0 {
 		filtered = append(filtered, selected)
 	} else if !matchedSelected {
-		// oni-helper/settings.json might have claude/codex selected, which we don't expose here
+		// oni-helper/settings.json might have claude/codex selected, which we don't expose here.
+		// Prefer a default available model, then any available model (Why == "").
 		selected = filtered[0]
+		foundAvail := false
 		for _, m := range filtered {
 			if m.Default && m.Why == "" {
 				selected = m
+				foundAvail = true
 				break
+			}
+		}
+		if !foundAvail {
+			for _, m := range filtered {
+				if m.Why == "" {
+					selected = m
+					break
+				}
 			}
 		}
 	}

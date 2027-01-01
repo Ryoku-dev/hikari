@@ -99,34 +99,17 @@ func mergeSettings(dst *config.GameSettings, src config.GameSettings, exactBools
 	if src.WineVersion.Bin != "" || src.WineVersion.Type != "" {
 		dst.WineVersion = src.WineVersion
 	}
-	if src.TargetExe != "" {
-		dst.TargetExe = src.TargetExe
-	}
-	if src.LauncherArgs != "" {
-		dst.LauncherArgs = src.LauncherArgs
-	}
-	if src.Language != "" {
-		dst.Language = src.Language
-	}
-	if len(src.Environment) > 0 {
-		dst.Environment = src.Environment
-	}
-	if len(src.Wrappers) > 0 {
-		dst.Wrappers = src.Wrappers
-	}
-	if src.Gamescope != nil {
-		dst.Gamescope = src.Gamescope
-	}
-	if src.MaxSharpness != 0 {
-		dst.MaxSharpness = src.MaxSharpness
-	}
-	if src.BeforeScript != "" {
-		dst.BeforeScript = src.BeforeScript
-	}
-	if src.AfterScript != "" {
-		dst.AfterScript = src.AfterScript
-	}
 	if exactBools {
+		dst.TargetExe = src.TargetExe
+		dst.LauncherArgs = src.LauncherArgs
+		dst.Language = src.Language
+		dst.SavesPath = src.SavesPath
+		dst.Environment = src.Environment
+		dst.Wrappers = src.Wrappers
+		dst.Gamescope = src.Gamescope
+		dst.MaxSharpness = src.MaxSharpness
+		dst.BeforeScript = src.BeforeScript
+		dst.AfterScript = src.AfterScript
 		dst.UseGameMode = src.UseGameMode
 		dst.ShowMangoHud = src.ShowMangoHud
 		dst.ShowFPS = src.ShowFPS
@@ -147,6 +130,36 @@ func mergeSettings(dst *config.GameSettings, src config.GameSettings, exactBools
 		dst.PreferSystemLibs = src.PreferSystemLibs
 		dst.DisableUMU = src.DisableUMU
 		return
+	}
+	if src.TargetExe != "" {
+		dst.TargetExe = src.TargetExe
+	}
+	if src.LauncherArgs != "" {
+		dst.LauncherArgs = src.LauncherArgs
+	}
+	if src.Language != "" {
+		dst.Language = src.Language
+	}
+	if src.SavesPath != "" {
+		dst.SavesPath = src.SavesPath
+	}
+	if len(src.Environment) > 0 {
+		dst.Environment = src.Environment
+	}
+	if len(src.Wrappers) > 0 {
+		dst.Wrappers = src.Wrappers
+	}
+	if src.Gamescope != nil {
+		dst.Gamescope = src.Gamescope
+	}
+	if src.MaxSharpness != 0 {
+		dst.MaxSharpness = src.MaxSharpness
+	}
+	if src.BeforeScript != "" {
+		dst.BeforeScript = src.BeforeScript
+	}
+	if src.AfterScript != "" {
+		dst.AfterScript = src.AfterScript
 	}
 	dst.UseGameMode = src.UseGameMode || dst.UseGameMode
 	dst.ShowMangoHud = src.ShowMangoHud || dst.ShowMangoHud

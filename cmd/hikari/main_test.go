@@ -320,6 +320,38 @@ func TestWineInstallFollowDoneIsSuccess(t *testing.T) {
 	}
 }
 
+func TestFollowIgnoresOtherJobs(t *testing.T) {
+	t.Run("install filters by store and id", func(t *testing.T) {
+		d := startStubDaemon(t)
+		d.replyAfter("game.install", `{"jsonrpc":"2.0","method":"install.progress","params":{"store":"gog","id":"id","state":"error"}}`)
+		d.replyAfter("game.install", `{"jsonrpc":"2.0","method":"install.progress","params":{"store":"epic","id":"other","state":"error"}}`)
+		d.replyAfter("game.install", `{"jsonrpc":"2.0","method":"install.progress","params":{"store":"epic","id":"id","state":"done"}}`)
+		if err := dispatch("install", []string{"--socket", d.path, "--path", "/tmp/game", "epic", "id", "--follow"}); err != nil {
+			t.Fatalf("install --follow failed due to unrelated job event: %v", err)
+		}
+	})
+
+	t.Run("sources download filters by source_url and id", func(t *testing.T) {
+		d := startStubDaemon(t)
+		d.replyAfter("sources.download", `{"jsonrpc":"2.0","method":"sources.progress","params":{"source_url":"https://other.test/cat.json","id":"g1","state":"error","message":"wrong source"}}`)
+		d.replyAfter("sources.download", `{"jsonrpc":"2.0","method":"sources.progress","params":{"source_url":"https://a.test/cat.json","id":"g2","state":"error","message":"wrong game"}}`)
+		d.replyAfter("sources.download", `{"jsonrpc":"2.0","method":"sources.progress","params":{"source_url":"https://a.test/cat.json","id":"g1","state":"done"}}`)
+		if err := dispatch("sources", []string{"download", "--socket", d.path, "--url", "https://a.test/cat.json", "g1", "--follow"}); err != nil {
+			t.Fatalf("sources download --follow failed due to unrelated job event: %v", err)
+		}
+	})
+
+	t.Run("wine install filters by tag and name", func(t *testing.T) {
+		d := startStubDaemon(t)
+		d.replyAfter("wine.download", `{"jsonrpc":"2.0","method":"wine.progress","params":{"tag":"GE-Proton10-1","phase":"error","done":true,"error":"other tag"}}`)
+		d.replyAfter("wine.download", `{"jsonrpc":"2.0","method":"wine.progress","params":{"name":"GE-Proton9-20","phase":"error","done":true,"error":"prefix collision"}}`)
+		d.replyAfter("wine.download", `{"jsonrpc":"2.0","method":"wine.progress","params":{"name":"GE-Proton9-2.tar.gz","phase":"done","done":true,"percent":100}}`)
+		if err := dispatch("wine", []string{"install", "--socket", d.path, "GE-Proton9-2", "--follow"}); err != nil {
+			t.Fatalf("wine install --follow failed due to unrelated tag event: %v", err)
+		}
+	})
+}
+
 func TestLaunchDashArgsAreGameArgs(t *testing.T) {
 	d := startStubDaemon(t)
 	if err := dispatch("launch", []string{"--socket", d.path, "epic", "id", "-screen-fullscreen"}); err != nil {

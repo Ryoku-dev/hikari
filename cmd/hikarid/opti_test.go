@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"hikari/internal/api"
 	"hikari/internal/opti"
 )
 
@@ -132,4 +133,63 @@ func TestOptiInstallFailurePublishesTheReason(t *testing.T) {
 		return
 	}
 	t.Fatal("no error event arrived for the failed install")
+}
+
+type blockingOpti struct {
+	opti.Manager
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b blockingOpti) Download(ctx context.Context, tag string, progress func(opti.Progress)) error {
+	close(b.started)
+	<-b.release
+	return nil
+}
+
+func (b blockingOpti) Install(ctx context.Context, opts opti.InstallOptions, progress func(opti.Progress)) error {
+	close(b.started)
+	<-b.release
+	return nil
+}
+
+func TestOptiConcurrentJobsReturnBusy(t *testing.T) {
+	d, client := startDemoDaemon(t)
+	bo := blockingOpti{
+		Manager: d.opti,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	d.opti = bo
+
+	if err := client.Call("opti.download", map[string]any{"tag": "v1.0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-bo.started
+	err := client.Call("opti.download", map[string]any{"tag": "v1.0"}, nil)
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBusy {
+		t.Fatalf("second opti.download err = %v, want CodeBusy", err)
+	}
+	close(bo.release)
+
+	bo2 := blockingOpti{
+		Manager: d.opti,
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	d.opti = bo2
+	if err := client.Call("opti.install", map[string]any{"store": "epic", "id": "demo-epic-1", "tag": "v1.0"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-bo2.started
+	err = client.Call("opti.install", map[string]any{"store": "epic", "id": "demo-epic-1", "tag": "v1.0"}, nil)
+	if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBusy {
+		t.Fatalf("second opti.install err = %v, want CodeBusy", err)
+	}
+	err = client.Call("opti.uninstall", map[string]any{"store": "epic", "id": "demo-epic-1"}, nil)
+	if !errors.As(err, &apiErr) || apiErr.Code != api.CodeBusy {
+		t.Fatalf("opti.uninstall during install err = %v, want CodeBusy", err)
+	}
+	close(bo2.release)
 }

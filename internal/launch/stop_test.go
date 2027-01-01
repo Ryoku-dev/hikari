@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -87,5 +88,65 @@ func TestStopPrefixMissingPrefix(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "proton.argv")); !os.IsNotExist(err) {
 		t.Fatal("proton ran for a prefix that does not exist")
+	}
+}
+
+func TestStopPrefixReportsCanceled(t *testing.T) {
+	dir := t.TempDir()
+	wine := fakeBin(t, dir, "wine")
+	ws := filepath.Join(dir, "wineserver")
+	if err := os.WriteFile(ws, []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := FactorySettings(config.DefaultsSettings{})
+	s.WinePrefix = t.TempDir()
+	s.WineVersion = config.WineVersion{Bin: wine, Type: "wine"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	eng := engine.NewManager(config.EnginesSettings{}, engine.NewRunner(slog.New(slog.DiscardHandler)))
+	r := engine.NewRunner(slog.New(slog.DiscardHandler))
+	err := StopPrefix(ctx, r, eng, s)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want wrapped context.Canceled", err)
+	}
+}
+
+func TestStopPrefixProtonFallsBackToUmu(t *testing.T) {
+	dir := t.TempDir()
+	umu := fakeBin(t, dir, "umu-run")
+	s := FactorySettings(config.DefaultsSettings{})
+	s.WinePrefix = t.TempDir()
+	s.WineVersion = config.WineVersion{Type: "proton", Bin: ""}
+
+	eng := engine.NewManager(config.EnginesSettings{UmuBin: umu}, engine.NewRunner(slog.New(slog.DiscardHandler)))
+	r := engine.NewRunner(slog.New(slog.DiscardHandler))
+	if err := StopPrefix(context.Background(), r, eng, s); err != nil {
+		t.Fatalf("StopPrefix with umu fallback failed: %v", err)
+	}
+	out, err := os.ReadFile(filepath.Join(dir, "umu-run.argv"))
+	if err != nil {
+		t.Fatal("umu-run was not invoked")
+	}
+	got := string(out)
+	if !strings.HasPrefix(got, "wineboot -k\n") {
+		t.Fatalf("umu-run argv = %q, want wineboot -k", got)
+	}
+	if !strings.Contains(got, "WINEPREFIX="+s.WinePrefix) {
+		t.Fatalf("umu-run env lost WINEPREFIX: %q", got)
+	}
+}
+
+func TestStopPrefixProtonWithoutBinOrUmuFails(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	s := FactorySettings(config.DefaultsSettings{})
+	s.WinePrefix = t.TempDir()
+	s.WineVersion = config.WineVersion{Type: "proton", Bin: ""}
+
+	eng := engine.NewManager(config.EnginesSettings{UmuBin: "/nonexistent/umu-run"}, engine.NewRunner(slog.New(slog.DiscardHandler)))
+	r := engine.NewRunner(slog.New(slog.DiscardHandler))
+	err := StopPrefix(context.Background(), r, eng, s)
+	if err == nil || !strings.Contains(err.Error(), "umu-run") {
+		t.Fatalf("err = %v, want actionable error mentioning umu-run", err)
 	}
 }

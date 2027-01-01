@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"hikari/internal/atomicfile"
@@ -165,6 +166,25 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 			}
 			return
 		}
+		if plan.BeforeScript != "" {
+			if err := m.runHookScript(runCtx, plan.BeforeScript, plan, func(line string) {
+				m.recordLine(key, line)
+			}); err != nil {
+				if runCtx.Err() != nil {
+					m.finish(key, StateStopped, 0, true, nil)
+					if onState != nil {
+						onState(StateStopped, 0)
+					}
+					return
+				}
+				m.log.Error("before-launch script failed", "game", key, "err", err)
+				m.finish(key, StateCrashed, 1, false, fmt.Errorf("before_script failed: %w", err))
+				if onState != nil {
+					onState(StateCrashed, 0)
+				}
+				return
+			}
+		}
 		m.mu.Lock()
 		if rec := m.last[key]; rec != nil {
 			rec.Phase = PhaseLaunch
@@ -206,7 +226,7 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 				}
 			},
 		})
-		if !res.Canceled && plan.Prefix != "" {
+		if !res.Canceled && res.Err == nil && plan.Prefix != "" {
 			m.adoptPrefix(runCtx, plan.Prefix, plan.Exe, rg.started, func(pid int) {
 				m.log.Debug("game outlived the engine", "game", key, "pid", pid)
 				m.mu.Lock()
@@ -223,6 +243,15 @@ func (m *Manager) Launch(ctx context.Context, store, id string, plan *Plan, onSt
 				_ = sc.Process.Kill()
 				_ = sc.Wait()
 			}
+		}
+		if plan.AfterScript != "" {
+			afterCtx, afterCancel := context.WithTimeout(context.Background(), 60*time.Second)
+			if afterErr := m.runHookScript(afterCtx, plan.AfterScript, plan, func(line string) {
+				m.recordLine(key, line)
+			}); afterErr != nil {
+				m.log.Warn("after-launch script failed", "game", key, "err", afterErr)
+			}
+			afterCancel()
 		}
 		err := res.Err
 		if res.Canceled {
@@ -401,6 +430,7 @@ func (m *Manager) adoptPrefix(ctx context.Context, prefix, exe string, since tim
 	for {
 		select {
 		case <-ctx.Done():
+			terminatePID(pid, 2*time.Second)
 			return
 		case <-t.C:
 			if _, alive := launchPID(prefix, exe, since); !alive {
@@ -411,13 +441,67 @@ func (m *Manager) adoptPrefix(ctx context.Context, prefix, exe string, since tim
 	}
 }
 
+func terminatePID(pid int, grace time.Duration) {
+	if pid <= 0 {
+		return
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		return
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+var wineInfraDaemons = map[string]bool{
+	"wineserver":     true,
+	"services.exe":   true,
+	"winedevice.exe": true,
+	"plugplay.exe":   true,
+	"rpcss.exe":      true,
+	"svchost.exe":    true,
+	"explorer.exe":   true,
+	"conhost.exe":    true,
+	"tabtip.exe":     true,
+	"start.exe":      true,
+}
+
+// IsWineInfraProcess reports whether pid belongs to a background Wine
+// infrastructure daemon rather than a game executable.
+func IsWineInfraProcess(pid int) bool {
+	if comm, err := os.ReadFile(filepath.Join("/proc", fmt.Sprintf("%d", pid), "comm")); err == nil {
+		name := strings.ToLower(strings.TrimSpace(string(comm)))
+		if wineInfraDaemons[name] {
+			return true
+		}
+	}
+	cmd := PrefixCmdline(pid)
+	if cmd == "" {
+		return false
+	}
+	first := strings.Fields(cmd)
+	if len(first) == 0 {
+		return false
+	}
+	exe := strings.ToLower(first[0])
+	if i := strings.LastIndexAny(exe, `/\`); i >= 0 {
+		exe = exe[i+1:]
+	}
+	return wineInfraDaemons[exe]
+}
+
 // launchPID picks a process that this launch started, never a leftover from an
 // earlier session: the game's own executable when it is still there, otherwise
-// anything that appeared in the prefix after the launch began.
+// anything non-infrastructure that appeared in the prefix after the launch began.
 func launchPID(prefix, exe string, since time.Time) (int, bool) {
 	// filepath.Base("") is ".", which would match every process whose command
 	// line has a dot in it (wineserver, services.exe, ...). With no executable
-	// to look for, fall through to the newest process in the prefix.
+	// to look for, fall through to the newest non-daemon process in the prefix.
 	game := ""
 	if strings.TrimSpace(exe) != "" {
 		game = strings.ToLower(filepath.Base(exe))
@@ -430,6 +514,9 @@ func launchPID(prefix, exe string, since time.Time) (int, bool) {
 		}
 		if game != "" && strings.Contains(strings.ToLower(PrefixCmdline(pid)), game) {
 			return pid, true
+		}
+		if IsWineInfraProcess(pid) {
+			continue
 		}
 		// Equal start times mean the same clock tick, where the higher pid is
 		// the later process.
@@ -520,12 +607,51 @@ func (m *Manager) IsRunning(key string) bool {
 	return ok
 }
 
+func (m *Manager) runHookScript(ctx context.Context, script string, plan *Plan, onLine func(string)) error {
+	script = strings.TrimSpace(script)
+	if script == "" {
+		return nil
+	}
+	var bin string
+	var args []string
+	if info, err := os.Stat(script); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+		bin = script
+	} else {
+		bin = "/bin/sh"
+		args = []string{"-c", script}
+	}
+	res := m.runner.Run(ctx, bin, args, engine.RunOptions{
+		Env:    plan.Env,
+		Dir:    plan.Cwd,
+		OnLine: onLine,
+	})
+	if res.Canceled {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	if res.Err != nil {
+		if msg := common.FirstLines(res.Stderr, 1); msg != "" {
+			return errors.New(msg)
+		}
+		return res.Err
+	}
+	return nil
+}
+
 func RunInPrefix(ctx context.Context, runner *engine.Runner, settings config.GameSettings, eng *engine.Manager, argv []string, cwd string) error {
 	wt, err := selectWine(settings, eng)
 	if err != nil {
 		return err
 	}
-	env := map[string]string{"WINEPREFIX": settings.WinePrefix}
+	env, err := SetupWineEnvVars(settings, wt, "run-in-prefix", userHomeDir())
+	if err != nil {
+		return err
+	}
+	if settings.WinePrefix != "" {
+		env["WINEPREFIX"] = settings.WinePrefix
+	}
 	var full []string
 	switch wt {
 	case WinePlain:
@@ -537,6 +663,7 @@ func RunInPrefix(ctx context.Context, runner *engine.Runner, settings config.Gam
 				return err
 			}
 		}
+		SetupWineLibEnv(settings, wt, bin, env)
 		full = append([]string{bin}, argv...)
 	case WineProtonUmu:
 		umu, err := eng.Require(engine.Umu)
@@ -550,6 +677,13 @@ func RunInPrefix(ctx context.Context, runner *engine.Runner, settings config.Gam
 		return fmt.Errorf("cannot run in prefix for wine type %q", wt)
 	}
 	res := runner.Run(ctx, full[0], full[1:], engine.RunOptions{Env: env, Dir: cwd})
+	if res.Canceled {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return fmt.Errorf("command in prefix canceled: %w", err)
+	}
 	if res.Err != nil {
 		return fmt.Errorf("command in prefix failed: %s", res.Stderr)
 	}

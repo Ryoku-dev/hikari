@@ -267,7 +267,7 @@ func (d *daemon) waitForSteamContent(ctx context.Context, target slsteam.Contrac
 				})
 				return nil
 			}
-			if manifestHasContentProgress(m) {
+			if manifestHasContentProgress(m) || m.StateFlags&(slsteam.StateUpdatePaused|slsteam.StateUpdateQueued) != 0 {
 				noContentSince = time.Now()
 			} else if time.Since(noContentSince) >= stallTimeout {
 				return fmt.Errorf("Steam did not start installing app %s: no content progress after %s (the app manifest is missing depots/content; Steam may have rejected its configuration)",

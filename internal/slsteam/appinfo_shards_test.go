@@ -392,3 +392,36 @@ func TestAppInfoCachePairValidation(t *testing.T) {
 		t.Fatalf("synthetic cache error = %v", err)
 	}
 }
+
+func TestAppInfoInt32AndTextFields(t *testing.T) {
+	for _, reject := range []string{"", "007", "01", "+42", "-0", "-01", "12a"} {
+		if _, ok := appInfoInt32(reject); ok {
+			t.Errorf("appInfoInt32(%q) should be rejected", reject)
+		}
+	}
+	for s, want := range map[string]int32{"0": 0, "42": 42, "-7": -7} {
+		got, ok := appInfoInt32(s)
+		if !ok || got != want {
+			t.Errorf("appInfoInt32(%q) = (%d, %v), want (%d, true)", s, got, ok, want)
+		}
+	}
+
+	var buf bytes.Buffer
+	var keys []string
+	intern := map[string]uint32{}
+	entries := []appInfoEntry{
+		{Key: "name", Value: "1942"},
+		{Key: "parent", Value: "440"},
+	}
+	if err := encodeAppInfoEntriesWithTable(&buf, entries, &keys, intern); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	if appInfoKVType(raw[0]) != appInfoKVString {
+		t.Fatalf("text field \"name\" encoded as type %d, want string (%d)", raw[0], appInfoKVString)
+	}
+	// Advance past type(1) + keyIdx(4) + "1942\x00"(5) = 10.
+	if appInfoKVType(raw[10]) != appInfoKVInt32 {
+		t.Fatalf("numeric field \"parent\" encoded as type %d, want int32 (%d)", raw[10], appInfoKVInt32)
+	}
+}

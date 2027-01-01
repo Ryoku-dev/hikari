@@ -238,10 +238,11 @@ func modsNxmCmd(args []string) error {
 
 // nxmDomain pulls the game domain out of an nxm link.
 func nxmDomain(link string) string {
-	rest, ok := strings.CutPrefix(link, "nxm://")
-	if !ok {
+	const scheme = "nxm://"
+	if len(link) < len(scheme) || !strings.EqualFold(link[:len(scheme)], scheme) {
 		return ""
 	}
+	rest := link[len(scheme):]
 	domain, _, found := strings.Cut(rest, "/")
 	if !found || domain == "" {
 		return ""
@@ -915,7 +916,6 @@ func runModsJob(c *commonFlags, method, label string, params map[string]any) err
 					printed = false
 				}
 				fmt.Println("  authorise Hikari here: " + p.URL)
-				openBrowser(p.URL)
 			}
 		case "mods.log":
 			var p struct {
@@ -1028,26 +1028,6 @@ func copyFlags(fs *flag.FlagSet, params map[string]any, names ...string) {
 	for _, name := range names {
 		if value := fs.Lookup(name); value != nil && value.Value.String() != "" {
 			params[name] = value.Value.String()
-		}
-	}
-}
-
-// openBrowser shows the Nexus authorisation page; the printed URL stays the fallback.
-func openBrowser(url string) {
-	for _, opener := range []string{"xdg-open", "gio"} {
-		path, err := exec.LookPath(opener)
-		if err != nil {
-			continue
-		}
-		args := []string{url}
-		if opener == "gio" {
-			args = []string{"open", url}
-		}
-		cmd := exec.Command(path, args...)
-		cmd.Stdout, cmd.Stderr = nil, nil
-		if cmd.Start() == nil {
-			_ = cmd.Process.Release()
-			return
 		}
 	}
 }

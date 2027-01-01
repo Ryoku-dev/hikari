@@ -180,6 +180,7 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 			srv.Publish("hubcap.progress", ev)
 		}
 		go func() {
+			defer cancel()
 			defer d.endJob(key)
 			result, err := d.installHubcap(jobCtx, cl, hubcapInstallRequest{
 				AppID:        p.AppID,
@@ -202,12 +203,53 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 			if name == "" {
 				name = "App " + p.AppID
 			}
+			headerImage := p.HeaderImage
+			manifestSize := p.ManifestSize
+			pins := make(map[string]string, len(result.Depots))
+			var dlcPins map[string]string
+			if p.Content == "dlc" {
+				dlcPins = make(map[string]string, len(result.Depots))
+				if existing, ok := d.hubcapRegistry.Get(p.AppID); ok {
+					for k, v := range existing.Pins {
+						pins[k] = v
+					}
+					for k, v := range existing.DLCPins {
+						dlcPins[k] = v
+						pins[k] = v
+					}
+					if existing.Name != "" {
+						name = existing.Name
+					}
+					if existing.HeaderImage != "" {
+						headerImage = existing.HeaderImage
+					}
+					if existing.ManifestSize > 0 {
+						manifestSize = existing.ManifestSize
+					}
+				}
+				for k, v := range result.Depots {
+					pins[k] = v
+					dlcPins[k] = v
+				}
+			} else {
+				if existing, ok := d.hubcapRegistry.Get(p.AppID); ok && len(existing.DLCPins) > 0 {
+					dlcPins = make(map[string]string, len(existing.DLCPins))
+					for k, v := range existing.DLCPins {
+						dlcPins[k] = v
+						pins[k] = v
+					}
+				}
+				for k, v := range result.Depots {
+					pins[k] = v
+				}
+			}
 			entry := hubcap.InstalledGame{
 				AppID:        p.AppID,
 				Name:         name,
-				HeaderImage:  p.HeaderImage,
-				ManifestSize: p.ManifestSize,
-				Pins:         result.Depots,
+				HeaderImage:  headerImage,
+				ManifestSize: manifestSize,
+				Pins:         pins,
+				DLCPins:      dlcPins,
 			}
 			if err := d.hubcapRegistry.Add(entry); err != nil {
 				d.log.Error("could not register hubcap game", "app", p.AppID, "err", err)
@@ -240,16 +282,35 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 			return nil, api.Errorf(api.CodeBusy, "a hubcapDB sync is already running")
 		}
 		go func() {
+			defer cancel()
 			defer d.endJob(key)
 			checked, updated := 0, 0
 			var updatedIDs []string
+			canceled := false
+			defer func() {
+				ev := map[string]any{"checked": checked, "updated": updated}
+				if canceled {
+					ev["canceled"] = true
+				}
+				srv.Publish("hubcap.synced", ev)
+				if !canceled || len(updatedIDs) > 0 {
+					srv.Publish("library.changed", map[string]any{
+						"store": library.StoreHubcap, "updated": updatedIDs,
+					})
+				}
+			}()
 			for _, g := range d.hubcapRegistry.List() {
 				if jobCtx.Err() != nil {
+					canceled = true
 					return
 				}
 				checked++
 				contents, err := cl.Contents(jobCtx, g.AppID)
 				if err != nil {
+					if jobCtx.Err() != nil {
+						canceled = true
+						return
+					}
 					d.log.Warn("hubcap sync: contents failed", "app", g.AppID, "err", err)
 					continue
 				}
@@ -268,6 +329,13 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 					d.log.Info("hubcap sync: skipping game with active install", "app", g.AppID)
 					continue
 				}
+				appCtx, appCancel := context.WithCancel(jobCtx)
+				if !d.ownJob(appKey, &installJob{id: fmt.Sprintf("hubcap-sync-%s-%d", g.AppID, time.Now().UnixNano()), cancel: appCancel}) {
+					appCancel()
+					d.endJob(appKey)
+					d.log.Info("hubcap sync: skipping game with active install", "app", g.AppID)
+					continue
+				}
 				emit := func(state string, extra map[string]any) {
 					ev := map[string]any{"app_id": g.AppID, "game_id": g.AppID, "title": g.Name, "state": state}
 					for k, v := range extra {
@@ -277,7 +345,8 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 				}
 				res, err := func() (hubcap.InstallResult, error) {
 					defer d.endJob(appKey)
-					return d.installHubcap(jobCtx, cl, hubcapInstallRequest{
+					defer appCancel()
+					return d.installHubcap(appCtx, cl, hubcapInstallRequest{
 						AppID:        g.AppID,
 						Name:         g.Name,
 						HeaderImage:  g.HeaderImage,
@@ -285,10 +354,28 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 					}, emit)
 				}()
 				if err != nil {
-					d.log.Warn("hubcap sync: install failed", "app", g.AppID, "err", err)
+					if errors.Is(err, context.Canceled) {
+						d.log.Info("hubcap sync: install canceled", "app", g.AppID)
+						emit("canceled", map[string]any{"phase": "sync"})
+						if jobCtx.Err() != nil {
+							canceled = true
+							return
+						}
+					} else {
+						d.log.Warn("hubcap sync: install failed", "app", g.AppID, "err", err)
+						emit("error", map[string]any{"phase": "sync", "message": err.Error()})
+					}
 					continue
 				}
-				g.Pins = res.Depots
+				// Preserve DLC pins alongside the freshly synced basegame pins.
+				mergedPins := make(map[string]string, len(g.DLCPins)+len(res.Depots))
+				for k, v := range g.DLCPins {
+					mergedPins[k] = v
+				}
+				for k, v := range res.Depots {
+					mergedPins[k] = v
+				}
+				g.Pins = mergedPins
 				g.ManifestSize = contents.FileSize
 				if err := d.hubcapRegistry.Add(g); err != nil {
 					d.log.Warn("hubcap sync: registry update failed", "app", g.AppID, "err", err)
@@ -297,12 +384,41 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 				updatedIDs = append(updatedIDs, g.AppID)
 				emit("done", map[string]any{"phase": "sync", "manifest_count": res.ManifestCount})
 			}
-			srv.Publish("hubcap.synced", map[string]any{"checked": checked, "updated": updated})
-			srv.Publish("library.changed", map[string]any{
-				"store": library.StoreHubcap, "updated": updatedIDs,
-			})
 		}()
 		return map[string]any{"state": "running", "job": key}, nil
+	})
+
+	srv.Register("hubcap.cancel", func(c context.Context, params json.RawMessage) (any, error) {
+		var p struct {
+			AppID string `json:"app_id"`
+		}
+		if len(params) > 0 {
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, api.Errorf(api.CodeInvalidParams, "params must be {app_id?}")
+			}
+		}
+		key := "hubcap/sync"
+		if p.AppID != "" {
+			if err := hubcap.ValidateAppID(p.AppID); err != nil {
+				return nil, api.Errorf(api.CodeInvalidParams, "%s", err)
+			}
+			key = "hubcap/" + p.AppID
+		}
+		d.jobsMu.Lock()
+		job := d.jobs[key]
+		var cancel context.CancelFunc
+		if job != nil {
+			cancel = job.cancel
+		}
+		d.jobsMu.Unlock()
+		if job == nil {
+			return nil, api.Errorf(api.CodeBusy, "no hubcap job is running for %s", key)
+		}
+		if cancel == nil {
+			return nil, api.Errorf(api.CodeUnsupported, "the running job %s cannot be canceled", key)
+		}
+		cancel()
+		return map[string]any{"state": "canceled", "job": key}, nil
 	})
 
 	srv.Register("hubcap.uninstall", func(c context.Context, params json.RawMessage) (any, error) {
@@ -315,7 +431,16 @@ func (d *daemon) registerHubcap(srv *api.Server) {
 		if err := hubcap.ValidateAppID(p.AppID); err != nil {
 			return nil, api.Errorf(api.CodeInvalidParams, "%s", err)
 		}
-		if err := hubcap.Uninstall(p.AppID, hubcap.InstallOptions{}); err != nil {
+		key := "hubcap/" + p.AppID
+		if !d.beginJob(key) {
+			return nil, api.Errorf(api.CodeBusy, "an operation is already running for %s", p.AppID)
+		}
+		defer d.endJob(key)
+		var extraPins map[string]string
+		if existing, ok := d.hubcapRegistry.Get(p.AppID); ok {
+			extraPins = existing.Pins
+		}
+		if err := hubcap.Uninstall(p.AppID, hubcap.InstallOptions{ExtraPins: extraPins}); err != nil {
 			return nil, api.Errorf(api.CodeNotAvailable, "%s", err)
 		}
 		if err := d.hubcapRegistry.Remove(p.AppID); err != nil {

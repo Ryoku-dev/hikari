@@ -36,6 +36,14 @@ type Manifest struct {
 	// replaced the hook apart from our own payload, including across a Hikari
 	// upgrade where the payload we shipped last time is not the one on disk now.
 	HookSHA256 string `json:"hook_sha256,omitempty"`
+	// Files lists every relative path copied into the game directory (excluding
+	// the hook DLL, which is backed up and restored separately) so uninstall
+	// removes exactly what this release installed.
+	Files []string `json:"files,omitempty"`
+	// BackedUpFiles lists non-hook pre-existing game files that were backed up
+	// into OptiScalerBackup/ before being overwritten, so uninstall restores them
+	// instead of deleting game-shipped DLLs/mods.
+	BackedUpFiles []string `json:"backed_up_files,omitempty"`
 }
 
 func HookName(name string) string {
@@ -58,6 +66,19 @@ func ValidInjection(name string) bool {
 	return false
 }
 
+func findEntryCaseInsensitive(dir, name string) (string, bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), name) {
+			return e.Name(), true
+		}
+	}
+	return "", false
+}
+
 func CopyVersionTree(versionDir, gameDir, injectionDLL string) error {
 	if !ValidInjection(injectionDLL) {
 		return fmt.Errorf("%q is not an OptiScaler hook name", injectionDLL)
@@ -66,26 +87,62 @@ func CopyVersionTree(versionDir, gameDir, injectionDLL string) error {
 		return err
 	}
 
+	prevManifest, hasPrev := ReadManifest(gameDir)
+	prevFiles := make(map[string]bool, len(prevManifest.Files))
+	for _, rel := range prevManifest.Files {
+		prevFiles[strings.ToLower(filepath.ToSlash(rel))] = true
+	}
+	backedUpSet := map[string]bool{}
+	for _, rel := range prevManifest.BackedUpFiles {
+		if rel == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(gameDir, BackupDir, filepath.FromSlash(rel))); err == nil {
+			backedUpSet[filepath.ToSlash(rel)] = true
+		}
+	}
+
 	hook := filepath.Join(gameDir, injectionDLL)
+	existingHookName := injectionDLL
+	existingHookPath := hook
+	foundExistingHook := false
 	if _, err := os.Lstat(hook); err == nil {
+		foundExistingHook = true
+	} else if actual, ok := findEntryCaseInsensitive(gameDir, injectionDLL); ok {
+		existingHookName = actual
+		existingHookPath = filepath.Join(gameDir, actual)
+		foundExistingHook = true
+	}
+	if foundExistingHook {
 		backup := filepath.Join(gameDir, BackupDir)
 		if err := os.MkdirAll(backup, 0o755); err != nil {
 			return err
 		}
 		bakTarget := filepath.Join(backup, injectionDLL)
-		if _, err := os.Lstat(bakTarget); err != nil {
-			if err := os.Rename(hook, bakTarget); err != nil {
-				return fmt.Errorf("cannot back up existing %s: %w", injectionDLL, err)
+		hasBackup := false
+		if _, err := os.Lstat(bakTarget); err == nil {
+			hasBackup = true
+		} else if actualBak, ok := findEntryCaseInsensitive(backup, injectionDLL); ok {
+			bakTarget = filepath.Join(backup, actualBak)
+			hasBackup = true
+		}
+		if !hasBackup {
+			if err := os.Rename(existingHookPath, bakTarget); err != nil {
+				return fmt.Errorf("cannot back up existing %s: %w", existingHookName, err)
 			}
-		} else if hookReplacedByGame(gameDir, hook, filepath.Join(versionDir, "OptiScaler.dll")) {
+		} else if hookReplacedByGame(gameDir, existingHookPath, filepath.Join(versionDir, "OptiScaler.dll")) {
 			// The game updated its own hook DLL after our first install: keep
 			// the newest game copy as the backup so uninstall restores it.
-			if err := os.Rename(hook, bakTarget); err != nil {
-				return fmt.Errorf("cannot back up existing %s: %w", injectionDLL, err)
+			if err := os.Rename(existingHookPath, bakTarget); err != nil {
+				return fmt.Errorf("cannot back up existing %s: %w", existingHookName, err)
 			}
+		} else if existingHookPath != hook {
+			// Remove mixed-case copy of our own payload so we don't leave duplicates on Linux.
+			_ = os.Remove(existingHookPath)
 		}
 	}
 
+	var files []string
 	err := filepath.Walk(versionDir, func(src string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -116,12 +173,39 @@ func CopyVersionTree(versionDir, gameDir, injectionDLL string) error {
 		if name == "optiscaler.dll" {
 			return copyFile(src, hook)
 		}
-		return copyFile(src, dst)
+		relSlash := filepath.ToSlash(rel)
+		if !hasPrev || !prevFiles[strings.ToLower(relSlash)] {
+			if st, statErr := os.Lstat(dst); statErr == nil && st.Mode().IsRegular() {
+				bakPath := filepath.Join(gameDir, BackupDir, filepath.FromSlash(relSlash))
+				if _, bakErr := os.Lstat(bakPath); bakErr != nil {
+					if err := copyFile(dst, bakPath); err != nil {
+						return fmt.Errorf("cannot back up existing %s: %w", relSlash, err)
+					}
+				}
+				backedUpSet[relSlash] = true
+			}
+		}
+		if err := copyFile(src, dst); err != nil {
+			return err
+		}
+		files = append(files, relSlash)
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	manifest := Manifest{Version: filepath.Base(versionDir), InjectionDLL: injectionDLL}
+	sort.Strings(files)
+	backedUp := make([]string, 0, len(backedUpSet))
+	for rel := range backedUpSet {
+		backedUp = append(backedUp, rel)
+	}
+	sort.Strings(backedUp)
+	manifest := Manifest{
+		Version:       filepath.Base(versionDir),
+		InjectionDLL:  injectionDLL,
+		Files:         files,
+		BackedUpFiles: backedUp,
+	}
 	if sum, err := fileSHA256(hook); err == nil {
 		manifest.HookSHA256 = sum
 	}
@@ -192,15 +276,92 @@ func RemoveFromGameDir(gameDir string) error {
 	}
 
 	hook := filepath.Join(gameDir, m.InjectionDLL)
+	hookPath := hook
+	if _, err := os.Lstat(hookPath); err != nil {
+		if actual, ok := findEntryCaseInsensitive(gameDir, m.InjectionDLL); ok {
+			hookPath = filepath.Join(gameDir, actual)
+		}
+	}
 	backup := filepath.Join(gameDir, BackupDir, m.InjectionDLL)
+	backupExists := false
 	if _, err := os.Lstat(backup); err == nil {
+		backupExists = true
+	} else if actualBak, ok := findEntryCaseInsensitive(filepath.Join(gameDir, BackupDir), m.InjectionDLL); ok {
+		backup = filepath.Join(gameDir, BackupDir, actualBak)
+		backupExists = true
+	}
+	if backupExists {
+		if hookPath != hook {
+			_ = os.Remove(hookPath)
+		}
 		if err := os.Rename(backup, hook); err != nil {
 			return err
 		}
-	} else if _, err := os.Lstat(hook); err == nil {
-		if err := os.Remove(hook); err != nil {
+	} else if _, err := os.Lstat(hookPath); err == nil {
+		if err := os.Remove(hookPath); err != nil {
 			return err
 		}
+	}
+
+	restoredSet := map[string]bool{}
+	cleanGameDir := filepath.Clean(gameDir)
+	prefix := cleanGameDir + string(filepath.Separator)
+	for _, rel := range m.BackedUpFiles {
+		if rel == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
+			continue
+		}
+		bakPath := filepath.Join(cleanGameDir, BackupDir, filepath.FromSlash(rel))
+		target := filepath.Join(cleanGameDir, filepath.FromSlash(rel))
+		if !strings.HasPrefix(target, prefix) {
+			continue
+		}
+		if _, err := os.Lstat(bakPath); err == nil {
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			if err := os.Rename(bakPath, target); err != nil {
+				return err
+			}
+			restoredSet[strings.ToLower(filepath.ToSlash(rel))] = true
+		}
+	}
+
+	if len(m.Files) > 0 {
+		dirs := map[string]bool{}
+		for _, rel := range m.Files {
+			if rel == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
+				continue
+			}
+			if restoredSet[strings.ToLower(filepath.ToSlash(rel))] {
+				continue
+			}
+			target := filepath.Join(cleanGameDir, filepath.FromSlash(rel))
+			if !strings.HasPrefix(target, prefix) {
+				continue
+			}
+			if strings.EqualFold(filepath.Clean(target), filepath.Clean(hook)) {
+				continue
+			}
+			_ = os.Remove(target)
+			for d := filepath.Dir(target); d != cleanGameDir && strings.HasPrefix(d, prefix); d = filepath.Dir(d) {
+				dirs[d] = true
+			}
+		}
+		sortedDirs := make([]string, 0, len(dirs))
+		for d := range dirs {
+			sortedDirs = append(sortedDirs, d)
+		}
+		sort.Slice(sortedDirs, func(i, j int) bool {
+			return len(sortedDirs[i]) > len(sortedDirs[j])
+		})
+		for _, d := range sortedDirs {
+			_ = os.Remove(d)
+		}
+		for _, name := range []string{"OptiScaler.log", "OptiScaler.log.old", "fakenvapi.log", ManifestFile} {
+			_ = os.Remove(filepath.Join(gameDir, name))
+		}
+		_ = os.RemoveAll(filepath.Join(gameDir, BackupDir))
+		return nil
 	}
 
 	extras := []string{
@@ -250,7 +411,7 @@ func ConfigureINI(gameDir string, o InstallOptions, gpu GPU) error {
 		}
 	}
 
-	if gpu.Vendor == "NVIDIA" || gpu.Vendor == "Unknown" {
+	if gpu.Vendor == "NVIDIA" {
 	} else if o.SpoofDLSS {
 		if err := IniSet(ini, "Spoofing", "Dxgi", "auto"); err != nil {
 			return err

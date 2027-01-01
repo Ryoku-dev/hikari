@@ -64,7 +64,6 @@ func LegendaryUninstallArgs(app string, keepFiles bool) []string {
 
 func LegendaryLaunchArgs(app string, extraArgs []string, wrapper, wineBin, overrideExe, language string, offline bool) []string {
 	args := []string{"launch", app}
-	args = append(args, extraArgs...)
 	switch {
 	case wineBin != "" && wrapper != "":
 		args = append(args, "--wine", wineBin, "--wrapper", wrapper)
@@ -81,6 +80,10 @@ func LegendaryLaunchArgs(app string, extraArgs []string, wrapper, wineBin, overr
 	}
 	if offline {
 		args = append(args, "--offline")
+	}
+	if len(extraArgs) > 0 {
+		args = append(args, "--")
+		args = append(args, extraArgs...)
 	}
 	return args
 }
@@ -109,7 +112,7 @@ func GogdlDownloadArgs(id, platform, path, supportDir, language string, dlcs []s
 }
 
 func GogdlUpdateArgs(id, platform, path, supportDir, language, buildID string, maxWorkers int) []string {
-	args := []string{"update", id, "--platform", platform, "--path", path, "--support", supportDir, "--skip-dlcs"}
+	args := []string{"update", id, "--platform", platform, "--path", path, "--support", supportDir}
 	if language != "" {
 		args = append(args, "--lang", language)
 	}
@@ -123,7 +126,7 @@ func GogdlUpdateArgs(id, platform, path, supportDir, language, buildID string, m
 }
 
 func GogdlRepairArgs(id, platform, path, supportDir, language, buildID string, maxWorkers int) []string {
-	args := []string{"repair", id, "--platform", platform, "--path", path, "--support", supportDir, "--skip-dlcs"}
+	args := []string{"repair", id, "--platform", platform, "--path", path, "--support", supportDir}
 	if language != "" {
 		args = append(args, "--lang", language)
 	}
@@ -151,7 +154,10 @@ func GogdlLaunchArgs(installPath, id, platform string, extraArgs []string, wrapp
 		args = append(args, "--no-wine", "--wrapper", wrapper)
 	}
 	args = append(args, "--platform", platform)
-	args = append(args, extraArgs...)
+	if len(extraArgs) > 0 {
+		args = append(args, "--")
+		args = append(args, extraArgs...)
+	}
 	return args
 }
 
@@ -192,8 +198,12 @@ func NileLaunchArgs(id, wrapper, wineBin, winePrefix, overrideExe string, extraA
 	if winePrefix != "" {
 		args = append(args, "--wine-prefix", winePrefix)
 	}
-	args = append(args, extraArgs...)
-	return append(args, id)
+	args = append(args, id)
+	if len(extraArgs) > 0 {
+		args = append(args, "--")
+		args = append(args, extraArgs...)
+	}
+	return args
 }
 
 func NileVerifyArgs(id, path string) []string {

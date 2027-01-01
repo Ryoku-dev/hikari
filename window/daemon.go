@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -198,8 +199,75 @@ func runtimeDaemon() (bin, dir string, ok bool) {
 	return bin, dir, true
 }
 
+// cleanDaemonEnv strips AppImage Qt/QML overrides that AppRun exports for the
+// window and restores LD_LIBRARY_PATH to its pre-AppImage state so a respawned
+// daemon (and any game it launches) never inherits bundled AppImage libraries.
+func cleanDaemonEnv(env []string, appImageDir string) []string {
+	var origLD string
+	var origLDSet string
+	var curLD string
+	var hasCurLD bool
+
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "QT_PLUGIN_PATH", "QML2_IMPORT_PATH", "QML_IMPORT_PATH":
+			continue
+		case "HIKARI_ORIG_LD_LIBRARY_PATH":
+			origLD = val
+			continue
+		case "HIKARI_ORIG_LD_LIBRARY_PATH_SET":
+			origLDSet = val
+			continue
+		case "LD_LIBRARY_PATH":
+			curLD = val
+			hasCurLD = true
+			continue
+		default:
+			out = append(out, entry)
+		}
+	}
+
+	switch origLDSet {
+	case "1":
+		out = append(out, "LD_LIBRARY_PATH="+origLD)
+	case "0":
+		// Originally unset; leave LD_LIBRARY_PATH out.
+	default:
+		if hasCurLD {
+			appLib := ""
+			if appImageDir != "" {
+				appLib = filepath.Clean(filepath.Join(appImageDir, "usr", "lib"))
+			}
+			var kept []string
+			for _, part := range strings.Split(curLD, ":") {
+				if part == "" {
+					continue
+				}
+				clean := filepath.Clean(part)
+				if appLib != "" && clean == appLib {
+					continue
+				}
+				if strings.HasPrefix(clean, "/tmp/.mount_") {
+					continue
+				}
+				kept = append(kept, part)
+			}
+			if len(kept) > 0 {
+				out = append(out, "LD_LIBRARY_PATH="+strings.Join(kept, ":"))
+			}
+		}
+	}
+	return out
+}
+
 func spawn(path string) (*os.Process, error) {
 	cmd := exec.Command(path)
+	cmd.Env = cleanDaemonEnv(os.Environ(), os.Getenv("HIKARI_APPIMAGE_DIR"))
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -215,7 +283,15 @@ func spawn(path string) (*os.Process, error) {
 // at the copy, not at the window's mount.
 func spawnRuntime(bin, dir string) (*os.Process, error) {
 	cmd := exec.Command(bin)
-	cmd.Env = append(os.Environ(), "HIKARI_APPIMAGE_DIR="+dir)
+	base := cleanDaemonEnv(os.Environ(), os.Getenv("HIKARI_APPIMAGE_DIR"))
+	env := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if strings.HasPrefix(entry, "HIKARI_APPIMAGE_DIR=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	cmd.Env = append(env, "HIKARI_APPIMAGE_DIR="+dir)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

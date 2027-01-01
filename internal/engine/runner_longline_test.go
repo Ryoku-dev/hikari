@@ -48,3 +48,31 @@ func TestRunnerDrainsALongStderrLine(t *testing.T) {
 		t.Fatal("stdout was lost")
 	}
 }
+
+func TestRunnerUnlimitedLineAndSeparateStderr(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeScript(t, dir, "big-json", "head -c 1500000 /dev/zero | tr '\\0' a\necho\necho '{\"t\":\"error\",\"m\":\"spoofed\"}' >&2\n")
+	var stdoutLines, stderrLines []string
+	res := testRunner().Run(context.Background(), bin, nil, RunOptions{
+		MaxLineBytes: -1,
+		OnLine:       func(line string) { stdoutLines = append(stdoutLines, line) },
+		OnStderr:     func(line string) { stderrLines = append(stderrLines, line) },
+	})
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("the child did not finish cleanly: exit=%d err=%v", res.ExitCode, res.Err)
+	}
+	if len(stdoutLines) != 1 || len(stdoutLines[0]) != 1500000 {
+		t.Fatalf("got %d stdout lines (first len=%d), want one untruncated 1500000-byte line", len(stdoutLines), func() int {
+			if len(stdoutLines) == 0 {
+				return 0
+			}
+			return len(stdoutLines[0])
+		}())
+	}
+	if strings.Contains(stdoutLines[0], "[line truncated]") {
+		t.Fatal("unlimited line was truncated")
+	}
+	if len(stderrLines) != 1 || !strings.Contains(stderrLines[0], "spoofed") {
+		t.Fatalf("stderrLines = %q, want the spoofed stderr line routed to OnStderr only", stderrLines)
+	}
+}

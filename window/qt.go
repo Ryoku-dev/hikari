@@ -7,6 +7,7 @@ package main
 int runQt(char *page, char *link, char *translations);
 void postReply(int id, char *json, char *error);
 void postEvent(char *name, char *json);
+void postActivate(char *page, char *link);
 */
 import "C"
 
@@ -14,6 +15,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
+	"os"
 	"time"
 	"unsafe"
 
@@ -29,6 +32,20 @@ var window struct {
 
 func runWindow(page, pendingLink string) int {
 	window.link = newLink()
+	dir := runtimeDir()
+	ln, err := listenInstance(dir, func(msg instanceArgs) {
+		withStrings(msg.Page, msg.Link, func(p, l *C.char) {
+			C.postActivate(p, l)
+		})
+	})
+	if err != nil {
+		log.Printf("hikari: single-instance socket unavailable: %v", err)
+	} else {
+		defer func() {
+			ln.Close()
+			_ = os.Remove(instanceSocketPath(dir))
+		}()
+	}
 	cp, cl := C.CString(page), C.CString(pendingLink)
 	defer C.free(unsafe.Pointer(cp))
 	defer C.free(unsafe.Pointer(cl))

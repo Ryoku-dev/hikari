@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"hikari/internal/api"
 	"hikari/internal/ask"
 	"hikari/internal/config"
 	"hikari/internal/launch"
+	"hikari/internal/mods"
 )
 
 func setupAskTestDaemon(t *testing.T) (*daemon, *api.Server) {
@@ -570,6 +572,19 @@ func TestAskSecurityAndGamescopeDeepMerge(t *testing.T) {
 				t.Fatalf("expected locale env vars removed on undo, still found %s=%s", kv.Key, kv.Value)
 			}
 		}
+		// Regression: executePrefixAction used to mutate ch.Kind to "game.settings",
+		// breaking ask.again (redo) on undone locale plans.
+		if again := d.againAskPlan(ctx, locAns.Plan.ID); !again.OK {
+			t.Fatalf("locale again (redo) failed: %+v", again)
+		}
+		redoneLoc := d.settingsFor(g)
+		redoneEnv := map[string]string{}
+		for _, kv := range redoneLoc.Environment {
+			redoneEnv[kv.Key] = kv.Value
+		}
+		if redoneEnv["LANG"] != "ja_JP.SHIFT_JIS" || redoneEnv["LOCPATH"] != launch.UserLocalesDir(d.paths.DataDir) {
+			t.Fatalf("expected locale env re-applied on again (redo), got %+v", redoneEnv)
+		}
 	}
 
 	// 7. Setting LOCPATH directly via hikari_game_settings requires confirmation (warn=true, state=planned).
@@ -581,5 +596,180 @@ func TestAskSecurityAndGamescopeDeepMerge(t *testing.T) {
 	}
 	if locEnvAns.Plan == nil || !locEnvAns.Plan.Warn || locEnvAns.Plan.State != ask.StatePlanned {
 		t.Fatalf("LOCPATH must require confirmation (warn=true, state=planned), got %+v", locEnvAns.Plan)
+	}
+}
+
+// Regression: undo payload of source_remove used to drop the source's custom display name.
+func TestSourceRemoveUndoPreservesName(t *testing.T) {
+	d, _ := setupAskTestDaemon(t)
+	ctx := context.Background()
+	srcURL := "https://example.test/catalog.json"
+	if _, err := d.srcs.Add("My Custom Catalog", srcURL); err != nil {
+		t.Fatal(err)
+	}
+	ans, err := d.runAskTool(ctx, ask.AskContext{}, "hikari_app_action", json.RawMessage(
+		`{"action":"source_remove","source":"`+srcURL+`"}`,
+	))
+	if err != nil || ans.Plan == nil {
+		t.Fatalf("source_remove plan failed: ans=%+v err=%v", ans, err)
+	}
+	plan, err := d.askStore.Load(ans.Plan.ID)
+	if err != nil || len(plan.Changes) != 1 {
+		t.Fatalf("load source_remove plan failed: plan=%+v err=%v", plan, err)
+	}
+	var undo appActionPayload
+	if err := json.Unmarshal(plan.Changes[0].Undo, &undo); err != nil {
+		t.Fatalf("unmarshal undo payload: %v", err)
+	}
+	if undo.Action != "source_add" || undo.Source != srcURL || undo.Name != "My Custom Catalog" {
+		t.Fatalf("undo payload = %+v, want source_add with preserved Name", undo)
+	}
+}
+
+type recordingModsService struct {
+	mods.Service
+	gotPage int
+	called  bool
+}
+
+func (r *recordingModsService) Browse(ctx context.Context, game, query, sort string, page int) (mods.Browse, error) {
+	r.gotPage = page
+	r.called = true
+	return mods.Browse{}, nil
+}
+
+// Regression (Modding Bug #9): Ryoni's browse action passed page=1 instead of
+// 0-based page=0, skipping the first 20 Nexus search results.
+func TestAskModsBrowseUsesZeroBasedPage(t *testing.T) {
+	d, _ := setupAskTestDaemon(t)
+	rec := &recordingModsService{Service: d.mods}
+	d.mods = rec
+
+	_, err := d.runAskTool(context.Background(), ask.AskContext{}, "hikari_mods_look", json.RawMessage(
+		`{"action":"browse","game":"skyrim_se","query":"ui","sort":"downloads"}`,
+	))
+	if err != nil {
+		t.Fatalf("browse failed: %v", err)
+	}
+	if !rec.called || rec.gotPage != 0 {
+		t.Fatalf("Browse called=%v page=%d, want called=true page=0", rec.called, rec.gotPage)
+	}
+}
+
+// Regression: GameSettings.SavesPath carried omitempty, so toolGameSettings
+// rejected setting saves_path when a game's current saves_path was empty.
+func TestAskGameSettingsSavesPathFromEmpty(t *testing.T) {
+	d, _ := setupAskTestDaemon(t)
+	ctx := context.Background()
+	games, _ := d.library.List(ctx, "", true)
+	g := games[0]
+	if d.settingsFor(g).SavesPath != "" {
+		t.Fatalf("expected empty initial saves_path")
+	}
+	want := filepath.Join(t.TempDir(), "saves")
+	raw, _ := json.Marshal(map[string]any{
+		"game":    g.Key(),
+		"changes": map[string]any{"saves_path": want},
+	})
+	ans, err := d.runAskTool(ctx, ask.AskContext{}, "hikari_game_settings", raw)
+	if err != nil {
+		t.Fatalf("setting saves_path from empty failed: %v", err)
+	}
+	if ans.Plan == nil || ans.Plan.ID == "" {
+		t.Fatalf("expected plan for saves_path change, got %+v", ans)
+	}
+	if res := d.applyAskPlan(ctx, ans.Plan.ID); !res.OK {
+		t.Fatalf("apply saves_path plan failed: %+v", res)
+	}
+	entry := d.state.Entry(g.Store, g.ID)
+	if entry == nil || entry.Settings.SavesPath != want {
+		got := ""
+		if entry != nil {
+			got = entry.Settings.SavesPath
+		}
+		t.Fatalf("persisted saves_path = %q, want %q", got, want)
+	}
+	if got := d.settingsFor(g).SavesPath; got != want {
+		t.Fatalf("effective saves_path = %q, want %q", got, want)
+	}
+}
+
+// Regression: when applyAskPlan rolled back cleanly, it published "gone"
+// instead of "planned", causing the UI to dismiss the still-applicable card.
+func TestApplyAskPlanRollbackPublishesPlanned(t *testing.T) {
+	d, srv := setupAskTestDaemon(t)
+	ctx := context.Background()
+	games, _ := d.library.List(ctx, "", true)
+	g := games[0]
+	before := d.settingsFor(g)
+	after := before
+	after.ShowFPS = !before.ShowFPS
+
+	fwd, _ := json.Marshal(settingsChangePayload{Store: g.Store, ID: g.ID, Settings: after})
+	undo, _ := json.Marshal(settingsChangePayload{Store: g.Store, ID: g.ID, Settings: before})
+	bad, _ := json.Marshal(map[string]any{})
+
+	plan := &ask.Plan{
+		Tool: "hikari_game_settings",
+		Says: "Rollback test",
+		Yes:  "Apply",
+		Changes: []ask.Change{
+			{Kind: "game.settings", Label: "Toggle FPS", Params: fwd, Undo: undo},
+			{Kind: "unsupported.kind", Label: "Boom", Params: bad},
+		},
+	}
+	if err := d.askStore.Create(plan); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := filepath.Join(t.TempDir(), "hikari.sock")
+	ln, err := srv.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.Serve(serveCtx, ln) }()
+	defer ln.Close()
+
+	client, err := api.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Subscribe("ask.job"); err != nil {
+		t.Fatal(err)
+	}
+
+	res := d.applyAskPlan(ctx, plan.ID)
+	if res.OK {
+		t.Fatalf("expected apply to fail on second step")
+	}
+	reloaded, err := d.askStore.Load(plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.State != ask.StatePlanned {
+		t.Fatalf("plan.State = %q, want %q", reloaded.State, ask.StatePlanned)
+	}
+	var states []string
+	for len(states) < 2 {
+		raw, err := client.AwaitEvent("ask.job", 2*time.Second)
+		if err != nil {
+			t.Fatalf("awaiting ask.job event: %v (got %v)", err, states)
+		}
+		var ev struct {
+			Job   string `json:"job"`
+			State string `json:"state"`
+		}
+		if json.Unmarshal(raw, &ev) == nil && ev.Job == plan.ID {
+			states = append(states, ev.State)
+		}
+	}
+	if states[len(states)-1] != ask.StatePlanned {
+		t.Fatalf("expected final ask.job state %q, got %v", ask.StatePlanned, states)
+	}
+	if d.settingsFor(g).ShowFPS != before.ShowFPS {
+		t.Fatalf("step 1 was not rolled back")
 	}
 }

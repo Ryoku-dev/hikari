@@ -2,6 +2,7 @@ package launch
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -116,5 +117,25 @@ func TestEnsurePrefixReportsFailure(t *testing.T) {
 	err := EnsurePrefix(context.Background(), r, eng, s, WinePlain, map[string]string{"WINEPREFIX": s.WinePrefix})
 	if err == nil || !strings.Contains(err.Error(), "cannot initialise") {
 		t.Fatalf("want an actionable prefix error, got %v", err)
+	}
+}
+
+func TestEnsurePrefixReportsCanceled(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "wine-slow")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := FactorySettings(config.DefaultsSettings{})
+	s.WinePrefix = filepath.Join(dir, "prefixes", "cancel")
+	s.WineVersion = config.WineVersion{Bin: bin, Type: "wine"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	eng := engine.NewManager(config.EnginesSettings{}, engine.NewRunner(slog.New(slog.DiscardHandler)))
+	r := engine.NewRunner(slog.New(slog.DiscardHandler))
+	err := EnsurePrefix(ctx, r, eng, s, WinePlain, map[string]string{"WINEPREFIX": s.WinePrefix})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want wrapped context.Canceled", err)
 	}
 }

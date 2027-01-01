@@ -71,6 +71,25 @@ func TestStopNoteOnlyForShortRuns(t *testing.T) {
 	if !wantsStopNote(short, now) {
 		t.Fatal("a crash two seconds in is exactly the case the note is for")
 	}
+	// An instant crash checked minutes later must still report the loader note:
+	// duration is EndedAt - StartedAt, not time.Now() - StartedAt.
+	oldInstantCrash := launch.RunLog{
+		State:     launch.StateCrashed,
+		StartedAt: now.Add(-10 * time.Minute),
+		EndedAt:   now.Add(-10*time.Minute + 2*time.Second),
+	}
+	if !wantsStopNote(oldInstantCrash, now) {
+		t.Fatal("an instant crash viewed minutes later must still get the loader note")
+	}
+	// Without EndedAt, fall back to now - StartedAt.
+	noEndShort := launch.RunLog{State: launch.StateCrashed, StartedAt: now.Add(-5 * time.Second)}
+	if !wantsStopNote(noEndShort, now) {
+		t.Fatal("a recent crash without EndedAt should still get the loader note")
+	}
+	noEndLong := launch.RunLog{State: launch.StateCrashed, StartedAt: now.Add(-2 * time.Minute)}
+	if wantsStopNote(noEndLong, now) {
+		t.Fatal("an old crash without EndedAt should not get the loader note")
+	}
 	short.Running = true
 	if wantsStopNote(short, now) {
 		t.Fatal("a running game has no note yet")

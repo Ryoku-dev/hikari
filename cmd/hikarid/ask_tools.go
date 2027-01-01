@@ -1142,7 +1142,7 @@ func (d *daemon) toolModsLook(ctx context.Context, askCtx ask.AskContext, raw js
 		return ask.ToolAnswer{Text: strings.Join(lines, "\n")}, nil
 
 	case "browse":
-		page, err := d.mods.Browse(ctx, modGame, p.Query, p.Sort, 1)
+		page, err := d.mods.Browse(ctx, modGame, p.Query, p.Sort, 0)
 		if err != nil {
 			return ask.ToolAnswer{}, err
 		}
@@ -2709,8 +2709,12 @@ func (d *daemon) toolAppAction(ctx context.Context, askCtx ask.AskContext, raw j
 			return ask.ToolAnswer{}, fmt.Errorf("source_remove requires source (catalog URL)")
 		}
 		warn = true
+		var oldName string
+		if existing, ok := d.srcs.Get(p.Source); ok {
+			oldName = existing.Name
+		}
 		payload, _ := json.Marshal(appActionPayload{Action: "source_remove", Source: p.Source})
-		undoPayload, _ := json.Marshal(appActionPayload{Action: "source_add", Source: p.Source})
+		undoPayload, _ := json.Marshal(appActionPayload{Action: "source_add", Source: p.Source, Name: oldName})
 		says = "Remove download source"
 		yes = "Remove source"
 		changes = append(changes, ask.Change{

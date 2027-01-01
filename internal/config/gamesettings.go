@@ -29,7 +29,7 @@ type GameSettings struct {
 	OfflineMode          bool               `json:"offline_mode"`
 	DisableUMU           bool               `json:"disable_umu"`
 	Language             string             `json:"language"`
-	SavesPath            string             `json:"saves_path,omitempty"`
+	SavesPath            string             `json:"saves_path"`
 	BeforeScript         string             `json:"before_script"`
 	AfterScript          string             `json:"after_script"`
 }

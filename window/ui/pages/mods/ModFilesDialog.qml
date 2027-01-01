@@ -19,6 +19,7 @@ Dialog {
     property string error: ""
     property bool loading: false
     property bool archived: false
+    property int _reqSeq: 0
 
     signal installRequested(var file)
 
@@ -43,18 +44,29 @@ Dialog {
         open()
     }
 
+    onClosed: {
+        _reqSeq += 1
+        loading = false
+    }
+
     onOpened: {
+        const seq = ++_reqSeq
         archived = false
         files = []
         summary = ""
         error = ""
         loading = true
         Hikari.call("mods.files", {game: dialog.game, mod_id: dialog.modId}, result => {
+            if (seq !== dialog._reqSeq) return
             files = result.files ?? []
             summary = result.mod && result.mod.summary ? result.mod.summary : ""
             if (result.error) error = result.error
             loading = false
-        }, failure => { error = failure; loading = false })
+        }, failure => {
+            if (seq !== dialog._reqSeq) return
+            error = failure
+            loading = false
+        })
     }
 
     ColumnLayout {

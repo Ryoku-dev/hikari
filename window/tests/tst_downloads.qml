@@ -263,4 +263,99 @@ TestCase {
         tryVerify(() => !findChild(win.contentItem, jobKey))
         win.close()
     }
+
+    function test_storeErrorAndCanceledNormalize() {
+        const win = createTemporaryObject(app, testCase)
+        const payload = {store: "epic", id: "g1", state: "error", percent: 25, bytes: "50MB"}
+        Lib.LibraryData.applyProgress(payload)
+        compare(payload.state, "error", "applyProgress must not mutate caller object")
+        verify(Lib.LibraryData.installs["epic/g1"])
+        compare(Lib.LibraryData.installs["epic/g1"].state, "failed")
+        const row = findChild(win.contentItem, "install-epic/g1")
+        verify(row)
+        compare(row.tone, "failed")
+        verify(findButton(row, "Dismiss"))
+
+        nativeBridge.daemonEvent("install.progress", JSON.stringify({store: "epic", id: "g1", state: "canceled"}))
+        tryVerify(() => !Lib.LibraryData.installs["epic/g1"])
+        tryVerify(() => !findChild(win.contentItem, "install-epic/g1"))
+        win.close()
+    }
+
+    function test_sourceInstallLookupMatchesRawAndCatalogId() {
+        Lib.LibraryData.games = [
+            {store: "sources", id: "cat-99", title: "Catalog Title"},
+            {store: "sources", id: "raw-id", title: "Raw Title"}
+        ]
+        const srcUrl = "https://example.test/cat.json"
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: "raw-id", game_id: "raw-id", catalog_id: "cat-99",
+            source_url: srcUrl, state: "running", phase: "download", percent: 45
+        }))
+        const byRaw = Lib.LibraryData.installFor({store: "sources", id: "raw-id"})
+        const byCatalog = Lib.LibraryData.installFor({store: "sources", id: "cat-99"})
+        verify(byRaw)
+        verify(byCatalog)
+        compare(byRaw.id, srcUrl + "/raw-id")
+        compare(byCatalog.id, srcUrl + "/raw-id")
+        compare(byRaw.raw_id, "raw-id")
+        compare(byRaw.catalog_id, "cat-99")
+
+        const win = createTemporaryObject(app, testCase)
+        tryCompare(Lib.LibraryData, "loaded", true)
+        Lib.LibraryData.games = [
+            {store: "sources", id: "cat-99", title: "Catalog Title"},
+            {store: "sources", id: "raw-id", title: "Raw Title"}
+        ]
+        tryVerify(() => {
+            const row = findChild(win.contentItem, "install-sources/" + srcUrl + "/raw-id")
+            return row && !!findText(row, "Catalog Title")
+        })
+        win.close()
+    }
+
+    function test_sourceExtractPreservesBytesAndSurfacesWarningAndBrowserUrl() {
+        const win = createTemporaryObject(app, testCase)
+        const srcUrl = "https://example.test/cat.json"
+        const rawId = "extract-game"
+        const jobKey = "install-sources/" + srcUrl + "/" + rawId
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: rawId, game_id: rawId, title: "Extract Game",
+            source_url: srcUrl, state: "running", phase: "download",
+            percent: 100.0, bytes_done: 512 * 1024 * 1024, bytes_total: 512 * 1024 * 1024
+        }))
+        const row = findChild(win.contentItem, jobKey)
+        verify(row)
+        tryVerify(() => findTextWith(row, "512.0 MiB / 512.0 MiB"))
+        // Extract phase with percent=0, bytes_done=0 must preserve previous bytes and show Extracting
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: rawId, game_id: rawId, title: "Extract Game",
+            source_url: srcUrl, state: "running", phase: "extract",
+            percent: 0, bytes_done: 0, bytes_total: 0, message: "archive.7z"
+        }))
+        tryVerify(() => findTextWith(row, "Extracting"))
+        verify(findTextWith(row, "512.0 MiB / 512.0 MiB"), "extract phase must preserve downloaded bytes")
+        // Done with warning stays visible with warning tone and text
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: rawId, game_id: rawId, title: "Extract Game",
+            source_url: srcUrl, state: "done", warning: "could not detect executable"
+        }))
+        tryVerify(() => findTextWith(row, "could not detect executable"))
+        compare(row.tone, "attention")
+
+        // Failed download surfaces message and Open in browser action
+        const failId = "fail-browser"
+        nativeBridge.daemonEvent("sources.progress", JSON.stringify({
+            id: failId, game_id: failId, title: "Blocked Download",
+            source_url: srcUrl, state: "error",
+            message: "HTTP 403 forbidden", browser_url: "https://host.test/manual"
+        }))
+        const failKey = "sources/" + srcUrl + "/" + failId
+        const failRow = findChild(win.contentItem, "install-" + failKey)
+        verify(failRow)
+        tryVerify(() => findTextWith(failRow, "HTTP 403 forbidden"))
+        const openBtn = findChild(win.contentItem, "installOpenBrowser-" + failKey)
+        verify(openBtn && shown(openBtn), "Open in browser action must be shown when browser_url is set")
+        win.close()
+    }
 }

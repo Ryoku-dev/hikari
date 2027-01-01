@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStartArgs(t *testing.T) {
@@ -52,5 +53,34 @@ func TestWindowAsksForEightBitColour(t *testing.T) {
 	app := strings.Index(string(source), "QGuiApplication app(")
 	if format < 0 || app < format || !strings.Contains(string(source), "setGreenBufferSize(8)") {
 		t.Fatal("the window must ask for 8-bit colour before the application starts")
+	}
+}
+
+func TestInstanceSocketForwardsArgs(t *testing.T) {
+	dir := t.TempDir()
+	got := make(chan instanceArgs, 1)
+	ln, err := listenInstance(dir, func(msg instanceArgs) {
+		got <- msg
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	wantLink := "NXM://skyrimspecialedition/mods/12604/files/1?key=k"
+	page, link := startArgs([]string{"--page", "mods", wantLink})
+	if page != "mods" || link != wantLink {
+		t.Fatalf("startArgs = (%q, %q), want (mods, %q)", page, link, wantLink)
+	}
+	if err := forwardArgs(dir, page, link); err != nil {
+		t.Fatalf("forwardArgs: %v", err)
+	}
+	select {
+	case msg := <-got:
+		if msg.Page != "mods" || msg.Link != wantLink {
+			t.Fatalf("received %+v, want page=mods link=%q", msg, wantLink)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for forwarded args")
 	}
 }

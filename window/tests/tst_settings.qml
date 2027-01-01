@@ -20,6 +20,7 @@ TestCase {
         property string copied: ""
         property bool failUpdate: false
         property bool secretSet: false
+        property bool failSgdbSecret: false
         property var scanSources: []
         property var hold: ({})
         property var pending: ({})
@@ -61,7 +62,13 @@ TestCase {
                                                         backend: secretSet ? "keyring" : ""}], encryption: true}), "")
                 return
             }
-            if (method === "settings.setSecret") { secretSet = true; response(id, "{}", ""); return }
+            if (method === "settings.setSecret") {
+                const p = JSON.parse(params || "{}")
+                if (failSgdbSecret && p.name === "steamgriddb") { response(id, "", "sgdb rejected"); return }
+                secretSet = true
+                response(id, "{}", "")
+                return
+            }
             if (method === "settings.deleteSecret") { secretSet = false; response(id, "{}", ""); return }
             if (method === "scan.sources") {
                 response(id, JSON.stringify({sources: scanSources, hubcap: hubcapEnabled}), "")
@@ -124,6 +131,7 @@ TestCase {
         nativeBridge.copied = ""
         nativeBridge.failUpdate = false
         nativeBridge.secretSet = false
+        nativeBridge.failSgdbSecret = false
         nativeBridge.scanSources = [
             {id: "steam", name: "Steam", found: true, enabled: true},
             {id: "heroic", name: "Heroic", found: true, enabled: true},
@@ -272,6 +280,9 @@ TestCase {
         const before = called("wine.versions").length
         nativeBridge.daemonEvent("wine.progress", JSON.stringify({phase: "downloading", percent: 42, tag: "GE-Proton9-2"}))
         tryVerify(() => findText(win.contentItem, "downloading · 42% · GE-Proton9-2"))
+        // Daemon emits `name` without `tag` on live wine.progress events.
+        nativeBridge.daemonEvent("wine.progress", JSON.stringify({phase: "extracting", percent: 80, name: "GE-Proton9-3"}))
+        tryVerify(() => findText(win.contentItem, "extracting · 80% · GE-Proton9-3"))
         nativeBridge.daemonEvent("wine.progress", JSON.stringify({done: true, name: "GE-Proton9-2"}))
         tryVerify(() => findText(win.contentItem, "Installed GE-Proton9-2"))
         tryVerify(() => called("wine.versions").length > before)
@@ -351,6 +362,20 @@ TestCase {
         tryVerify(() => findText(win.contentItem, "No key"))
         nativeBridge.finish("logs.tail")
         tryVerify(() => findText(win.contentItem, "level=INFO msg=demo"))
+        win.close()
+    }
+
+    function test_secretErrorsIsolatedPerField() {
+        nativeBridge.hubcapEnabled = true
+        nativeBridge.failSgdbSecret = true
+        const win = createTemporaryObject(app, testCase)
+        const sgdb = findChild(win.contentItem, "sgdbKey")
+        const hubcap = findChild(win.contentItem, "hubcapKey")
+        tryVerify(() => sgdb && hubcap && hubcap.visible)
+        sgdb.text = "bad-sgdb-key"
+        findButton(win.contentItem, "Store key").clicked()
+        tryCompare(sgdb, "errorText", "sgdb rejected")
+        compare(hubcap.errorText, "", "SteamGridDB error leaked into HubcapDB field")
         win.close()
     }
 }

@@ -183,22 +183,34 @@ SpecimenCard {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: LithicTokens.space.s1
-            visible: !!hero.progress && hero.progress.state !== "failed"
+            visible: !!hero.progress && hero.progress.state !== "failed" && hero.progress.state !== "warning" && hero.progress.state !== "done"
             BladeProgress {
                 Layout.fillWidth: true
                 value: (hero.progress?.percent ?? 0) / 100
-                indeterminate: hero.progress?.percent === null || hero.progress?.percent === undefined
+                indeterminate: (hero.progress?.phase === "extract" && !(hero.progress?.percent > 0))
+                    || hero.progress?.percent === null || hero.progress?.percent === undefined
                 active: true
             }
             Label {
                 typeRole: "mono"
                 inkRole: "fg2"
-                text: [
-                    Hikari.say(hero.progress?.state),
-                    typeof hero.progress?.percent === "number" ? Math.round(hero.progress.percent) + "%" : "",
-                    hero.progress?.bytes,
-                    hero.progress?.eta ? Lithic.tr("ETA %1").arg(hero.progress.eta) : ""
-                ].filter(Boolean).join(" · ")
+                text: {
+                    const p = hero.progress || {}
+                    const isExtract = p.phase === "extract"
+                    const statusLabel = isExtract ? Lithic.tr("Extracting") : Hikari.say(p.state)
+                    const pct = (!isExtract && typeof p.percent === "number")
+                        ? Math.round(p.percent) + "%"
+                        : (isExtract && typeof p.percent === "number" && p.percent > 0 ? Math.round(p.percent) + "%" : "")
+                    const spd = (typeof p.down_speed === "number" && p.down_speed > 0 && !isExtract)
+                        ? p.down_speed.toFixed(1) + " MiB/s" : ""
+                    return [
+                        statusLabel,
+                        pct,
+                        p.bytes,
+                        spd,
+                        p.eta ? Lithic.tr("ETA %1").arg(p.eta) : ""
+                    ].filter(Boolean).join(" · ")
+                }
             }
         }
 

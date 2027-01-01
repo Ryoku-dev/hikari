@@ -69,31 +69,36 @@ func MergeDLLOverrides(env map[string]string, overrides map[string]string) {
 	if len(overrides) == 0 {
 		return
 	}
-	names := make([]string, 0, len(overrides))
-	for name := range overrides {
+	norm := make(map[string]string, len(overrides))
+	for name, val := range overrides {
+		norm[strings.ToLower(name)] = val
+	}
+	names := make([]string, 0, len(norm))
+	for name := range norm {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 
 	seen := map[string]bool{}
-	parts := make([]string, 0, len(overrides)+1)
+	parts := make([]string, 0, len(norm)+1)
 	for _, part := range strings.Split(env["WINEDLLOVERRIDES"], ";") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
 		name, _, _ := strings.Cut(part, "=")
-		if _, ok := overrides[strings.ToLower(name)]; ok {
+		low := strings.ToLower(name)
+		if _, ok := norm[low]; ok {
 			continue // the mod's value replaces this one
 		}
-		seen[strings.ToLower(name)] = true
+		seen[low] = true
 		parts = append(parts, part)
 	}
 	for _, name := range names {
 		if seen[name] {
 			continue
 		}
-		parts = append(parts, name+"="+overrides[name])
+		parts = append(parts, name+"="+norm[name])
 	}
 	env["WINEDLLOVERRIDES"] = strings.Join(parts, ";")
 }
@@ -107,7 +112,7 @@ func SetupWineEnvVars(s config.GameSettings, wineType string, gameID string, hom
 		var userOverride string
 		for _, e := range s.Environment {
 			if strings.EqualFold(e.Key, "winedlloverrides") {
-				userOverride = e.Value
+				userOverride = strings.Trim(e.Value, `"'`)
 			}
 		}
 		if userOverride != "" {

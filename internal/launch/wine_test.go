@@ -70,7 +70,7 @@ func TestSetupWineLibEnvSkips(t *testing.T) {
 		{"system libs requested", config.GameSettings{PreferSystemLibs: true}, WinePlain, bin},
 		{"proton", config.GameSettings{}, WineProtonUmu, bin},
 		{"no wine binary", config.GameSettings{}, WinePlain, ""},
-		{"no lib32 tree", config.GameSettings{}, WinePlain, fakeWineTree(t, false, true)},
+		{"no lib or lib32 tree", config.GameSettings{}, WinePlain, fakeWineTree(t, false, false)},
 	}
 	for _, c := range cases {
 		env := map[string]string{}
@@ -115,5 +115,36 @@ func TestSetupWineLibEnvKeepsTheGamesOwnPath(t *testing.T) {
 	}
 	if got := env["ORIG_LD_LIBRARY_PATH"]; got != "/opt/custom" {
 		t.Fatalf("ORIG_LD_LIBRARY_PATH = %q, want the game's value", got)
+	}
+}
+
+func TestSetupWineLibEnvSupportsSingleLibWoW64(t *testing.T) {
+	t.Setenv("LD_LIBRARY_PATH", "/sys/lib")
+
+	for _, tc := range []struct {
+		name      string
+		withLib32 bool
+		withLib64 bool
+		wantDir   string
+	}{
+		{"only lib", true, false, "lib"},
+		{"only lib64", false, true, "lib64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := fakeWineTree(t, tc.withLib32, tc.withLib64)
+			root := filepath.Dir(filepath.Dir(bin))
+			env := map[string]string{}
+			SetupWineLibEnv(config.GameSettings{}, WinePlain, bin, env)
+			dir := filepath.Join(root, tc.wantDir)
+			if got, want := env["LD_LIBRARY_PATH"], dir+":/sys/lib"; got != want {
+				t.Fatalf("LD_LIBRARY_PATH = %q, want %q", got, want)
+			}
+			if got, want := env["GST_PLUGIN_SYSTEM_PATH_1_0"], filepath.Join(dir, "gstreamer-1.0"); got != want {
+				t.Fatalf("GST_PLUGIN_SYSTEM_PATH_1_0 = %q, want %q", got, want)
+			}
+			if got, want := env["WINEDLLPATH"], filepath.Join(dir, "wine"); got != want {
+				t.Fatalf("WINEDLLPATH = %q, want %q", got, want)
+			}
+		})
 	}
 }
