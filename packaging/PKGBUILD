@@ -20,6 +20,9 @@ optdepends=('umu-launcher: run Proton games through umu'
             'steam: launching Steam library games (always through Steam)'
             'qt6-wayland: native Wayland support (otherwise the window uses XWayland)'
             'python: drive the Amethyst modding backend (Mods page)')
+# GCC LTO objects from the bundled SQLite are dropped by the Rust link, leaving
+# the filegraph extension with undefined sqlite3_* symbols.
+options=('!lto')
 source=()
 _repo="$startdir/.."
 build() {
